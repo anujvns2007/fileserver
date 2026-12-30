@@ -221,6 +221,26 @@ fn handle_ipc(ctx: &Ctx, body: &str) -> (String, String) {
             let body = http_get(ctx, "/api/admin/files");
             serde_json::from_str(&body).unwrap_or_else(|_| serde_json::json!({"ok": false}))
         }
+        "bin_list" => {
+            let body = http_get(ctx, "/api/bin");
+            serde_json::from_str(&body).unwrap_or_else(|_| serde_json::json!({"ok": false}))
+        }
+        "bin_restore" => {
+            let id = v["id"].as_str().unwrap_or("");
+            let out = Command::new("curl")
+                .args(["-s", "-m", "15", "-X", "POST", &format!("http://127.0.0.1:44790/api/bin/{}/restore", id)])
+                .output();
+            let body = out.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+            serde_json::from_str(&body).unwrap_or_else(|_| serde_json::json!({"ok": false}))
+        }
+        "bin_purge" => {
+            let id = v["id"].as_str().unwrap_or("");
+            let out = Command::new("curl")
+                .args(["-s", "-m", "15", "-X", "DELETE", &format!("http://127.0.0.1:44790/api/bin/{}", id)])
+                .output();
+            let body = out.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+            serde_json::from_str(&body).unwrap_or_else(|_| serde_json::json!({"ok": false}))
+        }
         "duplicates" => {
             let body = http_get(ctx, "/api/duplicates");
             serde_json::from_str(&body).unwrap_or_else(|_| serde_json::json!({"ok": false}))

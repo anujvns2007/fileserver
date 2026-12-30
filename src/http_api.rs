@@ -128,6 +128,10 @@ pub fn router(state: AppState) -> Router {
                 .push(Router::with_path("api/qr").get(qr_handler))
                 .push(Router::with_path("api/admin/save").post(admin_save_handler))
                 .push(Router::with_path("api/files/{name}").delete(delete_file_handler))
+                .push(Router::with_path("api/bin").get(bin_list_handler))
+                .push(Router::with_path("api/bin/{id}/restore").post(bin_restore_handler))
+                .push(Router::with_path("api/bin/{id}").delete(bin_purge_handler))
+                .push(Router::with_path("api/bin/{id}/preview").get(bin_preview_handler))
                 .push(Router::with_path("fs.Files/UploadChunk").post(grpc_upload_chunk))
                 .push(Router::with_path("fs.Files/CancelUpload").post(grpc_cancel_upload))
                 .push(Router::with_path("fs.Files/ListFiles").post(grpc_list_files))
@@ -595,6 +599,62 @@ async fn admin_save_handler(req: &mut Request, depot: &mut Depot, res: &mut Resp
     match st.store().record(&slug, &tmp, hash.clone(), name, category, "desktop-edit", data.len() as i64, mime) {
         Ok(r) => json_resp(res, StatusCode::OK, json!({"ok": true, "hash": r.hash, "duplicate": r.duplicate, "stored_as": r.stored_as, "size": data.len()})),
         Err(e) => json_resp(res, StatusCode::INTERNAL_SERVER_ERROR, json!({"ok": false, "error": e.to_string()})),
+    }
+}
+
+
+#[handler]
+async fn bin_preview_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let id = req.param::<String>("id").unwrap_or_default();
+    let st = state(depot);
+    let Some((path, stored)) = st.store().bin_file(&id) else {
+        return json_resp(res, StatusCode::NOT_FOUND, json!({"ok": false, "error": "not found"}));
+    };
+    match tokio::fs::read(&path).await {
+        Ok(bytes) => {
+            cors(res);
+            res.headers_mut().insert("content-type", HeaderValue::from_static(mime_for_name(&stored)));
+            res.headers_mut().insert("content-disposition", HeaderValue::from_static("inline"));
+            res.render(Bytes::from(bytes));
+        }
+        Err(_) => json_resp(res, StatusCode::NOT_FOUND, json!({"ok": false, "error": "not found"})),
+    }
+}
+
+#[handler]
+async fn bin_list_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let st = state(depot);
+    // Phone UI passes X-Device (user name); desktop passes ?device=<slug>. Optional filter.
+    let dev = req
+        .headers()
+        .get("x-device")
+        .and_then(|v| v.to_str().ok())
+        .or_else(|| req.uri().query().and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix("device="))))
+        .map(urlencoding_decode)
+        .unwrap_or_default();
+    let slug = if dev.is_empty() { None } else { st.store().slug_for_device(&dev) };
+    let items = st.store().bin_list(slug.as_deref());
+    json_resp(res, StatusCode::OK, json!({"ok": true, "items": items, "count": items.len(), "retention_days": 30}));
+}
+
+#[handler]
+async fn bin_restore_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let id = req.param::<String>("id").unwrap_or_default();
+    let st = state(depot);
+    match st.store().restore_bin(&id) {
+        Some(slug) => json_resp(res, StatusCode::OK, json!({"ok": true, "device": slug})),
+        None => json_resp(res, StatusCode::NOT_FOUND, json!({"ok": false, "error": "not found in bin"})),
+    }
+}
+
+#[handler]
+async fn bin_purge_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let id = req.param::<String>("id").unwrap_or_default();
+    let st = state(depot);
+    if st.store().purge_bin(&id) {
+        json_resp(res, StatusCode::OK, json!({"ok": true}))
+    } else {
+        json_resp(res, StatusCode::NOT_FOUND, json!({"ok": false, "error": "not found in bin"}))
     }
 }
 

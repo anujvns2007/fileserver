@@ -191,6 +191,17 @@
   .dghead .meta { font-size: 12px; color: var(--muted); }
   .copies { margin-top: 8px; display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
   .copies b { color: var(--ink); }
+
+  .segbtn { padding: 9px 6px; font-size: 12px; }
+  .bgroup { border: 1px solid var(--line); border-radius: 12px; padding: 12px; margin-top: 10px; background: var(--bg, #f9fafe); }
+  .bghead { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .bghead .thumb { width: 44px; height: 44px; border-radius: 10px; overflow: hidden; background: var(--accent-soft); display: grid; place-items: center; color: var(--accent); flex: none; }
+  .bghead .thumb img { width: 100%; height: 100%; object-fit: cover; }
+  .bghead .nm { font-size: 14px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bghead .meta { font-size: 12px; color: var(--muted); }
+  .binrow { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+  .binrow .btn-ghost { flex: 1; min-height: 40px; font-size: 13px; }
+  .binrow .btn-del { flex: 1; min-height: 40px; font-size: 13px; font-weight: 600; border: 1.5px solid #f3c4c4; background: #fff; border-radius: 12px; color: var(--bad, #b91c1c); }
   @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
   @media (min-width: 480px) {
     body { padding-left: 20px; padding-right: 20px; }
@@ -268,6 +279,7 @@
       <div class="seg" role="tablist">
         <button class="segbtn on" id="tabFiles" role="tab" aria-selected="true">Files</button>
         <button class="segbtn" id="tabDupes" role="tab" aria-selected="false">Duplicates <span id="dupeBadge" class="badge-n">0</span></button>
+        <button class="segbtn" id="tabBin" role="tab" aria-selected="false">Bin <span id="binBadge" class="badge-n">0</span></button>
       </div>
       <button class="btn-ghost" id="refreshBtn">Refresh</button>
     </div>
@@ -1127,11 +1139,67 @@
 
   function setFilesTab(tab) {
     filesTab = tab;
-    $("tabFiles").classList.toggle("on", tab === "files");
-    $("tabDupes").classList.toggle("on", tab === "dupes");
-    $("tabFiles").setAttribute("aria-selected", String(tab === "files"));
-    $("tabDupes").setAttribute("aria-selected", String(tab === "dupes"));
-    if (tab === "dupes") refreshDuplicates(); else refreshFiles();
+    for (const [id, key] of [["tabFiles", "files"], ["tabDupes", "dupes"], ["tabBin", "bin"]]) {
+      const el = $(id);
+      if (!el) continue;
+      el.classList.toggle("on", tab === key);
+      el.setAttribute("aria-selected", String(tab === key));
+    }
+    if (tab === "dupes") refreshDuplicates();
+    else if (tab === "bin") refreshBin();
+    else refreshFiles();
+  }
+
+  async function refreshBin() {
+    const box = $("files");
+    try {
+      const r = await fetch("/api/bin", { headers: { "X-Device": encodeURIComponent(state.device) } });
+      const j = await r.json();
+      if (!j.ok) throw new Error(j.error || "error");
+      const total = j.count || 0;
+      $("binBadge").textContent = String(total);
+      $("binBadge").className = "badge-n" + (total ? " warn" : "");
+      if (!j.items || !j.items.length) {
+        box.innerHTML = `<div class="empty">Bin is empty. Deleted files stay here for 30 days and can be restored until then.</div>`;
+        return;
+      }
+      box.innerHTML = `<div class="empty">${fmtSize(j.items.reduce((s, x) => s + (x.size || 0), 0))} in bin · kept ${j.retention_days || 30} days</div>`;
+      for (const it of j.items) {
+        const el = document.createElement("div");
+        el.className = "bgroup";
+        const thumbHtml = isViewImg(it.name)
+          ? `<span class="thumb"><img src="/api/bin/${encodeURIComponent(it.id)}/preview?device=${encodeURIComponent(state.device)}" alt="" loading="lazy"></span>`
+          : `<span class="thumb">${ico(it.name)}</span>`;
+        el.innerHTML = `<div class="bghead">${thumbHtml}<div class="grow"><div class="nm">${escapeHtml(it.name)}</div><div class="meta">${fmtSize(it.size)} · deleted ${escapeHtml(it.deleted_at)} · <b>${it.days_left || 0} day(s) left</b></div></div></div>
+          <div class="binrow"><button class="btn-ghost" data-restore="${escapeHtml(it.id)}">Restore</button><button class="btn-del" data-purge="${escapeHtml(it.id)}">Delete permanently</button></div>`;
+        el.querySelector("[data-restore]").onclick = async (ev) => {
+          ev.stopPropagation();
+          const rr = await fetch(`/api/bin/${encodeURIComponent(it.id)}/restore`, { method: "POST" });
+          const jj = await rr.json().catch(() => ({}));
+          if (jj.ok) { toast("Restored to " + (jj.device || "files")); refreshBin(); } else toast("Restore failed");
+        };
+        el.querySelector("[data-purge]").onclick = async (ev) => {
+          ev.stopPropagation();
+          if (!confirm("Delete " + it.name + " permanently? This cannot be undone.")) return;
+          const rr = await fetch(`/api/bin/${encodeURIComponent(it.id)}`, { method: "DELETE" });
+          const jj = await rr.json().catch(() => ({}));
+          if (jj.ok) { toast("Deleted permanently"); refreshBin(); } else toast("Delete failed");
+        };
+        box.appendChild(el);
+      }
+    } catch (e) {
+      box.innerHTML = `<div class="empty">Could not load bin: ${escapeHtml(e.message)}</div>`;
+    }
+  }
+
+  async function refreshBinBadge() {
+    try {
+      const r = await fetch("/api/bin", { headers: { "X-Device": encodeURIComponent(state.device) } });
+      const j = await r.json();
+      const t = j.count || 0;
+      $("binBadge").textContent = String(t);
+      $("binBadge").className = "badge-n" + (t ? " warn" : "");
+    } catch (e) {}
   }
 
   async function refreshDuplicates() {
@@ -1168,7 +1236,9 @@
 
   async function refreshFiles() {
     if (filesTab === "dupes") { return refreshDuplicates(); }
+    if (filesTab === "bin") { return refreshBin(); }
     const box = $("files");
+    refreshBinBadge();
     fetch("/api/duplicates").then((r) => r.json()).then((d) => {
       const t = d.total_duplicates || 0;
       $("dupeBadge").textContent = String(t);
@@ -1236,9 +1306,10 @@
     });
     $("startBtn").addEventListener("click", startSync);
     $("stopBtn").addEventListener("click", stopSync);
-    $("refreshBtn").addEventListener("click", () => { if (filesTab === "dupes") refreshDuplicates(); else refreshFiles(); });
+    $("refreshBtn").addEventListener("click", () => { if (filesTab === "dupes") refreshDuplicates(); else if (filesTab === "bin") refreshBin(); else refreshFiles(); });
     $("tabFiles").addEventListener("click", () => setFilesTab("files"));
     $("tabDupes").addEventListener("click", () => setFilesTab("dupes"));
+    $("tabBin").addEventListener("click", () => setFilesTab("bin"));
     $("logoutBtn").addEventListener("click", logout);
 
     setAuthMode("login");

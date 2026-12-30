@@ -27,6 +27,27 @@ pub struct DeviceRecord {
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct BinRecord {
+    pub id: String,
+    pub device: String,
+    pub stored_as: String,
+    pub name: String,
+    pub hash: String,
+    pub category: String,
+    pub source: String,
+    pub size: i64,
+    pub mime: String,
+    pub received: String,
+    pub deleted_at: String,
+    pub expires_at: String,
+    pub bin_file: String,
+}
+
+/// Retention window for deleted files before permanent removal.
+pub const BIN_RETENTION_DAYS: u64 = 30;
+const BIN_RETENTION_SECS: u64 = BIN_RETENTION_DAYS * 86400;
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct FileEntry {
     pub hash: String,
     pub name: String,
@@ -105,6 +126,7 @@ pub struct Store {
     index: Mutex<HashMap<String, HashSet<String>>>,
     sessions: Mutex<HashMap<(String, String), UploadSession>>,
     completed: Mutex<HashMap<(String, String), FinishedInfo>>,
+    bin: Mutex<Vec<BinRecord>>,
 }
 
 fn now_human() -> String {
@@ -114,6 +136,22 @@ fn now_human() -> String {
         .unwrap_or(0);
     // Simple UTC-ish formatting without extra deps: use chrono-free math.
     format_unix(secs)
+}
+
+fn parse_unix(s: &str) -> u64 {
+    // Parse "YYYY-MM-DD HH:MM:SS" (UTC) back to unix seconds.
+    let b = s.as_bytes();
+    if b.len() < 19 { return 0; }
+    let num = |a: usize, z: usize| -> i64 { s[a..z].parse().unwrap_or(0) };
+    let (y, mo, d, h, mi, se) = (num(0, 4), num(5, 7), num(8, 10), num(11, 13), num(14, 16), num(17, 19));
+    // civil -> days since epoch (Howard Hinnant's algorithm)
+    let y2 = if mo <= 2 { y - 1 } else { y };
+    let era = if y2 >= 0 { y2 } else { y2 - 399 } / 400;
+    let yoe = y2 - era * 400;
+    let doy = (153 * (if mo > 2 { mo - 3 } else { mo + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    (days * 86400 + h * 3600 + mi * 60 + se).max(0) as u64
 }
 
 fn format_unix(secs: u64) -> String {
@@ -262,13 +300,20 @@ impl Store {
             }
             index.insert(rec.slug.clone(), set);
         }
+        let bin_path = dest.join(".bin").join("index.json");
+        let bin: Vec<BinRecord> = std::fs::read_to_string(&bin_path)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
         let store = Store {
             dest,
             devices: Mutex::new(devices),
             index: Mutex::new(index),
             sessions: Mutex::new(HashMap::new()),
             completed: Mutex::new(HashMap::new()),
+            bin: Mutex::new(bin),
         };
+        store.purge_expired();
         if migrated {
             let devs = store.devices.lock().unwrap();
             store.save_devices_locked(&devs);
@@ -573,24 +618,180 @@ impl Store {
         out
     }
 
-    /// Delete a stored file from an account and drop it from the index.
+    fn bin_dir(&self) -> PathBuf {
+        self.dest.join(".bin")
+    }
+
+    fn bin_index_path(&self) -> PathBuf {
+        self.bin_dir().join("index.json")
+    }
+
+    fn save_bin_locked(&self, bin: &[BinRecord]) {
+        let _ = std::fs::create_dir_all(self.bin_dir());
+        let tmp = self.bin_dir().join("index.json.tmp");
+        if let Ok(s) = serde_json::to_string_pretty(bin) {
+            if std::fs::write(&tmp, s).is_ok() {
+                let _ = std::fs::rename(&tmp, self.bin_index_path());
+            }
+        }
+    }
+
+    fn remove_from_index(&self, slug: &str, stored_as: &str, hash: &str) {
+        let idx_path = self.index_path(slug);
+        if let Ok(text) = std::fs::read_to_string(&idx_path) {
+            let kept: Vec<String> = text.lines().filter(|l| {
+                serde_json::from_str::<FileEntry>(l).map(|e| e.stored_as != stored_as || e.duplicate_of.is_some()).unwrap_or(true)
+            }).map(|s| s.to_string()).collect();
+            let _ = std::fs::write(&idx_path, kept.join("\n") + "\n");
+        }
+        if let Ok(mut idx) = self.index.lock() {
+            if let Some(set) = idx.get_mut(slug) {
+                set.remove(hash);
+            }
+        }
+    }
+
+    fn add_to_index(&self, slug: &str, entry: &FileEntry) {
+        let idx_path = self.index_path(slug);
+        if let Some(parent) = idx_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(line) = serde_json::to_string(entry) {
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&idx_path) {
+                let _ = writeln!(f, "{}", line);
+            }
+        }
+        if let Ok(mut idx) = self.index.lock() {
+            idx.entry(slug.to_string()).or_default().insert(entry.hash.clone());
+        }
+    }
+
+    /// Soft-delete: move a stored file into the bin for 30 days (restorable).
     pub fn delete_file(&self, slug: &str, stored_as: &str) -> bool {
         if safe_filename(stored_as).as_deref() != Some(stored_as) { return false; }
+        let entry = self.list(slug).into_iter().find(|e| e.stored_as == stored_as);
+        let Some(entry) = entry else { return false; };
         let path = self.files_dir(slug).join(stored_as);
-        let removed = std::fs::remove_file(&path).is_ok();
-        if removed {
-            let idx_path = self.index_path(slug);
-            if let Ok(text) = std::fs::read_to_string(&idx_path) {
-                let kept: Vec<String> = text.lines().filter(|l| {
-                    serde_json::from_str::<FileEntry>(l).map(|e| e.stored_as != stored_as || e.duplicate_of.is_some()).unwrap_or(true)
-                }).map(|s| s.to_string()).collect();
-                let _ = std::fs::write(&idx_path, kept.join("\n") + "\n");
+        let Ok(_meta) = std::fs::metadata(&path) else { return false; };
+        let _ = std::fs::create_dir_all(self.bin_dir());
+        let id = format!("{:x}{:x}", SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0), std::process::id());
+        let bin_file = format!("{}_{}", id, stored_as);
+        let bin_path = self.bin_dir().join(&bin_file);
+        let moved = std::fs::rename(&path, &bin_path).is_ok()
+            || (std::fs::copy(&path, &bin_path).is_ok() && std::fs::remove_file(&path).is_ok());
+        if !moved { return false; }
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let rec = BinRecord {
+            id,
+            device: slug.to_string(),
+            stored_as: entry.stored_as.clone(),
+            name: entry.name.clone(),
+            hash: entry.hash.clone(),
+            category: entry.category.clone(),
+            source: entry.source.clone(),
+            size: entry.size,
+            mime: entry.mime.clone(),
+            received: entry.received.clone(),
+            deleted_at: format_unix(now),
+            expires_at: format_unix(now + BIN_RETENTION_SECS),
+            bin_file,
+        };
+        self.remove_from_index(slug, stored_as, &entry.hash);
+        let mut bin = self.bin.lock().unwrap();
+        bin.push(rec);
+        self.save_bin_locked(&bin);
+        true
+    }
+
+    /// Bin contents, optionally filtered to one account slug. Purges expired items first.
+    pub fn bin_list(&self, slug_filter: Option<&str>) -> Vec<serde_json::Value> {
+        self.purge_expired();
+        let bin = self.bin.lock().unwrap();
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        bin.iter()
+            .filter(|r| slug_filter.map(|s| r.device == s).unwrap_or(true))
+            .map(|r| {
+                let left = parse_unix(&r.expires_at).saturating_sub(now);
+                let days_left = (left + 86399) / 86400;
+                serde_json::json!({
+                    "id": r.id, "device": r.device, "stored_as": r.stored_as, "name": r.name,
+                    "hash": r.hash, "category": r.category, "source": r.source, "size": r.size,
+                    "mime": r.mime, "received": r.received, "deleted_at": r.deleted_at,
+                    "expires_at": r.expires_at, "days_left": days_left,
+                    "bin_file": r.bin_file,
+                })
+            })
+            .collect()
+    }
+
+    /// Return (bin_file_path, stored_as) for a bin item id (for inline preview).
+    pub fn bin_file(&self, id: &str) -> Option<(PathBuf, String)> {
+        let bin = self.bin.lock().unwrap();
+        let r = bin.iter().find(|r| r.id == id)?;
+        Some((self.bin_dir().join(&r.bin_file), r.stored_as.clone()))
+    }
+
+    /// Restore a bin item back to its account folder. Returns Some(slug) on success.
+    pub fn restore_bin(&self, id: &str) -> Option<String> {
+        self.purge_expired();
+        let mut bin = self.bin.lock().unwrap();
+        let pos = bin.iter().position(|r| r.id == id)?;
+        let rec = bin.remove(pos);
+        let src = self.bin_dir().join(&rec.bin_file);
+        let files_dir = self.files_dir(&rec.device);
+        let _ = std::fs::create_dir_all(&files_dir);
+        // Avoid clobbering a file that arrived with the same name meanwhile.
+        let mut target_name = rec.stored_as.clone();
+        if files_dir.join(&target_name).exists() {
+            target_name = format!("{}_{}", &rec.id[..8.min(rec.id.len())], rec.stored_as);
+        }
+        let dst = files_dir.join(&target_name);
+        let moved = std::fs::rename(&src, &dst).is_ok()
+            || (std::fs::copy(&src, &dst).is_ok() && std::fs::remove_file(&src).is_ok());
+        if !moved {
+            bin.push(rec);
+            self.save_bin_locked(&bin);
+            return None;
+        }
+        let entry = FileEntry {
+            hash: rec.hash.clone(), name: rec.name.clone(), category: rec.category.clone(),
+            source: rec.source.clone(), size: rec.size, mime: rec.mime.clone(),
+            received: rec.received.clone(), stored_as: target_name,
+            duplicate_of: None, duplicate_owner: None,
+        };
+        self.add_to_index(&rec.device, &entry);
+        self.save_bin_locked(&bin);
+        Some(rec.device)
+    }
+
+    /// Delete a bin item permanently right now.
+    pub fn purge_bin(&self, id: &str) -> bool {
+        let mut bin = self.bin.lock().unwrap();
+        let Some(pos) = bin.iter().position(|r| r.id == id) else { return false; };
+        let rec = bin.remove(pos);
+        let _ = std::fs::remove_file(self.bin_dir().join(&rec.bin_file));
+        self.save_bin_locked(&bin);
+        true
+    }
+
+    /// Permanently remove bin items whose retention window has passed. Returns count purged.
+    pub fn purge_expired(&self) -> usize {
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let mut bin = self.bin.lock().unwrap();
+        let before = bin.len();
+        let mut kept: Vec<BinRecord> = Vec::with_capacity(bin.len());
+        for r in bin.drain(..) {
+            if parse_unix(&r.expires_at) <= now {
+                let _ = std::fs::remove_file(self.bin_dir().join(&r.bin_file));
+            } else {
+                kept.push(r);
             }
-            if let Ok(mut idx) = self.index.lock() {
-                if let Some(set) = idx.get_mut(slug) {
-                    set.retain(|h| self.find_stored_name(slug, h).as_deref() != Some(stored_as));
-                }
-            }
+        }
+        let removed = before - kept.len();
+        *bin = kept;
+        if removed > 0 {
+            self.save_bin_locked(&bin);
         }
         removed
     }
@@ -998,6 +1199,66 @@ mod tests {
         assert!(!s.files_dir(&a.slug).join(&r.stored_as).exists());
         assert!(s.list(&a.slug).is_empty());
         assert!(!s.delete_file(&a.slug, "../etc/passwd"));
+    }
+
+    #[test]
+    fn delete_moves_to_bin_and_can_be_restored() {
+        let d = tmpdir("bin");
+        let s = Store::open(d.clone()).unwrap();
+        let a = s.register("BinUser", "pass1234").unwrap();
+        let t = s.temp_path(); std::fs::write(&t, b"bin test bytes").unwrap();
+        let r = s.record(&a.slug, &t, sha256_hex(b"bin test bytes"), "keep.txt", "files", "src", 14, "text/plain").unwrap();
+        assert!(s.delete_file(&a.slug, &r.stored_as));
+        assert!(s.list(&a.slug).is_empty(), "not in files after delete");
+        assert!(!s.files_dir(&a.slug).join(&r.stored_as).exists());
+        let bin = s.bin_list(Some(&a.slug));
+        assert_eq!(bin.len(), 1);
+        assert_eq!(bin[0]["name"], "keep.txt");
+        assert!(bin[0]["days_left"].as_u64().unwrap() >= 29);
+        let id = bin[0]["id"].as_str().unwrap().to_string();
+        assert_eq!(s.restore_bin(&id), Some(a.slug.clone()));
+        let list = s.list(&a.slug);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].name, "keep.txt");
+        assert!(s.bin_list(Some(&a.slug)).is_empty());
+        assert_eq!(s.duplicates().len(), 0);
+    }
+
+    #[test]
+    fn bin_purge_removes_permanently() {
+        let d = tmpdir("binpurge");
+        let s = Store::open(d.clone()).unwrap();
+        let a = s.register("PurgeUser", "pass1234").unwrap();
+        let t = s.temp_path(); std::fs::write(&t, b"purge me").unwrap();
+        let r = s.record(&a.slug, &t, sha256_hex(b"purge me"), "gone.txt", "files", "src", 8, "text/plain").unwrap();
+        assert!(s.delete_file(&a.slug, &r.stored_as));
+        let bin = s.bin_list(None);
+        let id = bin[0]["id"].as_str().unwrap().to_string();
+        let bin_file = bin[0]["bin_file"].as_str().unwrap().to_string();
+        assert!(s.dest.join(".bin").join(&bin_file).exists());
+        assert!(s.purge_bin(&id));
+        assert!(!s.dest.join(".bin").join(&bin_file).exists());
+        assert!(s.bin_list(None).is_empty());
+        assert!(!s.purge_bin(&id));
+    }
+
+    #[test]
+    fn expired_bin_items_are_purged() {
+        let d = tmpdir("binexpire");
+        let s = Store::open(d.clone()).unwrap();
+        let a = s.register("ExpUser", "pass1234").unwrap();
+        let t = s.temp_path(); std::fs::write(&t, b"expire me").unwrap();
+        let r = s.record(&a.slug, &t, sha256_hex(b"expire me"), "old.txt", "files", "src", 9, "text/plain").unwrap();
+        assert!(s.delete_file(&a.slug, &r.stored_as));
+        // Force expiry by rewriting the bin index with a past expires_at.
+        {
+            let mut bin = s.bin.lock().unwrap();
+            bin[0].expires_at = "2020-01-01 00:00:00".into();
+            let snapshot = bin.clone();
+            s.save_bin_locked(&snapshot);
+        }
+        assert_eq!(s.purge_expired(), 1);
+        assert!(s.bin_list(None).is_empty());
     }
 
     #[test]

@@ -137,3 +137,12 @@ Duplicate detection: every upload is keyed by SHA-256; a repeat upload (same
 account or another account) stores no extra bytes and is recorded as a sighting.
 API: `GET /api/duplicates`, `GET /api/admin/files`, `DELETE /api/files/{stored}`
 (localhost-only), `GET /api/accounts` (localhost-only).
+
+## Bin (30-day retention)
+
+Deleting a file moves it to the bin (`<dest>/.bin/`) instead of erasing it;
+items stay restorable for **30 days**, after which a background sweep (hourly)
+and startup purge removes them permanently. APIs: `GET /api/bin`,
+`POST /api/bin/{id}/restore`, `DELETE /api/bin/{id}`,
+`GET /api/bin/{id}/preview`. Available from the phone page's **Bin** tab and the
+desktop app's **Bin** view (Restore / Delete permanently, days-left counter).

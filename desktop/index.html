@@ -131,6 +131,7 @@
       <button data-view="overview" class="on"><span class="ico">◎</span>Overview</button>
       <button data-view="files"><span class="ico">▤</span>Files</button>
       <button data-view="dupes"><span class="ico">⧉</span>Duplicates</button>
+      <button data-view="bin"><span class="ico">🗑</span>Bin <span id="navBinCount" class="pill warn" style="margin-left:auto;display:none">0</span></button>
       <button data-view="settings"><span class="ico">⚙</span>Settings</button>
     </nav>
     <div class="spacer"></div>
@@ -197,6 +198,14 @@
       </div>
     </section>
 
+    <section class="view" id="view-bin">
+      <div class="panel">
+        <div class="inline-between"><h2>Bin</h2><button class="btn sm" id="refreshBin">Refresh</button></div>
+        <div class="meta" style="margin-bottom:10px">Deleted files stay in the bin for <b>30 days</b>. Restore them any time until then — after that they are deleted permanently.</div>
+        <div id="binBox"></div>
+      </div>
+    </section>
+
     <section class="view" id="view-settings">
       <div class="panel">
         <h2>Storage</h2>
@@ -246,7 +255,7 @@
   window.__lastIpc = {};
   window.__ipcResult = (id, payload) => { const f = window.__lastIpc[id]; if (f) { delete window.__lastIpc[id]; f(payload); } };
 
-  let state = { running: false, url: "", localUrl: "", dest: "", port: 443, accounts: [], files: [], dupes: [] };
+  let state = { running: false, url: "", localUrl: "", dest: "", port: 443, accounts: [], files: [], dupes: [], binItems: [] };
   let accountFilter = "all";
 
   function toast(m, ms = 2200) { const t = $("toast"); t.textContent = m; t.classList.add("show"); clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove("show"), ms); }
@@ -340,18 +349,44 @@
     setStatus();
     if (state.running) {
       try {
-        const [filesRes, dupesRes] = await Promise.all([ipc({ cmd: "admin_files" }), ipc({ cmd: "duplicates" })]);
+        const [filesRes, dupesRes, binRes] = await Promise.all([ipc({ cmd: "admin_files" }), ipc({ cmd: "duplicates" }), ipc({ cmd: "bin_list" })]);
         if (filesRes && filesRes.ok) state.files = filesRes.items || [];
         if (dupesRes && dupesRes.ok) state.dupes = dupesRes.groups || [];
+        if (binRes && binRes.ok) state.binItems = binRes.items || [];
       } catch (e) { /* server not reachable yet */ }
     } else { state.files = []; state.dupes = []; }
-    await renderOverview(); renderFiles(); renderDupes();
+    await renderOverview(); renderFiles(); renderDupes(); renderBin();
+  }
+
+  function renderBin() {
+    const box = $("binBox");
+    const n = state.binItems.length;
+    const badge = $("navBinCount");
+    badge.style.display = n ? "" : "none"; badge.textContent = String(n);
+    if (!n) { box.innerHTML = `<div class="empty">Bin is empty. Deleted files show up here for 30 days and can be restored.</div>`; return; }
+    box.innerHTML = state.binItems.map((it) => {
+      const thumb = isImg(it.name)
+        ? `<img src="http://127.0.0.1:44790/api/bin/${encodeURIComponent(it.id)}/preview" alt="" loading="lazy">`
+        : (isVid(it.name) ? "▶" : "▤");
+      return `<div class="group"><div class="ghead"><div class="thumb">${thumb}</div><div class="grow"><div class="nm">${esc(it.name)}</div><div class="meta">${fmtSize(it.size)} · from <b>${esc(it.device)}</b> · deleted ${esc(it.deleted_at)} · <b>${it.days_left} day(s) left</b></div></div>
+        <button class="btn sm" data-restore="${esc(it.id)}">Restore</button>
+        <button class="btn sm danger" data-purge="${esc(it.id)}">Delete permanently</button></div></div>`;
+    }).join("");
+    box.querySelectorAll("[data-restore]").forEach((b) => b.onclick = async () => {
+      const r = await ipc({ cmd: "bin_restore", id: b.dataset.restore });
+      if (r && r.ok) { toast("Restored"); await refresh(); } else toast("Restore failed");
+    });
+    box.querySelectorAll("[data-purge]").forEach((b) => b.onclick = async () => {
+      if (!confirm("Delete permanently? This cannot be undone.")) return;
+      const r = await ipc({ cmd: "bin_purge", id: b.dataset.purge });
+      if (r && r.ok) { toast("Deleted permanently"); await refresh(); } else toast("Delete failed");
+    });
   }
 
   function showView(v) {
     document.querySelectorAll(".nav button").forEach((b) => b.classList.toggle("on", b.dataset.view === v));
     document.querySelectorAll(".view").forEach((s) => s.classList.toggle("on", s.id === "view-" + v));
-    const titles = { overview: ["Overview", "Start the server and sync from your phone"], files: ["Files", "Everything received on this computer"], dupes: ["Duplicates", "Same photo or video uploaded more than once"], settings: ["Settings", "Storage folder, port and certificates"] };
+    const titles = { overview: ["Overview", "Start the server and sync from your phone"], files: ["Files", "Everything received on this computer"], dupes: ["Duplicates", "Same photo or video uploaded more than once"], bin: ["Bin", "Deleted files — kept for 30 days, restorable"], settings: ["Settings", "Storage folder, port and certificates"] };
     $("pageTitle").textContent = titles[v][0]; $("pageSub").textContent = titles[v][1];
   }
 
@@ -364,6 +399,7 @@
   $("saveSettingsBtn").onclick = async () => { await ipc({ cmd: "stop_server" }); const r = await ipc({ cmd: "start_server", port: Number($("portInput").value) || 443, dest: state.dest || "", cert_dir: $("certDirInput").value }); toast(r && r.ok ? "Restarted" : "Restart failed"); await refresh(); };
   $("refreshAccounts").onclick = refresh;
   $("refreshDupes").onclick = refresh;
+  $("refreshBin").onclick = refresh;
 
 
   // ---------- viewers & editors ----------
