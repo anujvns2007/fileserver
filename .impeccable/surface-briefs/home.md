@@ -11,5 +11,5 @@ THESIS: A quiet paper-warm work surface where four live count tiles and pill chi
 OWN-WORLD: Warm off-white ground #f4f1ea, card #fffdf8, ink #2c2a26, hairline #d8d2c4, signal orange #e8552d for selection/primary only, green #2f7d4f for done. One system sans at a fixed scale, tabular numerals.
 STORY: "I open the URL, see my device and what I'm about to send, tap a source and a type filter, and press one button; it tells me what's done and where it went."
 FIRST VIEWPORT: Header with device + transport badge; four-tile count grid (photos/videos/docs/other) with the active tile outlined; source pills; type filter row; progress bar + counts; log; full-width primary button; destination footer.
-FORM: Lead dealt structure "Stat grid + source chips" (dealt lead, index 4 of the grounded list), code-led sketch `.impeccable/sketches/lead.html`; seed:5af389c043e95f0e.
+FORM: Dealt lead structure "Stat grid + source chips" — code-led sketch `.impeccable/sketches/lead.html` (stat grid, source pills, type filter row, progress, log); seed:5af389c043e95f0e.
 FINISH: "unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, DESIGN.md, and every shipping raster carrying its provenance"

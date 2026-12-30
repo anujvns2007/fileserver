@@ -9,7 +9,8 @@ surface: assets/index.html
 
 Operate-mode mobile web surface: login screen + sync screen served at `/`.
 Code-led build from the chosen lead sketch `.impeccable/sketches/lead.html`
-(stat grid + source chips); surface brief at `.impeccable/surface-briefs/home.md`.
+(stat grid + source chips); surface brief at `.impeccable/surface-briefs/home.md`
+(seed:5af389c043e95f0e, Operate mode, web).
 
 ## World
 
