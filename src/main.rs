@@ -13,6 +13,30 @@ fn arg_value(args: &[String], flag: &str) -> Option<String> {
         .cloned()
 }
 
+fn print_banner(dest: &std::path::Path, ips: &[String], port: u16, https: bool) {
+    println!("{}", "=".repeat(64));
+    println!("File server (Rust/Salvo) is running — no auth, LAN only");
+    println!("Dest: {}", dest.display());
+    println!("Transports: HTTP/1.1 + HTTP/2 + gRPC-Web (TCP {}), HTTP/3/QUIC (UDP {})", port, port);
+    println!("Open on your phone (same Wi-Fi):");
+    if https {
+        for ip in ips {
+            let o: Vec<&str> = ip.split('.').collect();
+            if o.len() == 4 {
+                println!("    https://{}-{}-{}-{}.my.local-ip.co:{}", o[0], o[1], o[2], o[3], port);
+            }
+        }
+        println!("    https://localhost:{}   (this computer)", port);
+    } else {
+        for ip in ips {
+            println!("    http://{}:{}", ip, port);
+        }
+        println!("    http://localhost:{}   (this computer)", port);
+    }
+    println!("Press Ctrl+C to stop.");
+    println!("{}", "=".repeat(64));
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
@@ -37,9 +61,35 @@ async fn main() -> anyhow::Result<()> {
 
     let store = Arc::new(Store::open(dest.clone())?);
     let ips = quic::lan_addresses();
-    let cert = quic::ensure_cert(&dest.join("certs"), &ips)?;
+    let https = !args.iter().any(|a| a == "--http");
+    let quic_only = args.iter().any(|a| a == "--no-quic");
 
-    let tls = RustlsConfig::new(Keycert::new().cert(cert.cert.clone()).key(cert.key.clone()));
+    // TLS material: use a trusted wildcard cert (`--tls-cert/--tls-key/--tls-chain`) or
+    // the project certs/ directory, else fall back to a generated self-signed cert.
+    let mut chain_pem: Option<Vec<u8>> = None;
+    let (cert_pem, key_pem) = if let Some(c) = arg_value(&args, "--tls-cert") {
+        let key = arg_value(&args, "--tls-key").ok_or_else(|| anyhow::anyhow!("--tls-cert requires --tls-key"))?;
+        let chain = arg_value(&args, "--tls-chain").map(std::fs::read).transpose()?;
+        chain_pem = chain;
+        (std::fs::read(c)?, std::fs::read(key)?)
+    } else if let Some(c) = arg_value(&args, "--cert-dir") {
+        let dir = PathBuf::from(c);
+        let cert = std::fs::read(dir.join("server.pem")).map_err(|_| anyhow::anyhow!("missing {}/server.pem", dir.display()))?;
+        let key = std::fs::read(dir.join("server.key")).map_err(|_| anyhow::anyhow!("missing {}/server.key", dir.display()))?;
+        let chain = std::fs::read(dir.join("chain.pem")).ok();
+        chain_pem = chain;
+        (cert, key)
+    } else {
+        let cert = quic::ensure_cert(&dest.join("certs"), &ips)?;
+        (cert.cert, cert.key)
+    };
+
+    let mut bundle = cert_pem.clone();
+    if let Some(chain) = &chain_pem {
+        bundle.push(b'\n');
+        bundle.extend_from_slice(chain);
+    }
+    let tls = RustlsConfig::new(Keycert::new().cert(bundle).key(key_pem.clone()));
     let addr = format!("0.0.0.0:{}", port);
 
     let state = AppState {
@@ -48,22 +98,30 @@ async fn main() -> anyhow::Result<()> {
     };
     let app = router(state);
 
+    if https {
+        let tcp = TcpListener::new(addr.clone()).rustls(tls.clone());
+        let quic_listener = QuinnListener::new(tls.clone(), addr.clone());
+        if quic_only {
+            let acceptor = quic_listener.bind().await;
+            print_banner(&dest, &ips, port, true);
+            Server::new(acceptor).serve(app).await;
+        } else {
+            let acceptor = tcp.join(quic_listener).bind().await;
+            print_banner(&dest, &ips, port, true);
+            Server::new(acceptor).serve(app).await;
+        }
+        return Ok(());
+    }
     let tcp = TcpListener::new(addr.clone());
     let quic_listener = QuinnListener::new(tls.clone(), addr.clone());
-    let acceptor = tcp.join(quic_listener).bind().await;
-
-    println!("{}", "=".repeat(64));
-    println!("File server (Rust/Salvo) is running — no auth, LAN only");
-    println!("Dest: {}", dest.display());
-    println!("Transports: HTTP/1.1 + h2c + gRPC-Web (TCP {}), HTTP/3/QUIC (UDP {})", port, port);
-    println!("Open on your phone (same Wi-Fi):");
-    for ip in &ips {
-        println!("    http://{}:{}", ip, port);
+    if quic_only {
+        let acceptor = quic_listener.bind().await;
+        print_banner(&dest, &ips, port, false);
+        Server::new(acceptor).serve(app).await;
+    } else {
+        let acceptor = tcp.join(quic_listener).bind().await;
+        print_banner(&dest, &ips, port, false);
+        Server::new(acceptor).serve(app).await;
     }
-    println!("    http://localhost:{}   (this computer)", port);
-    println!("Press Ctrl+C to stop.");
-    println!("{}", "=".repeat(64));
-
-    Server::new(acceptor).serve(app).await;
     Ok(())
 }

@@ -8,15 +8,23 @@ parallel uploads, and a transport ladder (QUIC → gRPC → HTTP).
 
 ```bash
 cargo build --release
-./target/release/fileserver                 # port 8765, dest ./uploads
-./target/release/fileserver --port 9000 --dest ~/inbox
+./target/release/fileserver --cert-dir certs   # HTTPS + HTTP/3, port 8765
+./target/release/fileserver --http             # plain HTTP fallback
 ```
 
-Open the printed LAN URL (e.g. `http://192.168.70.232:8765`) on the phone,
-create an account (or log in), pick a source, and press **Start sync**.
+Open the printed HTTPS URL (e.g. `https://192-168-70-232.my.local-ip.co:8765`)
+on the phone, create an account (or log in), pick a source, and press **Start
+sync**. No certificate install is needed on the phone: the `*.my.local-ip.co`
+wildcard certificate from local-ip.co is signed by a public CA (GlobalSign) that
+browsers already trust, and the name resolves to your LAN IP via DNS.
 
-On the first run the server generates a self-signed cert under `<dest>/certs/`
-for the QUIC/HTTP3 listener; no trust setup is needed.
+With HTTPS the browser is a secure context, so Chrome uses **HTTP/3 (QUIC)** for
+the gRPC-Web uploads (via the server's `alt-svc: h3` header) and folder picking
+(`showDirectoryPicker`) works too. Plain `--http` keeps the old HTTP/1.1 +
+gRPC-Web + HTTP multipart path and generates a self-signed cert for QUIC.
+
+Flags: `--cert-dir DIR` (server.pem / server.key / chain.pem), `--tls-cert`,
+`--tls-key`, `--tls-chain`, `--no-quic`, `--http`.
 
 ## What happens
 
