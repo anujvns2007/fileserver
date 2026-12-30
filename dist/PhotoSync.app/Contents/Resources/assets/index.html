@@ -155,6 +155,28 @@
   }
   .toast.show { opacity: 1; transform: none; }
   .hidden { display: none !important; }
+
+  /* ---------- file viewer overlay ---------- */
+  .voverlay { position: fixed; inset: 0; background: rgba(8,12,24,.9); display: none; align-items: center; justify-content: center; z-index: 60; padding: 12px; }
+  .voverlay.on { display: flex; }
+  .vbox { background: #fff; border-radius: 16px; width: 100%; max-width: 720px; height: min(88vh, 860px); display: grid; grid-template-rows: auto 1fr auto; overflow: hidden; box-shadow: 0 24px 60px rgba(0,0,0,.5); }
+  .vhead { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-bottom: 1px solid var(--line); }
+  .vhead .nm { font-weight: 700; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .vhead .meta { font-size: 12px; color: var(--muted); }
+  .vclose { margin-left: auto; border: 1.5px solid var(--line); border-radius: 10px; padding: 8px 12px; font-weight: 650; font-size: 13px; background: #fff; min-height: 40px; }
+  .vbody { position: relative; background: #0d1220; display: grid; place-items: center; overflow: hidden; }
+  .vbody img, .vbody video { max-width: 100%; max-height: 100%; display: block; }
+  .vbody iframe { width: 100%; height: 100%; border: 0; background: #fff; }
+  .vbody pre { margin: 0; padding: 16px; width: 100%; height: 100%; overflow: auto; background: #fff; color: var(--ink); font: 12px/1.6 ui-monospace, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .vbody .empty { color: #9aa3b8; }
+  .vfoot { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--line); flex-wrap: wrap; }
+  .vfoot a { color: var(--accent); font-weight: 700; font-size: 13px; padding: 10px 12px; min-height: 44px; display: inline-flex; align-items: center; text-decoration: none; }
+  .filehead { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); cursor: pointer; min-width: 0; }
+  .filehead:last-child { border-bottom: 0; }
+  .filehead .thumb { width: 44px; height: 44px; border-radius: 10px; object-fit: cover; background: var(--accent-soft); display: grid; place-items: center; color: var(--accent); flex: none; overflow: hidden; }
+  .filehead .thumb img { width: 100%; height: 100%; object-fit: cover; }
+  .filehead .nm { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .filehead .meta { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
   @media (min-width: 480px) {
     body { padding-left: 20px; padding-right: 20px; }
@@ -229,7 +251,7 @@
 
   <div class="panel">
     <div class="row">
-      <span>On this computer</span>
+      <span><b>Files on this computer</b></span>
       <button class="btn-ghost" id="refreshBtn">Refresh</button>
     </div>
     <div class="files" id="files"><div class="empty">Loading…</div></div>
@@ -242,6 +264,14 @@
   <button class="btn-ghost" id="logoutBtn">Switch device</button>
 </section>
 
+
+<div class="voverlay" id="vOverlay">
+  <div class="vbox" role="dialog" aria-modal="true">
+    <div class="vhead"><div class="grow"><div class="nm" id="vName">—</div><div class="meta" id="vMeta"></div></div><button class="vclose" id="vClose">Close</button></div>
+    <div class="vbody" id="vBody"></div>
+    <div class="vfoot" id="vFoot"></div>
+  </div>
+</div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script>
@@ -1024,6 +1054,58 @@
     return SVG_ICON.other;
   }
 
+  function isViewImg(name) { return IMG.includes(extOf(name)); }
+  function isViewVid(name) { return VID.includes(extOf(name)); }
+  function viewUrl(it, inline = true) {
+    return "/api/download/" + encodeURIComponent(it.stored_as) + "?device=" + encodeURIComponent(state.device) + (inline ? "&inline=1" : "");
+  }
+
+  function closeViewer() {
+    const b = $("vBody");
+    b.querySelectorAll("video").forEach((v) => { try { v.pause(); v.src = ""; } catch (e) {} });
+    $("vOverlay").classList.remove("on");
+    b.innerHTML = ""; $("vFoot").innerHTML = "";
+  }
+  $("vClose").onclick = closeViewer;
+  $("vOverlay").onclick = (e) => { if (e.target === $("vOverlay")) closeViewer(); };
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeViewer(); });
+
+  async function openFileViewer(it) {
+    $("vName").textContent = it.name;
+    $("vMeta").textContent = `${fmtSize(it.size)} · ${it.category} · ${it.received || ""}`;
+    $("vOverlay").classList.add("on");
+    const body = $("vBody"), foot = $("vFoot");
+    body.innerHTML = ""; foot.innerHTML = "";
+    const dl = `<a href="${viewUrl(it, false)}" download="${escapeHtml(it.name)}">Download</a>`;
+    if (isViewImg(it.name)) {
+      const img = document.createElement("img");
+      img.src = viewUrl(it);
+      img.alt = it.name;
+      img.onerror = () => { body.innerHTML = `<div class="empty">Could not load image</div>`; };
+      body.appendChild(img);
+      foot.innerHTML = dl;
+    } else if (isViewVid(it.name)) {
+      const v = document.createElement("video");
+      v.controls = true; v.playsInline = true; v.preload = "metadata"; v.src = viewUrl(it);
+      body.appendChild(v);
+      foot.innerHTML = dl;
+    } else if (/\.pdf$/i.test(it.name) || /\.html?$/i.test(it.name)) {
+      const fr = document.createElement("iframe");
+      fr.src = viewUrl(it);
+      body.appendChild(fr);
+      foot.innerHTML = dl;
+    } else if (/\.(txt|md|log|csv|json|xml)$/i.test(it.name)) {
+      try {
+        const text = await (await fetch(viewUrl(it))).text();
+        const pre = document.createElement("pre"); pre.textContent = text;
+        body.appendChild(pre);
+      } catch (e) { body.innerHTML = `<div class="empty">Could not load document</div>`; }
+      foot.innerHTML = dl;
+    } else {
+      body.innerHTML = `<div class="empty" style="color:#cfd6e6;text-align:center;padding:20px">No preview for this file type.<br><a style="color:#8b83ff" href="${viewUrl(it, false)}" download="${escapeHtml(it.name)}">Download it</a></div>`;
+    }
+  }
+
   async function refreshFiles() {
     const box = $("files");
     try {
@@ -1033,28 +1115,38 @@
       if (!j.items.length) { box.innerHTML = `<div class="empty">Nothing received yet. Pick a source above.</div>`; return; }
       const head = document.createElement("div");
       head.className = "empty";
-      head.textContent = `${j.count} file(s) · ${fmtSize(j.total_bytes)} on this computer`;
+      head.textContent = `${j.count} file(s) · ${fmtSize(j.total_bytes)} on this computer — tap to open`;
       box.innerHTML = "";
       box.appendChild(head);
-      for (const it of j.items.slice(0, 60)) {
+      for (const it of j.items) {
         const row = document.createElement("div");
-        row.className = "file";
-        const ic = document.createElement("span");
-        ic.innerHTML = ico(it.name); ic.setAttribute("aria-hidden", "true");
-        ic.style.cssText = "color: var(--muted); display: inline-flex; align-items: center; width: 20px; flex: none;";
+        row.className = "filehead";
+        const th = document.createElement("div");
+        th.className = "thumb";
+        if (isViewImg(it.name)) {
+          const im = document.createElement("img");
+          im.src = viewUrl(it); im.alt = ""; im.loading = "lazy";
+          th.appendChild(im);
+        } else {
+          th.innerHTML = ico(it.name);
+          th.style.color = "var(--accent)";
+        }
         const mid = document.createElement("div");
-        mid.style.flex = "1"; mid.style.minWidth = "0";
+        mid.className = "grow";
         const nm = document.createElement("div");
         nm.className = "nm"; nm.textContent = it.name;
         const meta = document.createElement("div");
         meta.className = "meta"; meta.textContent = `${fmtSize(it.size)} · ${it.category} · ${it.received}`;
         mid.append(nm, meta);
-        row.append(ic, mid);
+        row.append(th, mid);
         const a = document.createElement("a");
-        a.href = "/api/download/" + encodeURIComponent(it.stored_as);
+        a.href = viewUrl(it, false);
         a.textContent = "Get";
         a.setAttribute("download", it.name);
+        a.style.cssText = "color:var(--accent);font-weight:700;font-size:13px;padding:10px 8px;min-height:44px;display:inline-flex;align-items:center;text-decoration:none";
+        a.onclick = (ev) => ev.stopPropagation();
         row.appendChild(a);
+        row.onclick = () => openFileViewer(it);
         box.appendChild(row);
       }
     } catch (e) {
