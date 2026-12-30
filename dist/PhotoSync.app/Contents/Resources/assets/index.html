@@ -177,6 +177,20 @@
   .filehead .thumb img { width: 100%; height: 100%; object-fit: cover; }
   .filehead .nm { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .filehead .meta { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .seg { display: inline-flex; background: var(--bg, #f3f5fb); border: 1.5px solid var(--line); border-radius: 12px; padding: 3px; gap: 3px; flex: 1; min-width: 0; }
+  .segbtn { flex: 1; border: 0; background: transparent; border-radius: 9px; padding: 9px 10px; font-size: 13px; font-weight: 650; color: var(--muted); min-height: 40px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+  .segbtn.on { background: #fff; color: var(--accent); box-shadow: 0 1px 3px rgba(20,27,45,.12); }
+  .badge-n { font-size: 11px; font-weight: 700; background: var(--accent-soft); color: var(--accent); border-radius: 999px; padding: 1px 7px; font-variant-numeric: tabular-nums; }
+  .badge-n.warn { background: var(--warn-soft, #fef3c7); color: var(--warn, #b45309); }
+  .dgroup { border: 1px solid var(--line); border-radius: 12px; padding: 12px; margin-top: 10px; background: var(--bg, #f9fafe); }
+  .dghead { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .dghead .thumb { width: 44px; height: 44px; border-radius: 10px; overflow: hidden; background: var(--accent-soft); display: grid; place-items: center; color: var(--accent); flex: none; }
+  .dghead .thumb img { width: 100%; height: 100%; object-fit: cover; }
+  .dghead .nm { font-size: 14px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dghead .meta { font-size: 12px; color: var(--muted); }
+  .copies { margin-top: 8px; display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+  .copies b { color: var(--ink); }
   @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
   @media (min-width: 480px) {
     body { padding-left: 20px; padding-right: 20px; }
@@ -251,7 +265,10 @@
 
   <div class="panel">
     <div class="row">
-      <span><b>Files on this computer</b></span>
+      <div class="seg" role="tablist">
+        <button class="segbtn on" id="tabFiles" role="tab" aria-selected="true">Files</button>
+        <button class="segbtn" id="tabDupes" role="tab" aria-selected="false">Duplicates <span id="dupeBadge" class="badge-n">0</span></button>
+      </div>
       <button class="btn-ghost" id="refreshBtn">Refresh</button>
     </div>
     <div class="files" id="files"><div class="empty">Loading…</div></div>
@@ -1106,8 +1123,57 @@
     }
   }
 
-  async function refreshFiles() {
+  let filesTab = "files";
+
+  function setFilesTab(tab) {
+    filesTab = tab;
+    $("tabFiles").classList.toggle("on", tab === "files");
+    $("tabDupes").classList.toggle("on", tab === "dupes");
+    $("tabFiles").setAttribute("aria-selected", String(tab === "files"));
+    $("tabDupes").setAttribute("aria-selected", String(tab === "dupes"));
+    if (tab === "dupes") refreshDuplicates(); else refreshFiles();
+  }
+
+  async function refreshDuplicates() {
     const box = $("files");
+    try {
+      const r = await fetch("/api/duplicates");
+      const j = await r.json();
+      if (!j.ok) throw new Error(j.error || "error");
+      const total = j.total_duplicates || 0;
+      $("dupeBadge").textContent = String(total);
+      $("dupeBadge").className = "badge-n" + (total ? " warn" : "");
+      if (!j.groups || !j.groups.length) {
+        box.innerHTML = `<div class="empty">No duplicates yet. When the same photo or video is uploaded again from another device or account, it is detected on the server and listed here.</div>`;
+        return;
+      }
+      box.innerHTML = "";
+      for (const g of j.groups) {
+        const el = document.createElement("div");
+        el.className = "dgroup";
+        const first = g.first || {};
+        const isImgName = isViewImg(first.name || "");
+        const thumbHtml = isImgName
+          ? `<img src="/api/download/${encodeURIComponent(first.stored_as)}?device=${encodeURIComponent(first.device)}&inline=1" alt="" loading="lazy">`
+          : ico(first.name || "");
+        const copies = (g.copies || []).map((c) => `<div>also uploaded as <b>${escapeHtml(c.name)}</b> from <b>${escapeHtml(c.device)}</b>${c.source ? " · " + escapeHtml(c.source) : ""} · ${escapeHtml(c.received || "")}</div>`).join("");
+        el.innerHTML = `<div class="dghead"><div class="thumb">${thumbHtml}</div><div class="grow"><div class="nm">${escapeHtml(first.name || "")}</div><div class="meta">first from <b>${escapeHtml(first.device || "")}</b> · ${fmtSize(g.size || 0)} · ${escapeHtml(first.received || "")}</div></div><span class="badge-n warn">×${g.count}</span></div><div class="copies">${copies}</div>`;
+        el.querySelector(".dghead").onclick = () => openFileViewer({ name: first.name, stored_as: first.stored_as, device: first.device, size: g.size, category: "", received: first.received });
+        box.appendChild(el);
+      }
+    } catch (e) {
+      box.innerHTML = `<div class="empty">Could not load duplicates: ${escapeHtml(e.message)}</div>`;
+    }
+  }
+
+  async function refreshFiles() {
+    if (filesTab === "dupes") { return refreshDuplicates(); }
+    const box = $("files");
+    fetch("/api/duplicates").then((r) => r.json()).then((d) => {
+      const t = d.total_duplicates || 0;
+      $("dupeBadge").textContent = String(t);
+      $("dupeBadge").className = "badge-n" + (t ? " warn" : "");
+    }).catch(() => {});
     try {
       const r = await fetch("/api/files", { headers: { "X-Device": encodeURIComponent(state.device) } });
       const j = await r.json();
@@ -1170,7 +1236,9 @@
     });
     $("startBtn").addEventListener("click", startSync);
     $("stopBtn").addEventListener("click", stopSync);
-    $("refreshBtn").addEventListener("click", refreshFiles);
+    $("refreshBtn").addEventListener("click", () => { if (filesTab === "dupes") refreshDuplicates(); else refreshFiles(); });
+    $("tabFiles").addEventListener("click", () => setFilesTab("files"));
+    $("tabDupes").addEventListener("click", () => setFilesTab("dupes"));
     $("logoutBtn").addEventListener("click", logout);
 
     setAuthMode("login");
