@@ -12,7 +12,7 @@
     --card: #ffffff;
     --card-2: #f7f9fe;
     --ink: #141b2d;
-    --muted: #64708a;
+    --muted: #566178;
     --line: #dbe1ef;
     --accent: #4f46e5;
     --accent-2: #7c3aed;
@@ -48,11 +48,12 @@
   /* ---------- login ---------- */
   #login { min-height: calc(100vh - 44px); display: flex; flex-direction: column; justify-content: center; gap: 18px; }
   #login h1 { font-size: 30px; line-height: 1.1; letter-spacing: -0.035em; margin: 0; max-width: 15ch; }
-  #login h1 .grad { background: linear-gradient(90deg, var(--accent), var(--accent-2)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  #login h1 .grad { color: var(--accent); }
   #login p { margin: 0; color: var(--muted); max-width: 42ch; }
   .brandbar { display: flex; align-items: center; gap: 10px; margin-bottom: 4px; }
-  .brandmark { width: 40px; height: 40px; border-radius: 12px; background: linear-gradient(135deg, var(--accent), var(--accent-2)); display: grid; place-items: center; color: #fff; box-shadow: 0 6px 16px rgba(79,70,229,.35); }
-  .brandbar span { font-size: 13px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); }
+  .brandmark { display: inline-flex; align-items: center; color: var(--accent); background: none; padding: 0; }
+  .brandmark svg { width: 22px; height: 22px; }
+  .brandbar span { font-size: 13px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: var(--ink); }
   .field { display: flex; flex-direction: column; gap: 7px; }
   .field label { font-size: 13px; font-weight: 600; color: var(--ink); }
   .field input, .pin-row input {
@@ -61,17 +62,17 @@
     box-shadow: 0 1px 2px rgba(20,27,45,.04);
     transition: border-color .18s ease, box-shadow .18s ease;
   }
-  .field input::placeholder, .pin-row input::placeholder { color: #8a94ad; }
-  .field input:focus, .pin-row input:focus { border-color: var(--accent); outline: none; box-shadow: 0 0 0 4px rgba(79,70,229,.12); }
+  .field input::placeholder, .pin-row input::placeholder { color: #64708a; }
+  .field input:focus, .pin-row input:focus { border-color: var(--accent); outline: none; box-shadow: 0 2px 8px rgba(20,27,45,.12); }
   .pin-row { display: flex; gap: 8px; }
   .auth-tabs { display: flex; background: var(--card); border: 1.5px solid var(--line); border-radius: 14px; padding: 4px; gap: 4px; }
   .auth-tab { flex: 1; border: 0; background: transparent; border-radius: 10px; padding: 11px 10px; font-size: 15px; font-weight: 600; color: var(--muted); min-height: 44px; }
-  .auth-tab.on { background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #fff; box-shadow: 0 4px 12px rgba(79,70,229,.3); }
+  .auth-tab.on { background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #fff; box-shadow: 0 4px 12px rgba(20,27,45,.18); }
   .error { color: var(--bad); font-size: 14px; min-height: 20px; margin: 0; }
   .btn-primary {
     background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #fff; border: 0; border-radius: 14px;
     font-size: 17px; font-weight: 700; padding: 16px; width: 100%; min-height: 56px;
-    box-shadow: 0 8px 20px rgba(79,70,229,.32);
+    box-shadow: 0 8px 20px rgba(20,27,45,.18);
   }
   .btn-primary:disabled { opacity: .45; box-shadow: none; }
   .btn-ghost { background: var(--card); border: 1.5px solid var(--line); border-radius: 12px; padding: 10px 14px; font-size: 14px; font-weight: 600; min-height: 44px; color: var(--ink); }
@@ -92,7 +93,7 @@
   .cell { background: var(--card); padding: 12px 10px; min-height: 74px; display: flex; flex-direction: column; justify-content: space-between; min-width: 0; border-radius: 14px; border: 1.5px solid var(--line); box-shadow: var(--shadow); transition: border-color .18s ease, background .18s ease, transform .18s ease; }
   .cell b { font-size: 24px; font-weight: 750; letter-spacing: -0.04em; font-variant-numeric: tabular-nums; line-height: 1; }
   .cell span { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .cell.on { background: var(--accent-soft); border-color: var(--accent); box-shadow: 0 6px 16px rgba(79,70,229,.16); }
+  .cell.on { background: var(--accent-soft); border-color: var(--accent); box-shadow: 0 6px 16px rgba(20,27,45,.10); }
   .cell.on b { color: var(--accent); }
 
   .chips { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -121,7 +122,7 @@
   .log .bad { color: var(--bad); }
   details summary { font-size: 13px; font-weight: 600; color: var(--muted); cursor: pointer; min-height: 44px; display: flex; align-items: center; }
 
-  .btn-go { border: 0; border-radius: 16px; background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #fff; font-size: 17px; font-weight: 750; padding: 17px; width: 100%; min-height: 58px; box-shadow: 0 10px 24px rgba(79,70,229,.34); }
+  .btn-go { border: 0; border-radius: 16px; background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #fff; font-size: 17px; font-weight: 750; padding: 17px; width: 100%; min-height: 58px; box-shadow: 0 10px 24px rgba(20,27,45,.20); }
   .btn-go:disabled { opacity: .35; box-shadow: none; }
   .btn-go:not(:disabled):hover { filter: brightness(1.05); }
   .btn-stop { border: 1.5px solid var(--line); background: var(--card); border-radius: 14px; padding: 13px 14px; font-size: 14px; font-weight: 600; min-height: 48px; width: 100%; }
@@ -163,8 +164,7 @@
 <body>
 
 <section id="login">
-  <div class="brandbar"><div class="brandmark" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg></div><span>Photo Sync</span></div>
-  <h1>Send photos &amp; files to <span class="grad">this computer</span></h1>
+  <h1><span class="brandmark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg></span> Send photos &amp; files to <span class="grad">this computer</span></h1>
   <p>Same Wi-Fi. No app to install. Create an account once — your files always land in the same folder on this computer.</p>
   <div class="auth-tabs" role="tablist">
     <button class="auth-tab on" id="tabLogin" role="tab" aria-selected="true">Log in</button>
@@ -187,7 +187,7 @@
 
 <section id="app">
   <header>
-    <div class="brandbar"><div class="brandmark" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg></div><h1>Photo Sync</h1></div>
+    <h1><span class="brandmark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg></span> Photo Sync</h1>
     <span class="dev"><b id="devName">—</b><span id="transportBadge" class="badge">checking…</span></span>
   </header>
 
