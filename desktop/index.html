@@ -95,6 +95,8 @@
   input:focus { outline: none; border-color: var(--accent); }
   .inline-between { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
   .inline-between h2 { margin: 0; }
+  .qr { width: 190px; height: 190px; border: 1px solid var(--line); border-radius: 12px; background: #fff; padding: 8px; display: grid; place-items: center; flex: none; }
+  .qr svg { width: 100%; height: 100%; display: block; }
 </style>
 </head>
 <body>
@@ -139,6 +141,14 @@
           <code class="url grow" id="urlFull">—</code>
           <button class="btn" id="copyBtn">Copy link</button>
           <button class="btn" id="openBtn">Open in browser</button>
+        </div>
+        <div class="row" style="margin-top:14px;align-items:flex-start;gap:18px">
+          <div id="qrBox" class="qr"><div class="empty" style="padding:0">Start the server to show a QR code</div></div>
+          <div class="grow">
+            <div style="font-weight:700;margin-bottom:4px">Scan with your phone camera</div>
+            <div class="meta">Point the camera at the code — it opens this page in the phone browser over the local network. No typing, no app.</div>
+            <div class="meta" style="margin-top:6px">Or type: <code class="url" id="urlType" style="padding:3px 6px">—</code></div>
+          </div>
         </div>
         <div class="path" style="margin-top:8px" id="destPath">Storage: —</div>
       </div>
@@ -221,10 +231,18 @@
     $("startBtn").disabled = false;
   }
 
-  function renderOverview() {
+  async function renderOverview() {
     $("urlFull").textContent = state.url || "—";
     try { $("urlShort").textContent = state.url ? new URL(state.url).host.split(".")[0].replace(/-/g, ".").slice(0, 15) : "—"; } catch (e) { $("urlShort").textContent = "—"; }
     $("urlHint").textContent = state.running ? "Open on your phone (same Wi-Fi)" : "Start the server to get a URL";
+    $("urlType").textContent = state.url || "—";
+    const qr = $("qrBox");
+    if (state.running && state.url) {
+      const q = await ipc({ cmd: "qr", url: state.url });
+      qr.innerHTML = q && q.svg ? q.svg : `<div class="empty" style="padding:0">QR unavailable</div>`;
+    } else {
+      qr.innerHTML = `<div class="empty" style="padding:0">Start the server to show a QR code</div>`;
+    }
     $("destPath").textContent = "Storage: " + (state.dest || "—");
     $("settingsDest").textContent = state.dest || "—";
     const total = state.files.length;
@@ -281,17 +299,14 @@
       state.accounts = st.accounts || [];
     }
     setStatus();
-    if (state.running && state.localUrl) {
+    if (state.running) {
       try {
-        const [filesRes, dupesRes] = await Promise.all([
-          fetch(state.localUrl + "/api/admin/files").then((r) => r.json()).catch(() => null),
-          fetch(state.localUrl + "/api/duplicates").then((r) => r.json()).catch(() => null),
-        ]);
+        const [filesRes, dupesRes] = await Promise.all([ipc({ cmd: "admin_files" }), ipc({ cmd: "duplicates" })]);
         if (filesRes && filesRes.ok) state.files = filesRes.items || [];
         if (dupesRes && dupesRes.ok) state.dupes = dupesRes.groups || [];
       } catch (e) { /* server not reachable yet */ }
     } else { state.files = []; state.dupes = []; }
-    renderOverview(); renderFiles(); renderDupes();
+    await renderOverview(); renderFiles(); renderDupes();
   }
 
   function showView(v) {

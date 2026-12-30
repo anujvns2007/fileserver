@@ -44,6 +44,7 @@ url = "2"
 rfd = "0.18.0"
 wry = "0.58.3"
 tao = "0.38.1"
+qrcode = { version = "0.15.0", default-features = false, features = ["std"] }
 
 [build-dependencies]
 protox = "0.10"

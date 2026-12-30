@@ -203,6 +203,20 @@ fn handle_ipc(ctx: &Ctx, body: &str) -> (String, String) {
             }
         }
         "stop_server" => { stop_locked(ctx); serde_json::json!({"ok": true}) }
+        "qr" => {
+            let url = v["url"].as_str().unwrap_or("");
+            let enc: String = url.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{:02X}", b) }).collect();
+            let svg = http_get(ctx, &format!("/api/qr?data={}", enc));
+            serde_json::json!({"ok": !svg.is_empty(), "svg": svg})
+        }
+        "admin_files" => {
+            let body = http_get(ctx, "/api/admin/files");
+            serde_json::from_str(&body).unwrap_or_else(|_| serde_json::json!({"ok": false}))
+        }
+        "duplicates" => {
+            let body = http_get(ctx, "/api/duplicates");
+            serde_json::from_str(&body).unwrap_or_else(|_| serde_json::json!({"ok": false}))
+        }
         "pick_folder" => serde_json::json!({"path": cmd_pick_folder()}),
         "copy" => { cmd_copy(v["text"].as_str().unwrap_or("")); serde_json::json!({"ok": true}) }
         "open_url" => { cmd_open_url(v["url"].as_str().unwrap_or("")); serde_json::json!({"ok": true}) }

@@ -125,6 +125,7 @@ pub fn router(state: AppState) -> Router {
                 .push(Router::with_path("api/accounts").get(accounts_handler))
                 .push(Router::with_path("api/server/info").get(server_info_handler))
                 .push(Router::with_path("api/admin/files").get(admin_files_handler))
+                .push(Router::with_path("api/qr").get(qr_handler))
                 .push(Router::with_path("api/files/{name}").delete(delete_file_handler))
                 .push(Router::with_path("fs.Files/UploadChunk").post(grpc_upload_chunk))
                 .push(Router::with_path("fs.Files/CancelUpload").post(grpc_cancel_upload))
@@ -451,6 +452,65 @@ async fn server_info_handler(req: &mut Request, depot: &mut Depot, res: &mut Res
         "files_root": st.store().dest().join("devices").to_string_lossy(),
         "accounts": st.store().accounts(),
     }));
+}
+
+#[handler]
+async fn qr_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    if !is_loopback(req) {
+        return json_resp(res, StatusCode::FORBIDDEN, json!({"ok": false, "error": "localhost only"}));
+    }
+    let q = urllib::parse_query(req.uri().query().unwrap_or(""));
+    let data = q.get("data").cloned().unwrap_or_default();
+    if data.is_empty() {
+        return json_resp(res, StatusCode::BAD_REQUEST, json!({"ok": false, "error": "data required"}));
+    }
+    let code = match qrcode::QrCode::with_error_correction_level(data.as_bytes(), qrcode::EcLevel::M) {
+        Ok(c) => c,
+        Err(_) => return json_resp(res, StatusCode::BAD_REQUEST, json!({"ok": false, "error": "too long for QR"})),
+    };
+    let colors = code.to_colors();
+    let n = code.width();
+    let quiet = 4usize;
+    let total = n + quiet * 2;
+    let mut svg = String::with_capacity(total * total * 10);
+    svg.push_str(&format!("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 {t} {t}' shape-rendering='crispEdges'><rect width='{t}' height='{t}' fill='#ffffff'/><path fill='#141b2d' d='", t = total));
+    for y in 0..n {
+        for x in 0..n {
+            if colors[y * n + x] == qrcode::Color::Dark {
+                svg.push_str(&format!("M{},{}h1v1h-1z", x + quiet, y + quiet));
+            }
+        }
+    }
+    svg.push_str("'/></svg>");
+    cors(res);
+    res.headers_mut().insert("content-type", HeaderValue::from_static("image/svg+xml"));
+    res.render(svg);
+}
+
+mod urllib {
+    use std::collections::HashMap;
+    pub fn parse_query(q: &str) -> HashMap<String, String> {
+        let mut out = HashMap::new();
+        for kv in q.split('&') {
+            if let Some((k, v)) = kv.split_once('=') {
+                out.insert(decode(k), decode(v));
+            }
+        }
+        out
+    }
+    fn decode(s: &str) -> String {
+        let b = s.as_bytes();
+        let mut out = Vec::with_capacity(b.len());
+        let mut i = 0;
+        while i < b.len() {
+            if b[i] == b'%' && i + 2 < b.len() {
+                if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) { out.push(v); i += 3; continue; }
+            }
+            if b[i] == b'+' { out.push(b' '); } else { out.push(b[i]); }
+            i += 1;
+        }
+        String::from_utf8_lossy(&out).to_string()
+    }
 }
 
 #[handler]
