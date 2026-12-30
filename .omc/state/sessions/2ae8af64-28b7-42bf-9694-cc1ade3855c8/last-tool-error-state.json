@@ -1,0 +1,15 @@
+{
+  "version": 2,
+  "tool_name": "Bash",
+  "error": "Tool execution failed (details omitted for privacy).",
+  "timestamp": "2026-12-30T13:53:03.998Z",
+  "retry_count": 1,
+  "signature_hash": "74e956ddd776d2fb",
+  "path_hash": null,
+  "error_key": "7f4820f9dbfa19ce",
+  "call_key": "04186478ec67569f",
+  "package_key": "msg_3739bd6b5f4b4ba98b6f0e56c099fba6",
+  "package_ts": 1798638783996,
+  "nudge_sent": 0,
+  "end_sent": 0
+}

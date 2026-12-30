@@ -487,7 +487,7 @@ async fn read_grpc_request(req: &mut Request) -> Result<Bytes, String> {
         .to_string();
     let web_text = ct.contains("grpc-web-text");
     let payload = req
-        .payload()
+        .payload_with_max_size(64 * 1024 * 1024)
         .await
         .map_err(|e| format!("read body: {}", e))?
         .clone();
