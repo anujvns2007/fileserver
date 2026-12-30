@@ -1,0 +1,61 @@
+syntax = "proto3";
+
+package fs;
+
+service Files {
+  rpc UploadChunk(UploadChunkRequest) returns (UploadChunkReply);
+  rpc CancelUpload(CancelUploadRequest) returns (CancelUploadReply);
+  rpc ListFiles(ListFilesRequest) returns (ListFilesReply);
+}
+
+message UploadChunkRequest {
+  string device = 1;
+  string upload_id = 2;
+  int64 offset = 3;
+  bool final = 4;
+  string category = 5;
+  string source = 6;
+  string name = 7;
+  string mime = 8;
+  string sha256 = 9;
+  int64 size = 10;
+  bytes data = 11;
+}
+
+message UploadChunkReply {
+  bool ok = 1;
+  bool done = 2;
+  bool duplicate = 3;
+  string stored_as = 4;
+  string hash = 5;
+  int64 received = 6;
+  string error = 7;
+}
+
+message CancelUploadRequest {
+  string device = 1;
+  string upload_id = 2;
+}
+
+message CancelUploadReply {
+  bool ok = 1;
+}
+
+message ListFilesRequest {
+  string device = 1;
+}
+
+message FileInfo {
+  string name = 1;
+  string hash = 2;
+  string category = 3;
+  string source = 4;
+  int64 size = 5;
+  string mime = 6;
+  string received = 7;
+  string stored_as = 8;
+}
+
+message ListFilesReply {
+  repeated FileInfo files = 1;
+}

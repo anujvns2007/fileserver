@@ -1,0 +1,13 @@
+pub mod grpc;
+pub mod http_api;
+pub mod multipart;
+pub mod quic;
+pub mod store;
+pub mod transport;
+
+/// Generated protobuf messages from `proto/fileserver.proto`.
+pub mod proto {
+    pub mod fs {
+        include!(concat!(env!("OUT_DIR"), "/fs.rs"));
+    }
+}

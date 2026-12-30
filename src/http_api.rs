@@ -1,0 +1,739 @@
+//! HTTP routes: web UI, health, login, streaming multipart upload, download,
+//! list, plus gRPC / gRPC-Web unary RPCs on the same router.
+
+use bytes::Bytes;
+use salvo::http::{HeaderMap, HeaderValue, StatusCode};
+use salvo::prelude::*;
+use salvo::routing::FlowCtrl;
+use salvo::Request;
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use crate::proto::fs as pfs;
+use crate::store::{ChunkOutcome, LoginError, Store};
+
+pub struct AppState {
+    pub store: Arc<Store>,
+    pub index_path: PathBuf,
+}
+
+impl AppState {
+    fn store(&self) -> &Store {
+        &self.store
+    }
+}
+
+static APP_STATE: std::sync::OnceLock<AppState> = std::sync::OnceLock::new();
+
+pub fn init_state(state: AppState) {
+    let _ = APP_STATE.set(state);
+}
+
+fn state(_depot: &Depot) -> &'static AppState {
+    APP_STATE.get().expect("AppState missing")
+}
+
+fn cors(res: &mut Response) {
+    let h = res.headers_mut();
+    h.insert("access-control-allow-origin", HeaderValue::from_static("*"));
+    h.insert(
+        "access-control-allow-methods",
+        HeaderValue::from_static("GET, POST, OPTIONS"),
+    );
+    h.insert(
+        "access-control-allow-headers",
+        HeaderValue::from_static("content-type, x-device, grpc-timeout, x-grpc-web, x-user-agent"),
+    );
+    h.insert(
+        "access-control-expose-headers",
+        HeaderValue::from_static("grpc-status, grpc-message, content-type"),
+    );
+    h.insert(
+        "access-control-allow-private-network",
+        HeaderValue::from_static("true"),
+    );
+}
+
+fn json_resp(res: &mut Response, status: StatusCode, value: Value) {
+    cors(res);
+    res.status_code(status);
+    res.headers_mut().insert(
+        "content-type",
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    res.render(serde_json::to_string(&value).unwrap_or_default());
+}
+
+fn device_from<'a>(req: &'a Request, depot: &'a Depot) -> Option<(String, &'a Store)> {
+    let st = state(depot);
+    let dev = req
+        .headers()
+        .get("x-device")
+        .and_then(|v| v.to_str().ok())
+        .or_else(|| {
+            req.uri()
+                .query()
+                .and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix("device=")))
+        })
+        .unwrap_or("")
+        .to_string();
+    let device = urlencoding_decode(&dev);
+    if device.is_empty() {
+        return None;
+    }
+    st.store().slug_for_device(&device).map(|s| (s, st.store()))
+}
+
+fn urlencoding_decode(s: &str) -> String {
+    let mut out = Vec::with_capacity(s.len());
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        if b[i] == b'+' {
+            out.push(b' ');
+        } else {
+            out.push(b[i]);
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+pub fn router(state: AppState) -> Router {
+    init_state(state);
+    Router::new()
+        .push(
+            Router::with_path("/")
+                .get(index_handler)
+                .options(options_handler)
+                .push(Router::with_path("api/health").get(health_handler))
+                .push(Router::with_path("api/login").post(login_handler))
+                .push(Router::with_path("api/upload").post(upload_handler))
+                .push(Router::with_path("api/files").get(files_handler))
+                .push(Router::with_path("api/received").get(received_handler))
+                .push(Router::with_path("api/download/{name}").get(download_handler))
+                .push(Router::with_path("fs.Files/UploadChunk").post(grpc_upload_chunk))
+                .push(Router::with_path("fs.Files/CancelUpload").post(grpc_cancel_upload))
+                .push(Router::with_path("fs.Files/ListFiles").post(grpc_list_files))
+                .push(Router::with_path("fs.Files/{method}").post(grpc_unknown)),
+        )
+        .options(options_handler)
+}
+
+#[handler]
+async fn options_handler(res: &mut Response) {
+    cors(res);
+    res.status_code(StatusCode::NO_CONTENT);
+}
+
+#[handler]
+async fn index_handler(depot: &mut Depot, res: &mut Response) {
+    let st = state(depot);
+    match tokio::fs::read(&st.index_path).await {
+        Ok(bytes) => {
+            cors(res);
+            res.headers_mut().insert(
+                "content-type",
+                HeaderValue::from_static("text/html; charset=utf-8"),
+            );
+            res.headers_mut()
+                .insert("cache-control", HeaderValue::from_static("no-store"));
+            res.render(Bytes::from(bytes));
+        }
+        Err(e) => json_resp(
+            res,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({"ok": false, "error": format!("index not found: {}", e)}),
+        ),
+    }
+}
+
+#[handler]
+async fn health_handler(depot: &mut Depot, res: &mut Response) {
+    let st = state(depot);
+    json_resp(
+        res,
+        StatusCode::OK,
+        json!({
+            "ok": true,
+            "files_dir": st.store().dest().join("devices").to_string_lossy(),
+            "transports": ["quic", "grpc-web", "http"],
+            "grpc_web": true,
+        }),
+    )
+}
+
+#[handler]
+async fn login_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let body = req.payload().await.cloned().unwrap_or_default();
+    let v: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let device = v.get("device").and_then(|x| x.as_str()).unwrap_or("");
+    let pin = v.get("pin").and_then(|x| x.as_str()).unwrap_or("");
+    let st = state(depot);
+    match st.store().login(device, pin) {
+        Ok(l) => json_resp(
+            res,
+            StatusCode::OK,
+            json!({"ok": true, "device": device, "slug": l.slug, "created": l.created, "folder": st.store().files_dir(&l.slug).to_string_lossy()}),
+        ),
+        Err(LoginError::PinMismatch) => json_resp(
+            res,
+            StatusCode::CONFLICT,
+            json!({"ok": false, "error": "pin", "message": "That name already exists with a different PIN."}),
+        ),
+        Err(LoginError::EmptyName) => json_resp(
+            res,
+            StatusCode::BAD_REQUEST,
+            json!({"ok": false, "error": "invalid", "message": "Enter a device name and a 4-digit PIN."}),
+        ),
+    }
+}
+
+#[handler]
+async fn upload_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let st = state(depot);
+    let device = req
+        .headers()
+        .get("x-device")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let slug = match st.store().slug_for_device(&device) {
+        Some(s) => s,
+        None => {
+            return json_resp(
+                res,
+                StatusCode::BAD_REQUEST,
+                json!({"ok": false, "error": "unknown device; log in first"}),
+            )
+        }
+    };
+    let store = st.store().clone();
+    let make_tmp = move || store.temp_path();
+    let parsed = match crate::multipart::parse_streaming(req, make_tmp).await {
+        Ok(p) => p,
+        Err(e) => {
+            return json_resp(
+                res,
+                StatusCode::BAD_REQUEST,
+                json!({"ok": false, "error": e.to_string()}),
+            )
+        }
+    };
+    let file = match parsed.file {
+        Some(f) => f,
+        None => {
+            return json_resp(
+                res,
+                StatusCode::BAD_REQUEST,
+                json!({"ok": false, "error": "no file part"}),
+            )
+        }
+    };
+    let category = parsed.fields.get("category").cloned().unwrap_or_else(|| "file".into());
+    let source = parsed.fields.get("source").cloned().unwrap_or_else(|| "unknown".into());
+    let declared_hash = parsed.fields.get("hash").cloned().unwrap_or_default();
+    if !declared_hash.is_empty() && !declared_hash.eq_ignore_ascii_case(&file.sha256) {
+        let _ = std::fs::remove_file(&file.tmp_path);
+        return json_resp(
+            res,
+            StatusCode::BAD_REQUEST,
+            json!({"ok": false, "error": "hash mismatch"}),
+        );
+    }
+    match st.store().record(
+        &slug,
+        &file.tmp_path,
+        file.sha256.clone(),
+        &file.filename,
+        &category,
+        &source,
+        file.size as i64,
+        &file.content_type,
+    ) {
+        Ok(r) => json_resp(
+            res,
+            StatusCode::OK,
+            json!({
+                "ok": true, "hash": r.hash, "name": file.filename, "size": file.size,
+                "duplicate": r.duplicate, "stored_as": r.stored_as, "category": category, "source": source,
+            }),
+        ),
+        Err(e) => json_resp(
+            res,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({"ok": false, "error": e.to_string()}),
+        ),
+    }
+}
+
+#[handler]
+async fn files_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    match device_from(req, depot) {
+        Some((slug, store)) => {
+            let items: Vec<Value> = store
+                .list(&slug)
+                .into_iter()
+                .map(|e| {
+                    json!({
+                        "name": e.name, "hash": e.hash, "category": e.category, "source": e.source,
+                        "size": e.size, "mime": e.mime, "received": e.received, "stored_as": e.stored_as,
+                    })
+                })
+                .collect();
+            let total: i64 = store.list(&slug).iter().map(|e| e.size).sum();
+            json_resp(
+                res,
+                StatusCode::OK,
+                json!({"ok": true, "count": items.len(), "total_bytes": total, "items": items, "device": slug}),
+            )
+        }
+        None => json_resp(
+            res,
+            StatusCode::BAD_REQUEST,
+            json!({"ok": false, "error": "unknown device"}),
+        ),
+    }
+}
+
+#[handler]
+async fn received_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    match device_from(req, depot) {
+        Some((slug, store)) => json_resp(
+            res,
+            StatusCode::OK,
+            json!({"ok": true, "hashes": store.existing_hashes(&slug)}),
+        ),
+        None => json_resp(
+            res,
+            StatusCode::BAD_REQUEST,
+            json!({"ok": false, "error": "unknown device"}),
+        ),
+    }
+}
+
+#[handler]
+async fn download_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let name = req.param::<String>("name").unwrap_or_default();
+    let decoded = urlencoding_decode(&name);
+    let safe = match crate::store::safe_filename(&decoded) {
+        Some(s) => s,
+        None => {
+            return json_resp(res, StatusCode::BAD_REQUEST, json!({"ok": false, "error": "bad name"}))
+        }
+    };
+    let (slug, store) = match device_from(req, depot) {
+        Some(x) => x,
+        None => {
+            return json_resp(
+                res,
+                StatusCode::BAD_REQUEST,
+                json!({"ok": false, "error": "unknown device"}),
+            )
+        }
+    };
+    let target = store.files_dir(&slug).join(&safe);
+    let real = match std::fs::canonicalize(&target) {
+        Ok(p) => p,
+        Err(_) => {
+            return json_resp(res, StatusCode::NOT_FOUND, json!({"ok": false, "error": "not found"}))
+        }
+    };
+    let base = std::fs::canonicalize(store.files_dir(&slug)).unwrap_or_default();
+    if !real.starts_with(&base) {
+        return json_resp(res, StatusCode::BAD_REQUEST, json!({"ok": false, "error": "bad name"}));
+    }
+    match tokio::fs::read(&real).await {
+        Ok(bytes) => {
+            cors(res);
+            res.headers_mut()
+                .insert("content-type", HeaderValue::from_static("application/octet-stream"));
+            let ascii = safe.replace('"', "_");
+            let quoted: String = {
+                let mut q = String::new();
+                for b in ascii.bytes() {
+                    if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+                        q.push(b as char);
+                    } else {
+                        q.push_str(&format!("%{:02X}", b));
+                    }
+                }
+                q
+            };
+            if let Ok(v) = HeaderValue::from_str(&format!(
+                "attachment; filename=\"{}\"; filename*=UTF-8''{}",
+                ascii, quoted
+            )) {
+                res.headers_mut().insert("content-disposition", v);
+            }
+            res.render(Bytes::from(bytes));
+        }
+        Err(_) => json_resp(res, StatusCode::NOT_FOUND, json!({"ok": false, "error": "not found"})),
+    }
+}
+
+// ---------- gRPC / gRPC-Web ----------
+
+fn grpc_message_ok(proto_msg: &impl prost::Message) -> Bytes {
+    let payload = proto_msg.encode_to_vec();
+    let mut out = Vec::with_capacity(5 + payload.len());
+    out.push(0u8);
+    out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    out.extend_from_slice(&payload);
+    Bytes::from(out)
+}
+
+fn decode_grpc_request(req_body: &[u8]) -> Result<Bytes, String> {
+    if req_body.len() < 5 {
+        return Err("grpc frame too short".into());
+    }
+    let flag = req_body[0];
+    if flag != 0 {
+        return Err("compressed frames unsupported".into());
+    }
+    let len = u32::from_be_bytes([req_body[1], req_body[2], req_body[3], req_body[4]]) as usize;
+    if req_body.len() < 5 + len {
+        return Err("truncated grpc frame".into());
+    }
+    Ok(Bytes::copy_from_slice(&req_body[5..5 + len]))
+}
+
+fn is_grpc_web(req: &Request) -> bool {
+    req.headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .map(|ct| ct.contains("grpc-web"))
+        .unwrap_or(false)
+}
+
+/// Reply with one gRPC/gRPC-Web unary message.
+fn grpc_reply(req: &Request, res: &mut Response, msg: Bytes, status: u32, message: &str) {
+    cors(res);
+    let web = is_grpc_web(req);
+    let ct = if web {
+        "application/grpc-web+proto"
+    } else {
+        "application/grpc"
+    };
+    res.status_code(StatusCode::OK);
+    res.headers_mut()
+        .insert("content-type", HeaderValue::from_static(ct));
+    let sha = HeaderValue::from_static("same-origin");
+    res.headers_mut().insert("grpc-accept-encoding", HeaderValue::from_static("identity"));
+    let _ = sha;
+    let mut trailers = HeaderMap::new();
+    if let Ok(v) = HeaderValue::from_str(&status.to_string()) {
+        trailers.insert("grpc-status", v);
+    }
+    if status != 0 {
+        let enc = percent_encode(message);
+        if let Ok(v) = HeaderValue::from_str(&enc) {
+            trailers.insert("grpc-message", v);
+        }
+    }
+    if web {
+        // gRPC-Web over HTTP/1.1: trailer frame in the body with MSB set.
+        let mut tdata = String::new();
+        for (k, v) in trailers.iter() {
+            if let Ok(vs) = v.to_str() {
+                tdata.push_str(k.as_str());
+                tdata.push_str(": ");
+                tdata.push_str(vs);
+                tdata.push_str("\r\n");
+            }
+        }
+        let mut body = Vec::with_capacity(msg.len() + 5 + tdata.len());
+        body.extend_from_slice(&msg);
+        body.push(0x80);
+        body.extend_from_slice(&(tdata.len() as u32).to_be_bytes());
+        body.extend_from_slice(tdata.as_bytes());
+        res.render(Bytes::from(body));
+    } else {
+        // Native gRPC over HTTP/2 or HTTP/3: real trailers via channel body.
+        let mut tx = res.channel();
+        tokio::spawn(async move {
+            let _ = tx.send_data(msg).await;
+            let _ = tx.send_trailers(trailers).await;
+        });
+    }
+}
+
+fn percent_encode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+    out
+}
+
+async fn read_grpc_request(req: &mut Request) -> Result<Bytes, String> {
+    let ct = req
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let web_text = ct.contains("grpc-web-text");
+    let payload = req
+        .payload()
+        .await
+        .map_err(|e| format!("read body: {}", e))?
+        .clone();
+    let bytes = if web_text {
+        // base64 (possibly not for unary text mode? gRPC-Web text uses base64)
+        base64_decode(&payload)?
+    } else {
+        payload.to_vec()
+    };
+    decode_grpc_request(&bytes)
+}
+
+fn base64_decode(input: &[u8]) -> Result<Vec<u8>, String> {
+    let s: Vec<u8> = input
+        .iter()
+        .copied()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    let val = |c: u8| -> Result<u8, String> {
+        match c {
+            b'A'..=b'Z' => Ok(c - b'A'),
+            b'a'..=b'z' => Ok(c - b'a' + 26),
+            b'0'..=b'9' => Ok(c - b'0' + 52),
+            b'+' | b'-' => Ok(62),
+            b'/' | b'_' => Ok(63),
+            _ => Err("bad base64".to_string()),
+        }
+    };
+    let mut i = 0;
+    while i + 4 <= s.len() {
+        let a = val(s[i])?;
+        let b = val(s[i + 1])?;
+        let c = if s[i + 2] == b'=' { 0 } else { val(s[i + 2])? };
+        let d = if s[i + 3] == b'=' { 0 } else { val(s[i + 3])? };
+        out.push((a << 2) | (b >> 4));
+        if s[i + 2] != b'=' {
+            out.push((b << 4) | (c >> 2));
+        }
+        if s[i + 3] != b'=' {
+            out.push((c << 6) | d);
+        }
+        i += 4;
+    }
+    Ok(out)
+}
+
+#[handler]
+async fn grpc_upload_chunk(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let st = state(depot);
+    // Allow device via X-Device header or proto field.
+    let header_device = req
+        .headers()
+        .get("x-device")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let body = match read_grpc_request(req).await {
+        Ok(b) => b,
+        Err(e) => {
+            let reply = pfs::UploadChunkReply {
+                ok: false,
+                error: e.clone(),
+                ..Default::default()
+            };
+            return grpc_reply(req, res, grpc_message_ok(&reply), 3, &e);
+        }
+    };
+    let msg = match prost::Message::decode(body.as_ref()) {
+        Ok(m) => m,
+        Err(e) => {
+            let reply = pfs::UploadChunkReply {
+                ok: false,
+                error: format!("decode: {}", e),
+                ..Default::default()
+            };
+            return grpc_reply(req, res, grpc_message_ok(&reply), 3, "decode error");
+        }
+    };
+    let msg: pfs::UploadChunkRequest = msg;
+    let device = if !msg.device.is_empty() {
+        msg.device.clone()
+    } else {
+        urlencoding_decode(&header_device)
+    };
+    let slug = match st.store().slug_for_device(&device) {
+        Some(s) => s,
+        None => {
+            let reply = pfs::UploadChunkReply {
+                ok: false,
+                error: "unknown device; log in first".into(),
+                ..Default::default()
+            };
+            return grpc_reply(req, res, grpc_message_ok(&reply), 16, "unknown device");
+        }
+    };
+    let declared_size = if msg.size > 0 { Some(msg.size as u64) } else { None };
+    let declared_hash = if msg.sha256.is_empty() {
+        None
+    } else {
+        Some(msg.sha256.as_str())
+    };
+    let outcome = st.store().upload_chunk(
+        &slug,
+        &msg.upload_id,
+        msg.offset.max(0) as u64,
+        &msg.data,
+        msg.r#final,
+        &msg.name,
+        &msg.category,
+        &msg.source,
+        &msg.mime,
+        declared_size,
+        declared_hash,
+    );
+    match outcome {
+        Ok(ChunkOutcome::Appended { received }) => {
+            let reply = pfs::UploadChunkReply {
+                ok: true,
+                received: received as i64,
+                ..Default::default()
+            };
+            grpc_reply(req, res, grpc_message_ok(&reply), 0, "");
+        }
+        Ok(ChunkOutcome::AlreadyHas { received }) => {
+            let reply = pfs::UploadChunkReply {
+                ok: true,
+                received: received as i64,
+                ..Default::default()
+            };
+            grpc_reply(req, res, grpc_message_ok(&reply), 0, "");
+        }
+        Ok(ChunkOutcome::OffsetAhead { received }) => {
+            let reply = pfs::UploadChunkReply {
+                ok: false,
+                received: received as i64,
+                error: "offset ahead; rewind".into(),
+                ..Default::default()
+            };
+            grpc_reply(req, res, grpc_message_ok(&reply), 9, "offset ahead");
+        }
+        Ok(ChunkOutcome::Finished {
+            duplicate,
+            stored_as,
+            hash,
+            received,
+        }) => {
+            let reply = pfs::UploadChunkReply {
+                ok: true,
+                done: true,
+                duplicate,
+                stored_as,
+                hash,
+                received: received as i64,
+                error: String::new(),
+            };
+            grpc_reply(req, res, grpc_message_ok(&reply), 0, "");
+        }
+        Ok(ChunkOutcome::NoSession) => {
+            let reply = pfs::UploadChunkReply {
+                ok: false,
+                error: "no session".into(),
+                ..Default::default()
+            };
+            grpc_reply(req, res, grpc_message_ok(&reply), 9, "no session");
+        }
+        Err(e) => {
+            let reply = pfs::UploadChunkReply {
+                ok: false,
+                error: e.to_string(),
+                ..Default::default()
+            };
+            let code = if e.kind() == std::io::ErrorKind::InvalidData { 3 } else { 13 };
+            grpc_reply(req, res, grpc_message_ok(&reply), code, &e.to_string());
+        }
+    }
+}
+
+#[handler]
+async fn grpc_cancel_upload(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let st = state(depot);
+    let body = match read_grpc_request(req).await {
+        Ok(b) => b,
+        Err(e) => {
+            let reply = pfs::CancelUploadReply { ok: false };
+            return grpc_reply(req, res, grpc_message_ok(&reply), 3, &e);
+        }
+    };
+    let msg: pfs::CancelUploadRequest = prost::Message::decode(body.as_ref()).unwrap_or_default();
+    let slug = st.store().slug_for_device(&msg.device).unwrap_or_default();
+    let ok = if slug.is_empty() {
+        false
+    } else {
+        st.store().cancel_upload(&slug, &msg.upload_id)
+    };
+    let reply = pfs::CancelUploadReply { ok };
+    grpc_reply(req, res, grpc_message_ok(&reply), 0, "");
+}
+
+#[handler]
+async fn grpc_list_files(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let st = state(depot);
+    let body = match read_grpc_request(req).await {
+        Ok(b) => b,
+        Err(e) => {
+            let reply = pfs::ListFilesReply { files: vec![] };
+            return grpc_reply(req, res, grpc_message_ok(&reply), 3, &e);
+        }
+    };
+    let msg: pfs::ListFilesRequest = prost::Message::decode(body.as_ref()).unwrap_or_default();
+    let files = st
+        .store()
+        .slug_for_device(&msg.device)
+        .map(|slug| {
+            st.store()
+                .list(&slug)
+                .into_iter()
+                .map(|e| pfs::FileInfo {
+                    name: e.name,
+                    hash: e.hash,
+                    category: e.category,
+                    source: e.source,
+                    size: e.size,
+                    mime: e.mime,
+                    received: e.received,
+                    stored_as: e.stored_as,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let reply = pfs::ListFilesReply { files };
+    grpc_reply(req, res, grpc_message_ok(&reply), 0, "");
+}
+
+#[handler]
+async fn grpc_unknown(req: &mut Request, res: &mut Response) {
+    let _ = req;
+    res.status_code(StatusCode::OK);
+    cors(res);
+    res.headers_mut()
+        .insert("content-type", HeaderValue::from_static("application/grpc"));
+    let mut trailers = HeaderMap::new();
+    trailers.insert("grpc-status", HeaderValue::from_static("12"));
+    trailers.insert("grpc-message", HeaderValue::from_static("unimplemented"));
+    let mut tx = res.channel();
+    tokio::spawn(async move {
+        let _ = tx.send_trailers(trailers).await;
+    });
+}

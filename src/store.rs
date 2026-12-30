@@ -1,0 +1,758 @@
+//! Per-device storage: device registry (name + PIN), sanitized folder slugs,
+//! content-addressed files, and an append-only JSONL index per device.
+
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::SystemTime;
+
+const MAX_SLUG: usize = 40;
+const MAX_NAME: usize = 200;
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct DeviceRecord {
+    pub pin: String,
+    pub slug: String,
+    pub first_seen: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct FileEntry {
+    pub hash: String,
+    pub name: String,
+    pub category: String,
+    pub source: String,
+    pub size: i64,
+    pub mime: String,
+    pub received: String,
+    pub stored_as: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct RecordResult {
+    pub duplicate: bool,
+    pub stored_as: String,
+    pub hash: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoginError {
+    PinMismatch,
+    EmptyName,
+}
+
+#[derive(Debug, Clone)]
+pub struct DeviceLogin {
+    pub slug: String,
+    pub created: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChunkOutcome {
+    /// Chunk written; `received` is the new total length.
+    Appended { received: u64 },
+    /// Session was already written past this offset (idempotent retry); no write.
+    AlreadyHas { received: u64 },
+    /// Client is ahead of the temp file; it must rewind to `received`.
+    OffsetAhead { received: u64 },
+    /// `final` was set and the file was recorded.
+    Finished {
+        duplicate: bool,
+        stored_as: String,
+        hash: String,
+        received: u64,
+    },
+    /// No such session (expired/cancelled) — client should restart from 0.
+    NoSession,
+}
+
+#[derive(Debug)]
+struct UploadSession {
+    tmp: PathBuf,
+    sha: Sha256,
+    received: u64,
+    seen: bool,
+}
+
+#[derive(Debug, Clone)]
+struct FinishedInfo {
+    duplicate: bool,
+    stored_as: String,
+    hash: String,
+    received: u64,
+}
+
+pub struct Store {
+    dest: PathBuf,
+    devices: Mutex<HashMap<String, DeviceRecord>>,
+    index: Mutex<HashMap<String, HashSet<String>>>,
+    sessions: Mutex<HashMap<(String, String), UploadSession>>,
+    completed: Mutex<HashMap<(String, String), FinishedInfo>>,
+}
+
+fn now_human() -> String {
+    let secs = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    // Simple UTC-ish formatting without extra deps: use chrono-free math.
+    format_unix(secs)
+}
+
+fn format_unix(secs: u64) -> String {
+    // Convert unix seconds to YYYY-MM-DD HH:MM:SS UTC (civil calendar algorithm).
+    let days = (secs / 86400) as i64;
+    let rem = secs % 86400;
+    let (h, m, s) = (rem / 3600, (rem % 3600) / 60, rem % 60);
+    let z = days + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = (z - era * 146097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let mo = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = y + if mo <= 2 { 1 } else { 0 };
+    format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", y, mo, d, h, m, s)
+}
+
+/// `"Ashish's S24 🔥"` -> `"ashish-s-s24"`.
+pub fn slugify(name: &str) -> String {
+    let mut out = String::new();
+    let mut last_dash = false;
+    for ch in name.chars() {
+        let c = ch.to_ascii_lowercase();
+        if c.is_ascii_alphanumeric() {
+            out.push(c);
+            last_dash = false;
+        } else if !last_dash && !out.is_empty() {
+            out.push('-');
+            last_dash = true;
+        }
+    }
+    let out = out.trim_matches('-').to_string();
+    let out: String = out.chars().take(MAX_SLUG).collect();
+    let out = out.trim_matches('-').to_string();
+    if out.is_empty() {
+        let mut h = Sha256::new();
+        h.update(name.as_bytes());
+        let hex = hex(&h.finalize());
+        format!("device-{}", &hex[..8])
+    } else {
+        out
+    }
+}
+
+/// Keep Unicode, strip path separators and dangerous chars, cap length.
+pub fn safe_filename(name: &str) -> Option<String> {
+    let base = name.replace('\\', "/");
+    let base = base.split('/').filter(|s| !s.is_empty()).last()?;
+    let mut out: String = base
+        .chars()
+        .map(|c| match c {
+            '\u{0}'..='\u{1f}' | '\u{7f}' | '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+            _ => c,
+        })
+        .collect();
+    out = out.trim_matches(|c: char| c == ' ' || c == '.').to_string();
+    if out.is_empty() || out == "." || out == ".." {
+        return None;
+    }
+    if out.chars().count() > MAX_NAME {
+        let ext = out
+            .rsplit_once('.')
+            .map(|(_, e)| e.to_string())
+            .filter(|e| e.len() <= 16);
+        match ext {
+            Some(e) => {
+                let stem: String = out.chars().take(MAX_NAME - e.len() - 1).collect();
+                out = format!("{}.{}", stem, e);
+            }
+            None => out = out.chars().take(MAX_NAME).collect(),
+        }
+    }
+    Some(out)
+}
+
+pub fn hex(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        use std::fmt::Write;
+        let _ = write!(s, "{:02x}", b);
+    }
+    s
+}
+
+pub fn sha256_hex(data: &[u8]) -> String {
+    let mut h = Sha256::new();
+    h.update(data);
+    hex(&h.finalize())
+}
+
+fn sanitize_label(label: &str, default: &str) -> String {
+    let cleaned: String = label
+        .chars()
+        .map(|c| match c {
+            '\u{0}'..='\u{1f}' | '\u{7f}' | '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+            _ => c,
+        })
+        .collect();
+    let cleaned = cleaned.trim().to_string();
+    if cleaned.is_empty() {
+        default.to_string()
+    } else {
+        cleaned.chars().take(80).collect()
+    }
+}
+
+impl Store {
+    pub fn open(dest: PathBuf) -> io::Result<Store> {
+        std::fs::create_dir_all(dest.join("devices"))?;
+        std::fs::create_dir_all(dest.join(".tmp"))?;
+        std::fs::create_dir_all(dest.join("certs"))?;
+        let devices_path = dest.join("devices.json");
+        let devices: HashMap<String, DeviceRecord> = if devices_path.exists() {
+            serde_json::from_str(&std::fs::read_to_string(&devices_path)?).unwrap_or_default()
+        } else {
+            HashMap::new()
+        };
+        // Load per-device indexes.
+        let mut index: HashMap<String, HashSet<String>> = HashMap::new();
+        for rec in devices.values() {
+            let p = dest.join("devices").join(&rec.slug).join("received.jsonl");
+            let mut set = HashSet::new();
+            if let Ok(text) = std::fs::read_to_string(&p) {
+                for line in text.lines() {
+                    if let Ok(e) = serde_json::from_str::<FileEntry>(line) {
+                        set.insert(e.hash);
+                    }
+                }
+            }
+            index.insert(rec.slug.clone(), set);
+        }
+        let store = Store {
+            dest,
+            devices: Mutex::new(devices),
+            index: Mutex::new(index),
+            sessions: Mutex::new(HashMap::new()),
+            completed: Mutex::new(HashMap::new()),
+        };
+        store.sweep_tmp();
+        Ok(store)
+    }
+
+    pub fn dest(&self) -> &Path {
+        &self.dest
+    }
+
+    pub fn devices_file(&self) -> PathBuf {
+        self.dest.join("devices.json")
+    }
+
+    pub fn device_dir(&self, slug: &str) -> PathBuf {
+        self.dest.join("devices").join(slug)
+    }
+
+    pub fn files_dir(&self, slug: &str) -> PathBuf {
+        self.device_dir(slug).join("files")
+    }
+
+    pub fn index_path(&self, slug: &str) -> PathBuf {
+        self.device_dir(slug).join("received.jsonl")
+    }
+
+    /// Register a device or check its PIN.
+    pub fn login(&self, device: &str, pin: &str) -> Result<DeviceLogin, LoginError> {
+        let name = device.trim();
+        if name.is_empty() {
+            return Err(LoginError::EmptyName);
+        }
+        let pin = pin.trim();
+        if pin.len() != 4 || !pin.chars().all(|c| c.is_ascii_digit()) {
+            return Err(LoginError::EmptyName);
+        }
+        let mut devices = self.devices.lock().unwrap();
+        if let Some(rec) = devices.get(name) {
+            if rec.pin != pin {
+                return Err(LoginError::PinMismatch);
+            }
+            return Ok(DeviceLogin {
+                slug: rec.slug.clone(),
+                created: false,
+            });
+        }
+        let base = slugify(name);
+        let mut slug = base.clone();
+        let mut n = 2;
+        while devices.values().any(|r| r.slug == slug) {
+            slug = format!("{}-{}", base, n);
+            n += 1;
+        }
+        let rec = DeviceRecord {
+            pin: pin.to_string(),
+            slug: slug.clone(),
+            first_seen: now_human(),
+        };
+        devices.insert(name.to_string(), rec);
+        self.save_devices_locked(&devices);
+        drop(devices);
+        let dir = self.device_dir(&slug);
+        let _ = std::fs::create_dir_all(dir.join("files"));
+        self.index.lock().unwrap().insert(slug.clone(), HashSet::new());
+        Ok(DeviceLogin {
+            slug,
+            created: true,
+        })
+    }
+
+    fn save_devices_locked(&self, devices: &HashMap<String, DeviceRecord>) {
+        let p = self.devices_file();
+        let tmp = p.with_extension("json.tmp");
+        if let Ok(s) = serde_json::to_string_pretty(devices) {
+            if std::fs::write(&tmp, s).is_ok() {
+                let _ = std::fs::rename(&tmp, &p);
+            }
+        }
+    }
+
+    pub fn slug_for_device(&self, device: &str) -> Option<String> {
+        self.devices.lock().unwrap().get(device.trim()).map(|r| r.slug.clone())
+    }
+
+    pub fn existing_hashes(&self, slug: &str) -> Vec<String> {
+        self.index
+            .lock()
+            .unwrap()
+            .get(slug)
+            .map(|s| s.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    fn pick_final_name(&self, slug: &str, orig: &str, digest: &str) -> String {
+        let dir = self.files_dir(slug);
+        let mut cand = format!("{}_{}", &digest[..12], orig);
+        if dir.join(&cand).exists() {
+            cand = format!("{}_{}", &digest[..16], orig);
+        }
+        cand
+    }
+
+    /// Move an already-complete temp file into the device's files dir.
+    pub fn record(
+        &self,
+        slug: &str,
+        tmp_path: &Path,
+        sha: String,
+        name: &str,
+        category: &str,
+        source: &str,
+        size: i64,
+        mime: &str,
+    ) -> io::Result<RecordResult> {
+        let name = safe_filename(name).unwrap_or_else(|| "unnamed".to_string());
+        let category = sanitize_label(category, "file");
+        let source = sanitize_label(source, "unknown");
+        let files_dir = self.files_dir(slug);
+        std::fs::create_dir_all(&files_dir)?;
+
+        let dup_existing: Option<String> = {
+            let idx = self.index.lock().unwrap();
+            idx.get(slug)
+                .and_then(|s| if s.contains(&sha) { Some(sha.clone()) } else { None })
+        };
+        if dup_existing.is_some() {
+            let existing = self.find_stored_name(slug, &sha).unwrap_or_default();
+            let _ = std::fs::remove_file(tmp_path);
+            return Ok(RecordResult {
+                duplicate: true,
+                stored_as: existing,
+                hash: sha,
+            });
+        }
+
+        let stored_as = self.pick_final_name(slug, &name, &sha);
+        let final_path = files_dir.join(&stored_as);
+        if !final_path.exists() {
+            if std::fs::rename(tmp_path, &final_path).is_err() {
+                // Cross-device or other rename failure: copy then unlink.
+                std::fs::copy(tmp_path, &final_path)?;
+                let _ = std::fs::remove_file(tmp_path);
+            }
+        } else {
+            let _ = std::fs::remove_file(tmp_path);
+        }
+
+        let entry = FileEntry {
+            hash: sha.clone(),
+            name,
+            category,
+            source,
+            size,
+            mime: mime.to_string(),
+            received: now_human(),
+            stored_as: stored_as.clone(),
+        };
+        let line = serde_json::to_string(&entry).unwrap_or_default();
+        let idx_path = self.index_path(slug);
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&idx_path)?;
+        writeln!(f, "{}", line)?;
+        self.index
+            .lock()
+            .unwrap()
+            .entry(slug.to_string())
+            .or_default()
+            .insert(sha.clone());
+        Ok(RecordResult {
+            duplicate: false,
+            stored_as,
+            hash: sha,
+        })
+    }
+
+    fn find_stored_name(&self, slug: &str, hash: &str) -> Option<String> {
+        let text = std::fs::read_to_string(self.index_path(slug)).ok()?;
+        for line in text.lines().rev() {
+            if let Ok(e) = serde_json::from_str::<FileEntry>(line) {
+                if e.hash == hash {
+                    return Some(e.stored_as);
+                }
+            }
+        }
+        None
+    }
+
+    pub fn list(&self, slug: &str) -> Vec<FileEntry> {
+        let text = match std::fs::read_to_string(self.index_path(slug)) {
+            Ok(t) => t,
+            Err(_) => return Vec::new(),
+        };
+        let files_dir = self.files_dir(slug);
+        let mut out: Vec<FileEntry> = text
+            .lines()
+            .filter_map(|l| serde_json::from_str::<FileEntry>(l).ok())
+            .filter(|e| files_dir.join(&e.stored_as).exists())
+            .collect();
+        out.reverse();
+        out
+    }
+
+    // ---------- chunked upload sessions ----------
+
+    pub fn temp_path(&self) -> PathBuf {
+        self.dest
+            .join(".tmp")
+            .join(format!("up-{}.tmp", uuid::Uuid::new_v4()))
+    }
+
+    pub fn sweep_tmp(&self) -> usize {
+        let mut n = 0;
+        if let Ok(rd) = std::fs::read_dir(self.dest.join(".tmp")) {
+            for e in rd.flatten() {
+                if std::fs::remove_file(e.path()).is_ok() {
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+
+    /// Append a chunk to an upload session. Idempotent for retried offsets.
+    #[allow(clippy::too_many_arguments)]
+    pub fn upload_chunk(
+        &self,
+        slug: &str,
+        upload_id: &str,
+        offset: u64,
+        data: &[u8],
+        final_chunk: bool,
+        name: &str,
+        category: &str,
+        source: &str,
+        mime: &str,
+        declared_size: Option<u64>,
+        declared_hash: Option<&str>,
+    ) -> io::Result<ChunkOutcome> {
+        let key = (slug.to_string(), upload_id.to_string());
+        // A retried final chunk after a lost response must return the original
+        // completion result instead of starting a fresh session.
+        if let Some(fin) = self.completed.lock().unwrap().get(&key).cloned() {
+            return Ok(ChunkOutcome::Finished {
+                duplicate: fin.duplicate,
+                stored_as: fin.stored_as,
+                hash: fin.hash,
+                received: fin.received,
+            });
+        }
+        let mut sessions = self.sessions.lock().unwrap();
+        if !sessions.contains_key(&key) {
+            let tmp = self.temp_path();
+            std::fs::write(&tmp, b"")?;
+            sessions.insert(
+                key.clone(),
+                UploadSession {
+                    tmp,
+                    sha: Sha256::new(),
+                    received: 0,
+                    seen: false,
+                },
+            );
+        }
+        let sess = sessions.get_mut(&key).unwrap();
+        let current = sess.received;
+        let end = offset.saturating_add(data.len() as u64);
+
+        if offset < current {
+            if end <= current {
+                // Retried already-written chunk: idempotent no-op.
+                if final_chunk && sess.seen {
+                    // Already finalized earlier; session still present means it wasn't finished.
+                }
+                if !final_chunk {
+                    return Ok(ChunkOutcome::AlreadyHas { received: current });
+                }
+                // Final flag on an already-written chunk: rewrite? Only safe if the session
+                // was not completed; re-open and rewrite the tail from offset.
+                // Fall through to rewrite only when final and end > current is false:
+                // if exactly matches and not completed, just finalize.
+                if end == current {
+                    // Rewind to offset and rewrite this chunk to keep the hash consistent.
+                    let tmp = sess.tmp.clone();
+                    let mut f = std::fs::OpenOptions::new().write(true).open(&tmp)?;
+                    use std::io::{Seek, SeekFrom, Write};
+                    f.seek(SeekFrom::Start(offset))?;
+                    f.write_all(data)?;
+                    f.set_len(end)?;
+                    drop(f);
+                    // Recompute hash over the whole temp file.
+                    let bytes = std::fs::read(&tmp)?;
+                    let mut h = Sha256::new();
+                    h.update(&bytes);
+                    sess.sha = h;
+                    sess.received = end;
+                } else {
+                    return Ok(ChunkOutcome::AlreadyHas { received: current });
+                }
+            } else {
+                // Overlapping retry that extends past what we had: rewrite tail from offset.
+                let tmp = sess.tmp.clone();
+                let mut f = std::fs::OpenOptions::new().write(true).open(&tmp)?;
+                use std::io::{Seek, SeekFrom, Write};
+                f.seek(SeekFrom::Start(offset))?;
+                f.write_all(data)?;
+                f.set_len(end)?;
+                drop(f);
+                let bytes = std::fs::read(&tmp)?;
+                let mut h = Sha256::new();
+                h.update(&bytes);
+                sess.sha = h;
+                sess.received = end;
+            }
+        } else if offset > current {
+            return Ok(ChunkOutcome::OffsetAhead { received: current });
+        } else {
+            // offset == current: normal append.
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new().append(true).open(&sess.tmp)?;
+            f.write_all(data)?;
+            sess.sha.update(data);
+            sess.received = end;
+        }
+
+        let received = sess.received;
+        if !final_chunk {
+            return Ok(ChunkOutcome::Appended { received });
+        }
+
+        // Final chunk: validate, then record.
+        let tmp = sess.tmp.clone();
+        let digest = hex(&sess.sha.clone().finalize());
+        let mut sha = sess.sha.clone();
+        // Re-hash from disk to be safe (handles any rewrite path).
+        {
+            use std::io::Read;
+            let mut f = std::fs::File::open(&tmp)?;
+            let mut buf = [0u8; 65536];
+            let mut h = Sha256::new();
+            loop {
+                let n = f.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                h.update(&buf[..n]);
+            }
+            sha = h;
+        }
+        let digest = hex(&sha.finalize());
+        if let Some(size) = declared_size {
+            if size != received {
+                return Ok(ChunkOutcome::OffsetAhead { received });
+            }
+        }
+        if let Some(h) = declared_hash {
+            if !h.is_empty() && !h.eq_ignore_ascii_case(&digest) {
+                let _ = std::fs::remove_file(&tmp);
+                sessions.remove(&key);
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "hash mismatch"));
+            }
+        }
+        let res = self.record(
+            slug,
+            &tmp,
+            digest.clone(),
+            name,
+            category,
+            source,
+            received as i64,
+            mime,
+        )?;
+        sessions.remove(&key);
+        self.completed.lock().unwrap().insert(
+            key,
+            FinishedInfo {
+                duplicate: res.duplicate,
+                stored_as: res.stored_as.clone(),
+                hash: res.hash.clone(),
+                received,
+            },
+        );
+        Ok(ChunkOutcome::Finished {
+            duplicate: res.duplicate,
+            stored_as: res.stored_as,
+            hash: res.hash,
+            received,
+        })
+    }
+
+    pub fn cancel_upload(&self, slug: &str, upload_id: &str) -> bool {
+        let key = (slug.to_string(), upload_id.to_string());
+        self.completed.lock().unwrap().remove(&key);
+        let sess = self.sessions.lock().unwrap().remove(&key);
+        if let Some(s) = sess {
+            let _ = std::fs::remove_file(&s.tmp);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmpdir(name: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("fs-store-test-{}-{}", name, uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    #[test]
+    fn slugify_basic() {
+        assert_eq!(slugify("Ashish's S24 🔥"), "ashish-s-s24");
+        assert_eq!(slugify("  "), format!("device-{}", &sha256_hex(b"  ")[..8]));
+        assert_eq!(slugify("अशीष"), format!("device-{}", &sha256_hex("अशीष".as_bytes())[..8]));
+    }
+
+    #[test]
+    fn safe_filename_strips_paths() {
+        assert_eq!(safe_filename("../a/b:c.jpg").as_deref(), Some("b_c.jpg"));
+        assert_eq!(safe_filename("写真.jpg").as_deref(), Some("写真.jpg"));
+        assert_eq!(safe_filename(".."), None);
+        assert_eq!(safe_filename("C:\\x\\y.pdf").as_deref(), Some("y.pdf"));
+    }
+
+    #[test]
+    fn login_pin_and_collision() {
+        let d = tmpdir("login");
+        let s = Store::open(d.clone()).unwrap();
+        let a = s.login("Phone", "1234").unwrap();
+        assert!(a.created);
+        assert_eq!(a.slug, "phone");
+        assert_eq!(s.login("Phone", "1234").unwrap().slug, "phone");
+        assert_eq!(s.login("Phone", "9999").unwrap_err(), LoginError::PinMismatch);
+        // Second device name that slugifies to the same base gets a suffix.
+        let b = s.login("phone", "0000").unwrap();
+        assert!(b.created);
+        assert_ne!(b.slug, a.slug);
+        assert!(s.login("", "1234").is_err());
+        assert!(s.login("Phone", "12a4").is_err());
+    }
+
+    #[test]
+    fn record_dedupe_and_list() {
+        let d = tmpdir("record");
+        let s = Store::open(d.clone()).unwrap();
+        let l = s.login("My Phone", "1234").unwrap();
+        let tmp = s.temp_path();
+        std::fs::write(&tmp, b"hello photo").unwrap();
+        let hash = sha256_hex(b"hello photo");
+        let r1 = s.record(&l.slug, &tmp, hash.clone(), "IMG_1.jpg", "camera", "DCIM", 11, "image/jpeg").unwrap();
+        assert!(!r1.duplicate);
+        assert!(s.files_dir(&l.slug).join(&r1.stored_as).exists());
+        let tmp2 = s.temp_path();
+        std::fs::write(&tmp2, b"hello photo").unwrap();
+        let r2 = s.record(&l.slug, &tmp2, hash.clone(), "Copy.jpg", "downloads", "DL", 11, "image/jpeg").unwrap();
+        assert!(r2.duplicate);
+        assert_eq!(r2.stored_as, r1.stored_as);
+        assert!(!tmp2.exists());
+        let list = s.list(&l.slug);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].name, "IMG_1.jpg");
+        assert_eq!(s.existing_hashes(&l.slug), vec![hash]);
+    }
+
+    #[test]
+    fn chunked_upload_resumable() {
+        let d = tmpdir("chunks");
+        let s = Store::open(d).unwrap();
+        let l = s.login("Chunky", "1111").unwrap();
+        let data: Vec<u8> = (0..1000u32).map(|i| (i % 251) as u8).collect();
+        let hash = sha256_hex(&data);
+        // Chunk 1
+        let o1 = s.upload_chunk(&l.slug, "u1", 0, &data[..400], false, "a.bin", "downloads", "DL", "application/octet-stream", Some(1000), Some(&hash)).unwrap();
+        assert_eq!(o1, ChunkOutcome::Appended { received: 400 });
+        // Idempotent retry of chunk 1
+        let o1b = s.upload_chunk(&l.slug, "u1", 0, &data[..400], false, "a.bin", "downloads", "DL", "application/octet-stream", Some(1000), Some(&hash)).unwrap();
+        assert_eq!(o1b, ChunkOutcome::AlreadyHas { received: 400 });
+        // Jump ahead -> told to rewind
+        let oa = s.upload_chunk(&l.slug, "u1", 600, &data[600..800], false, "a.bin", "downloads", "DL", "", Some(1000), Some(&hash)).unwrap();
+        assert_eq!(oa, ChunkOutcome::OffsetAhead { received: 400 });
+        // Chunk 2 then final chunk 3
+        let o2 = s.upload_chunk(&l.slug, "u1", 400, &data[400..700], false, "a.bin", "downloads", "DL", "", Some(1000), Some(&hash)).unwrap();
+        assert_eq!(o2, ChunkOutcome::Appended { received: 700 });
+        let o3 = s.upload_chunk(&l.slug, "u1", 700, &data[700..], true, "a.bin", "downloads", "DL", "", Some(1000), Some(&hash)).unwrap();
+        match o3 {
+            ChunkOutcome::Finished { duplicate, stored_as, hash: h, received } => {
+                assert!(!duplicate);
+                assert_eq!(h, hash);
+                assert_eq!(received, 1000);
+                let on_disk = std::fs::read(s.files_dir(&l.slug).join(&stored_as)).unwrap();
+                assert_eq!(on_disk, data);
+            }
+            other => panic!("expected Finished, got {:?}", other),
+        }
+        // Retrying the final chunk on the same upload_id returns the cached completion.
+        let o4 = s.upload_chunk(&l.slug, "u1", 0, &data, true, "a.bin", "downloads", "DL", "", Some(1000), Some(&hash)).unwrap();
+        assert!(matches!(o4, ChunkOutcome::Finished { duplicate: false, .. }));
+        // A fresh upload_id for the same bytes is recognized as a duplicate.
+        let o5 = s.upload_chunk(&l.slug, "u1-new", 0, &data, true, "a2.bin", "downloads", "DL", "", Some(1000), Some(&hash)).unwrap();
+        assert!(matches!(o5, ChunkOutcome::Finished { duplicate: true, .. }));
+    }
+
+    #[test]
+    fn chunk_hash_mismatch_fails() {
+        let d = tmpdir("badhash");
+        let s = Store::open(d).unwrap();
+        let l = s.login("Bad", "1111").unwrap();
+        let err = s.upload_chunk(&l.slug, "u2", 0, b"data", true, "a.bin", "downloads", "DL", "", Some(4), Some(&"0".repeat(64))).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(s.cancel_upload(&l.slug, "u2") == false);
+    }
+}

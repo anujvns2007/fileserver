@@ -1,0 +1,4 @@
+/target
+/uploads
+*.tmp
+.DS_Store
