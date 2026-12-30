@@ -2,3 +2,4 @@
 /uploads
 *.tmp
 .DS_Store
+/.omc
