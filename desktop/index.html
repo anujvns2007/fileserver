@@ -195,10 +195,10 @@
 (() => {
   "use strict";
   const $ = (id) => document.getElementById(id);
-  const ipc = (cmd) => new Promise((resolve) => {
+  const ipc = (msg) => new Promise((resolve) => {
     const id = "c" + Math.random().toString(36).slice(2, 10);
     window.__lastIpc[id] = resolve;
-    window.ipc.postMessage(JSON.stringify({ id, cmd }));
+    window.ipc.postMessage(JSON.stringify({ id, ...msg }));
   });
   window.__lastIpc = {};
   window.__ipcResult = (id, payload) => { const f = window.__lastIpc[id]; if (f) { delete window.__lastIpc[id]; f(payload); } };

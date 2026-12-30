@@ -259,6 +259,18 @@ fn main() -> wry::Result<()> {
         });
     let webview = build_webview(builder, &window).expect("webview");
 
+    // Single-click: bring the server up automatically unless --no-autostart.
+    if !std::env::args().any(|a| a == "--no-autostart") {
+        let start_ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let certs = start_ctx.cert_dir.lock().unwrap().clone();
+            let dest = start_ctx.dest.lock().unwrap().clone();
+            if let Err(e) = cmd_start(&start_ctx, 443, &dest, &certs) {
+                eprintln!("autostart failed: {}", e);
+            }
+        });
+    }
+
     // Poll queued IPC results and evaluate them in the webview (runs on the UI thread).
     let pending_handle = std::thread::spawn(move || {
         // no-op placeholder; results are drained in the event loop below
