@@ -142,7 +142,7 @@ fn cmd_start(ctx: &Ctx, port: u16, dest: &str, cert_dir: &str) -> Result<(), Str
     let cert_dir = if cert_dir.is_empty() { "certs".to_string() } else { cert_dir.to_string() };
     let cert_path = std::fs::canonicalize(&cert_dir).unwrap_or_else(|_| PathBuf::from(&cert_dir));
     let mut cmd = Command::new(&bin);
-    cmd.args(["--port", &port.to_string(), "--dest", &dest, "--cert-dir", &cert_path.to_string_lossy()]);
+    cmd.args(["--port", &port.to_string(), "--dest", &dest, "--cert-dir", &cert_path.to_string_lossy(), "--local-http", "44790"]);
     if let Some(assets) = resolve_bundled("assets") {
         cmd.args(["--index", &assets.join("index.html").to_string_lossy()]);
     }
@@ -174,9 +174,14 @@ fn stop_locked(ctx: &Ctx) {
 }
 
 fn http_get(ctx: &Ctx, path: &str) -> String {
-    let port = *ctx.port.lock().unwrap();
-    let out = Command::new("curl").args(["-sk", "-m", "5", &format!("{}{}", local_base(port), path)]).output();
+    let out = Command::new("curl").args(["-s", "-m", "8", &format!("http://127.0.0.1:44790{}", path)]).output();
     out.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default()
+}
+
+fn uuid_like() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let n = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    format!("{:x}", n)
 }
 
 fn handle_ipc(ctx: &Ctx, body: &str) -> (String, String) {
@@ -192,7 +197,7 @@ fn handle_ipc(ctx: &Ctx, body: &str) -> (String, String) {
             let port = *ctx.port.lock().unwrap();
             serde_json::json!({
                 "running": running, "url": ctx.lan_url.lock().unwrap().clone(),
-                "local_url": if running { local_base(port) } else { String::new() },
+                "local_url": if running { "http://127.0.0.1:44790".to_string() } else { String::new() },
                 "dest": ctx.dest.lock().unwrap().clone(), "port": port, "accounts": accounts
             })
         }
@@ -223,6 +228,18 @@ fn handle_ipc(ctx: &Ctx, body: &str) -> (String, String) {
         "pick_folder" => serde_json::json!({"path": cmd_pick_folder()}),
         "copy" => { cmd_copy(v["text"].as_str().unwrap_or("")); serde_json::json!({"ok": true}) }
         "open_url" => { cmd_open_url(v["url"].as_str().unwrap_or("")); serde_json::json!({"ok": true}) }
+        "save_file" => {
+            // {device, name, mime, category, data_base64} -> POST to local http admin save
+            let tmp = std::env::temp_dir().join(format!("ps-save-{}.json", uuid_like()));
+            let body = v["payload"].to_string();
+            let _ = std::fs::write(&tmp, body);
+            let out = Command::new("curl")
+                .args(["-s", "-m", "60", "-X", "POST", "-H", "content-type: application/json", "--data-binary", &format!("@{}", tmp.display()), "http://127.0.0.1:44790/api/admin/save"])
+                .output();
+            let _ = std::fs::remove_file(&tmp);
+            let body = out.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+            serde_json::from_str(&body).unwrap_or_else(|_| serde_json::json!({"ok": false, "error": "save failed"}))
+        }
         "delete_file" => {
             let dev = v["device"].as_str().unwrap_or("");
             let stored = v["stored"].as_str().unwrap_or("");

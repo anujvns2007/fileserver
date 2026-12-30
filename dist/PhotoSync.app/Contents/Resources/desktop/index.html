@@ -97,6 +97,27 @@
   .inline-between h2 { margin: 0; }
   .qr { width: 190px; height: 190px; border: 1px solid var(--line); border-radius: 12px; background: #fff; padding: 8px; display: grid; place-items: center; flex: none; }
   .qr svg { width: 100%; height: 100%; display: block; }
+  /* ---------- viewer overlay ---------- */
+  .overlay { position: fixed; inset: 0; background: rgba(8,12,24,.86); display: none; align-items: center; justify-content: center; z-index: 50; padding: 24px; }
+  .overlay.on { display: flex; }
+  .viewer { background: #fff; border-radius: 16px; width: min(1180px, 100%); height: min(86vh, 900px); display: grid; grid-template-rows: auto 1fr auto; overflow: hidden; box-shadow: 0 24px 60px rgba(0,0,0,.5); }
+  .vhead { display: flex; align-items: center; gap: 12px; padding: 13px 16px; border-bottom: 1px solid var(--line); }
+  .vhead .nm { font-size: 14px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .vhead .meta { font-size: 12px; }
+  .vclose { margin-left: auto; border: 1.5px solid var(--line); border-radius: 10px; padding: 7px 12px; font-weight: 650; font-size: 13px; background: #fff; }
+  .vbody { position: relative; background: #0d1220; display: grid; place-items: center; overflow: hidden; min-height: 0; }
+  .vbody img, .vbody video, .vbody canvas { max-width: 100%; max-height: 100%; display: block; }
+  .vbody .doc { width: 100%; height: 100%; background: #fff; }
+  .vbody iframe { width: 100%; height: 100%; border: 0; background: #fff; }
+  .vbody pre { margin: 0; padding: 20px; width: 100%; height: 100%; overflow: auto; background: #fff; color: #141b2d; font: 13px/1.6 ui-monospace, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .vbody textarea { width: 100%; height: 100%; border: 0; resize: none; padding: 20px; font: 13px/1.6 ui-monospace, Menlo, monospace; color: #141b2d; outline: none; }
+  .vbody .empty { color: #9aa3b8; }
+  .vfoot { display: flex; align-items: center; gap: 8px; padding: 11px 16px; border-top: 1px solid var(--line); flex-wrap: wrap; }
+  .vfoot label { font-size: 12px; font-weight: 650; color: var(--muted); display: inline-flex; align-items: center; gap: 6px; }
+  .vfoot input[type=range] { width: 110px; accent-color: var(--accent); }
+  .vfoot .sep { width: 1px; height: 22px; background: var(--line); margin: 0 4px; }
+  .vfoot .spacer { flex: 1; }
+
 </style>
 </head>
 <body>
@@ -200,6 +221,18 @@
     </section>
   </main>
 </div>
+
+<div class="overlay" id="overlay">
+  <div class="viewer" role="dialog" aria-modal="true">
+    <div class="vhead">
+      <span class="nm" id="vName">—</span>
+      <span class="meta" id="vMeta"></span>
+      <button class="vclose" id="vClose">Close</button>
+    </div>
+    <div class="vbody" id="vBody"></div>
+    <div class="vfoot" id="vFoot"></div>
+  </div>
+</div>
 <div class="toast" id="toast"></div>
 <script>
 (() => {
@@ -270,12 +303,18 @@
     const rows = state.files.filter((f) => accountFilter === "all" || f.device === accountFilter);
     $("filesBody").innerHTML = rows.map((f) => {
       const thumb = isImg(f.name) ? `<img src="${state.localUrl}/api/download/${encodeURIComponent(f.stored_as)}?device=${encodeURIComponent(f.device)}" alt="" loading="lazy">` : (isVid(f.name) ? "▶" : "▤");
-      return `<tr><td><div class="thumb">${thumb}</div></td><td><div class="nm">${esc(f.name)}</div><div class="meta">${esc(f.category || "")}</div></td><td><span class="pill">${esc(f.device)}</span></td><td>${fmtSize(f.size)}</td><td class="meta">${esc(f.received || "")}</td><td><button class="btn sm danger" data-del="${esc(f.stored_as)}" data-dev="${esc(f.device)}">Delete</button></td></tr>`;
+      return `<tr style="cursor:pointer" data-open="${esc(f.device)}|${esc(f.stored_as)}"><td><div class="thumb">${thumb}</div></td><td><div class="nm">${esc(f.name)}</div><div class="meta">${esc(f.category || "")}</div></td><td><span class="pill">${esc(f.device)}</span></td><td>${fmtSize(f.size)}</td><td class="meta">${esc(f.received || "")}</td><td><button class="btn sm danger" data-del="${esc(f.stored_as)}" data-dev="${esc(f.device)}">Delete</button></td></tr>`;
     }).join("");
     $("filesEmpty").style.display = rows.length ? "none" : "";
-    $("filesBody").querySelectorAll("[data-del]").forEach((b) => b.onclick = async () => {
+    $("filesBody").querySelectorAll("[data-del]").forEach((b) => b.onclick = async (ev) => {
+      ev.stopPropagation();
       const r = await ipc({ cmd: "delete_file", device: b.dataset.dev, stored: b.dataset.del });
       if (r && r.ok) { toast("Deleted"); await refresh(); } else toast("Delete failed");
+    });
+    $("filesBody").querySelectorAll("[data-open]").forEach((tr) => tr.onclick = () => {
+      const [dev, stored] = tr.dataset.open.split("|");
+      const f = state.files.find((x) => x.device === dev && x.stored_as === stored);
+      if (f) openViewer(f);
     });
   }
 
@@ -325,6 +364,190 @@
   $("saveSettingsBtn").onclick = async () => { await ipc({ cmd: "stop_server" }); const r = await ipc({ cmd: "start_server", port: Number($("portInput").value) || 443, dest: state.dest || "", cert_dir: $("certDirInput").value }); toast(r && r.ok ? "Restarted" : "Restart failed"); await refresh(); };
   $("refreshAccounts").onclick = refresh;
   $("refreshDupes").onclick = refresh;
+
+
+  // ---------- viewers & editors ----------
+  const mediaUrl = (f, inline = true) => `${state.localUrl}/api/download/${encodeURIComponent(f.stored_as)}?device=${encodeURIComponent(f.device)}${inline ? "&inline=1" : ""}`;
+  const isDocText = (name) => /\.(txt|md|log|csv|json|xml)$/i.test(name);
+  const isPdf = (name) => /\.pdf$/i.test(name);
+  const isHtml = (name) => /\.html?$/i.test(name);
+
+  function blobToB64(blob) {
+    return new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => { const s = String(r.result); resolve(s.slice(s.indexOf(",") + 1)); };
+      r.onerror = reject;
+      r.readAsDataURL(blob);
+    });
+  }
+  async function saveEdited(f, blob, newName, mime) {
+    const payload = { device: f.device, name: newName, mime, category: f.category || "camera", data_base64: await blobToB64(blob) };
+    const r = await ipc({ cmd: "save_file", payload });
+    if (r && r.ok) {
+      toast(r.duplicate ? "Same content already saved" : `Saved ${r.stored_as} (${fmtSize(r.size)})`);
+      await refresh();
+    } else toast("Save failed: " + ((r && r.error) || "unknown"));
+  }
+  function editedName(name, suffix, ext) {
+    const i = name.lastIndexOf(".");
+    const base = i > 0 ? name.slice(0, i) : name;
+    return `${base}${suffix}${ext ? "." + ext : ""}`;
+  }
+
+  function closeViewer() {
+    const v = $("vBody");
+    v.querySelectorAll("video").forEach((x) => { try { x.pause(); x.src = ""; } catch (e) {} });
+    $("overlay").classList.remove("on");
+    v.innerHTML = "";
+    $("vFoot").innerHTML = "";
+  }
+  $("vClose").onclick = closeViewer;
+  $("overlay").onclick = (e) => { if (e.target === $("overlay")) closeViewer(); };
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeViewer(); });
+
+  function foot(html) { $("vFoot").innerHTML = html; return $("vFoot"); }
+
+  function openViewer(f) {
+    $("vName").textContent = f.name;
+    $("vMeta").textContent = `${fmtSize(f.size)} · ${f.device} · ${f.received || ""}`;
+    $("overlay").classList.add("on");
+    $("vBody").innerHTML = "";
+    foot("");
+    if (isImg(f.name)) openImageViewer(f);
+    else if (isVid(f.name)) openVideoViewer(f);
+    else openDocViewer(f);
+  }
+
+  // ----- photo -----
+  function openImageViewer(f) {
+    const body = $("vBody");
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d");
+    const img = new Image();
+    const st = { zoom: 1, rot: 0, bright: 100, contrast: 100 };
+    const draw = () => {
+      const cw = img.naturalWidth, ch = img.naturalHeight;
+      const swapped = st.rot % 180 !== 0;
+      canvas.width = swapped ? ch : cw;
+      canvas.height = swapped ? cw : ch;
+      ctx.save();
+      ctx.filter = `brightness(${st.bright}%) contrast(${st.contrast}%)`;
+      ctx.translate(canvas.width / 2, canvas.height / 2);
+      ctx.rotate((st.rot * Math.PI) / 180);
+      ctx.scale(st.zoom, st.zoom);
+      ctx.drawImage(img, -cw / 2, -ch / 2);
+      ctx.restore();
+    };
+    img.onload = () => { body.innerHTML = ""; body.appendChild(canvas); draw(); };
+    img.onerror = () => { body.innerHTML = `<div class="empty">Could not load image</div>`; };
+    img.src = mediaUrl(f);
+    const ft = foot(`
+      <button class="btn sm" id="vRot">Rotate 90°</button>
+      <button class="btn sm" id="vZoomIn">+</button>
+      <button class="btn sm" id="vZoomOut">−</button>
+      <span class="sep"></span>
+      <label>Brightness <input type="range" id="vBright" min="50" max="150" value="100"></label>
+      <label>Contrast <input type="range" id="vContrast" min="50" max="150" value="100"></label>
+      <button class="btn sm" id="vReset">Reset</button>
+      <span class="spacer"></span>
+      <button class="btn sm" id="vDownload">Download</button>
+      <button class="btn primary sm" id="vSave">Save edited copy</button>`);
+    ft.querySelector("#vRot").onclick = () => { st.rot = (st.rot + 90) % 360; draw(); };
+    ft.querySelector("#vZoomIn").onclick = () => { st.zoom = Math.min(4, st.zoom * 1.25); draw(); };
+    ft.querySelector("#vZoomOut").onclick = () => { st.zoom = Math.max(0.25, st.zoom / 1.25); draw(); };
+    ft.querySelector("#vBright").oninput = (e) => { st.bright = +e.target.value; draw(); };
+    ft.querySelector("#vContrast").oninput = (e) => { st.contrast = +e.target.value; draw(); };
+    ft.querySelector("#vReset").onclick = () => { Object.assign(st, { zoom: 1, rot: 0, bright: 100, contrast: 100 }); ft.querySelector("#vBright").value = 100; ft.querySelector("#vContrast").value = 100; draw(); };
+    ft.querySelector("#vDownload").onclick = () => { window.open(mediaUrl(f, false), "_blank"); };
+    ft.querySelector("#vSave").onclick = () => {
+      canvas.toBlob((blob) => { if (blob) saveEdited(f, blob, editedName(f.name, "_edited", "jpg"), "image/jpeg"); }, "image/jpeg", 0.92);
+    };
+  }
+
+  // ----- video -----
+  function openVideoViewer(f) {
+    const body = $("vBody");
+    const video = document.createElement("video");
+    video.controls = true; video.playsInline = true; video.preload = "metadata";
+    video.src = mediaUrl(f);
+    body.appendChild(video);
+    const ft = foot(`
+      <button class="btn sm" id="vFrame">Capture frame</button>
+      <label><input type="checkbox" id="vMute"> Mute saved copy</label>
+      <span class="sep"></span>
+      <label>Trim from <input type="number" id="vStart" min="0" step="0.1" value="0" style="width:74px"> s</label>
+      <label>to <input type="number" id="vEnd" min="0" step="0.1" value="0" style="width:74px"> s</label>
+      <button class="btn sm" id="vTrim">Save trimmed copy</button>
+      <span class="spacer"></span>
+      <button class="btn sm" id="vDownload">Download</button>`);
+    video.onloadedmetadata = () => { ft.querySelector("#vEnd").value = (video.duration || 0).toFixed(1); };
+    ft.querySelector("#vFrame").onclick = () => {
+      if (!video.videoWidth) return toast("Video not ready");
+      const c = document.createElement("canvas");
+      c.width = video.videoWidth; c.height = video.videoHeight;
+      c.getContext("2d").drawImage(video, 0, 0);
+      c.toBlob((b) => b && saveEdited(f, b, editedName(f.name, "_frame", "png"), "image/png"), "image/png");
+    };
+    ft.querySelector("#vTrim").onclick = async () => {
+      const start = Math.max(0, +ft.querySelector("#vStart").value || 0);
+      const end = Math.min(video.duration || 0, +ft.querySelector("#vEnd").value || video.duration || 0);
+      if (!(end > start)) return toast("End must be after start");
+      if (!("captureStream" in video) || typeof MediaRecorder === "undefined") return toast("Trim needs a browser with MediaRecorder");
+      const mute = ft.querySelector("#vMute").checked;
+      const stream = video.captureStream();
+      if (mute) stream.getAudioTracks().forEach((t) => t.enabled = false);
+      const rec = new MediaRecorder(stream, { mimeType: "video/webm" });
+      const chunks = [];
+      rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+      rec.onstop = () => {
+        const blob = new Blob(chunks, { type: "video/webm" });
+        saveEdited(f, blob, editedName(f.name, "_trimmed", "webm"), "video/webm");
+      };
+      video.currentTime = start;
+      await new Promise((r) => { if (Math.abs(video.currentTime - start) < 0.05) r(); else video.onseeked = () => r(); });
+      rec.start();
+      video.muted = mute; video.play();
+      const stopAt = () => { if (video.currentTime >= end || video.ended) { video.pause(); video.removeEventListener("timeupdate", stopAt); rec.stop(); } };
+      video.addEventListener("timeupdate", stopAt);
+      toast("Recording trimmed clip…");
+    };
+    ft.querySelector("#vDownload").onclick = () => { window.open(mediaUrl(f, false), "_blank"); };
+  }
+
+  // ----- document / text -----
+  async function openDocViewer(f) {
+    const body = $("vBody");
+    const ft = foot("");
+    if (isPdf(f.name) || isHtml(f.name) || !isDocText(f.name)) {
+      if (isPdf(f.name) || isHtml(f.name)) {
+        const fr = document.createElement("iframe");
+        fr.src = mediaUrl(f);
+        body.appendChild(fr);
+      } else {
+        body.innerHTML = `<div class="empty" style="color:#cfd6e6">No preview for this file type</div>`;
+      }
+      ft.innerHTML = `<span class="spacer"></span><button class="btn sm" id="vDownload">Download</button>`;
+      ft.querySelector("#vDownload").onclick = () => { window.open(mediaUrl(f, false), "_blank"); };
+      return;
+    }
+    // editable text documents
+    let text = "";
+    try { text = await (await fetch(mediaUrl(f))).text(); } catch (e) { toast("Could not load: " + e.message); }
+    const ta = document.createElement("textarea");
+    ta.value = text; ta.spellcheck = false;
+    body.appendChild(ta);
+    ft.innerHTML = `
+      <span class="meta">Edit text and save a copy</span>
+      <span class="spacer"></span>
+      <button class="btn sm" id="vDownload">Download</button>
+      <button class="btn primary sm" id="vSave">Save edited copy</button>`;
+    ft.querySelector("#vDownload").onclick = () => { window.open(mediaUrl(f, false), "_blank"); };
+    ft.querySelector("#vSave").onclick = () => {
+      const blob = new Blob([ta.value], { type: f.mime || "text/plain" });
+      const ext = (f.name.split(".").pop() || "txt");
+      saveEdited(f, blob, editedName(f.name, "_edited", ext), f.mime || "text/plain");
+    };
+  }
 
   refresh();
   setInterval(refresh, 4000);

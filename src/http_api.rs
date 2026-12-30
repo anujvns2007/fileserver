@@ -126,6 +126,7 @@ pub fn router(state: AppState) -> Router {
                 .push(Router::with_path("api/server/info").get(server_info_handler))
                 .push(Router::with_path("api/admin/files").get(admin_files_handler))
                 .push(Router::with_path("api/qr").get(qr_handler))
+                .push(Router::with_path("api/admin/save").post(admin_save_handler))
                 .push(Router::with_path("api/files/{name}").delete(delete_file_handler))
                 .push(Router::with_path("fs.Files/UploadChunk").post(grpc_upload_chunk))
                 .push(Router::with_path("fs.Files/CancelUpload").post(grpc_cancel_upload))
@@ -394,8 +395,10 @@ async fn download_handler(req: &mut Request, depot: &mut Depot, res: &mut Respon
     match tokio::fs::read(&real).await {
         Ok(bytes) => {
             cors(res);
+            let inline = req.uri().query().map(|q| q.split('&').any(|kv| kv == "inline=1")).unwrap_or(false);
+            let mime = mime_for_name(&safe);
             res.headers_mut()
-                .insert("content-type", HeaderValue::from_static("application/octet-stream"));
+                .insert("content-type", HeaderValue::from_static(mime));
             let ascii = safe.replace('"', "_");
             let quoted: String = {
                 let mut q = String::new();
@@ -408,15 +411,41 @@ async fn download_handler(req: &mut Request, depot: &mut Depot, res: &mut Respon
                 }
                 q
             };
+            let disp = if inline { "inline" } else { "attachment" };
             if let Ok(v) = HeaderValue::from_str(&format!(
-                "attachment; filename=\"{}\"; filename*=UTF-8''{}",
-                ascii, quoted
+                "{}; filename=\"{}\"; filename*=UTF-8''{}",
+                disp, ascii, quoted
             )) {
                 res.headers_mut().insert("content-disposition", v);
             }
             res.render(Bytes::from(bytes));
         }
         Err(_) => json_resp(res, StatusCode::NOT_FOUND, json!({"ok": false, "error": "not found"})),
+    }
+}
+
+fn mime_for_name(name: &str) -> &'static str {
+    let e = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    match e.as_str() {
+        "jpg" | "jpeg" => "image/jpeg",
+        "png" => "image/png",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "heic" => "image/heic",
+        "bmp" => "image/bmp",
+        "svg" => "image/svg+xml",
+        "mp4" | "m4v" => "video/mp4",
+        "mov" => "video/quicktime",
+        "webm" => "video/webm",
+        "mkv" => "video/x-matroska",
+        "avi" => "video/x-msvideo",
+        "3gp" => "video/3gpp",
+        "pdf" => "application/pdf",
+        "txt" | "log" | "md" | "csv" => "text/plain; charset=utf-8",
+        "json" => "application/json",
+        "html" | "htm" => "text/html; charset=utf-8",
+        "xml" => "application/xml",
+        _ => "application/octet-stream",
     }
 }
 
@@ -535,6 +564,38 @@ async fn admin_files_handler(req: &mut Request, depot: &mut Depot, res: &mut Res
     items.sort_by(|a, b| b["received"].as_str().cmp(&a["received"].as_str()));
     let total: i64 = items.iter().map(|i| i["size"].as_i64().unwrap_or(0)).sum();
     json_resp(res, StatusCode::OK, json!({"ok": true, "count": items.len(), "total_bytes": total, "items": items}));
+}
+
+#[handler]
+async fn admin_save_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    if !is_loopback(req) {
+        return json_resp(res, StatusCode::FORBIDDEN, json!({"ok": false, "error": "localhost only"}));
+    }
+    let body = req.payload_with_max_size(512 * 1024 * 1024).await.cloned().unwrap_or_default();
+    let v: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let device = v.get("device").and_then(|x| x.as_str()).unwrap_or("");
+    let name = v.get("name").and_then(|x| x.as_str()).unwrap_or("");
+    let mime = v.get("mime").and_then(|x| x.as_str()).unwrap_or("application/octet-stream");
+    let category = v.get("category").and_then(|x| x.as_str()).unwrap_or("edited");
+    let data_b64 = v.get("data_base64").and_then(|x| x.as_str()).unwrap_or("");
+    let st = state(depot);
+    let slug = match st.store().slug_for_device(device) {
+        Some(s) => s,
+        None => return json_resp(res, StatusCode::BAD_REQUEST, json!({"ok": false, "error": "unknown account"})),
+    };
+    let data = match base64::Engine::decode(&base64::engine::general_purpose::STANDARD, data_b64.as_bytes()) {
+        Ok(d) => d,
+        Err(_) => return json_resp(res, StatusCode::BAD_REQUEST, json!({"ok": false, "error": "bad base64"})),
+    };
+    let tmp = st.store().temp_path();
+    if std::fs::write(&tmp, &data).is_err() {
+        return json_resp(res, StatusCode::INTERNAL_SERVER_ERROR, json!({"ok": false, "error": "write failed"}));
+    }
+    let hash = crate::store::sha256_hex(&data);
+    match st.store().record(&slug, &tmp, hash.clone(), name, category, "desktop-edit", data.len() as i64, mime) {
+        Ok(r) => json_resp(res, StatusCode::OK, json!({"ok": true, "hash": r.hash, "duplicate": r.duplicate, "stored_as": r.stored_as, "size": data.len()})),
+        Err(e) => json_resp(res, StatusCode::INTERNAL_SERVER_ERROR, json!({"ok": false, "error": e.to_string()})),
+    }
 }
 
 #[handler]

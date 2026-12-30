@@ -125,6 +125,19 @@ async fn main() -> anyhow::Result<()> {
     };
     let app = router(state);
 
+    // Optional plain-HTTP loopback listener for the desktop app (media/img/video
+    // tags can't do self-signed certs from a file:// webview).
+    if let Some(lp) = arg_value(&args, "--local-http") {
+        let lp_addr = format!("127.0.0.1:{}", lp);
+        let state2 = AppState { store: store.clone(), index_path: index_path.clone() };
+        let app2 = router(state2);
+        let l = TcpListener::new(lp_addr.clone()).bind().await;
+        tokio::spawn(async move {
+            Server::new(l).serve(app2).await;
+        });
+        println!("Local HTTP (desktop): http://{}", lp_addr);
+    }
+
     if https {
         let tcp = TcpListener::new(addr.clone()).rustls(tls_https_stream);
         let quic_listener = QuinnListener::new(tls_quic_stream, addr.clone());

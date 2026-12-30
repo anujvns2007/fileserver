@@ -371,7 +371,16 @@ impl Store {
     }
 
     pub fn slug_for_device(&self, device: &str) -> Option<String> {
-        self.devices.lock().unwrap().get(device.trim()).map(|r| r.slug.clone())
+        let d = device.trim();
+        let devs = self.devices.lock().unwrap();
+        if let Some(r) = devs.get(d) {
+            return Some(r.slug.clone());
+        }
+        // Desktop admin UI addresses accounts by slug (e.g. "alex").
+        if devs.values().any(|r| r.slug == d) {
+            return Some(d.to_string());
+        }
+        None
     }
 
     pub fn existing_hashes(&self, slug: &str) -> Vec<String> {
