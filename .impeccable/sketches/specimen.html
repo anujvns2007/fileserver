@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sync — specimen</title>
+<style>
+  :root { --bg: #f7f7f5; --ink: #111; --muted: #6b6b6b; --line: #e3e3e0; --accent: #1d4ed8; --ok: #147a3a; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  body { width: 390px; min-height: 844px; margin: 0 auto; padding: 20px 18px 24px; }
+  .top { display: flex; justify-content: space-between; align-items: baseline; border-bottom: 2px solid var(--ink); padding-bottom: 8px; }
+  .top h1 { font-size: 16px; letter-spacing: 0.02em; margin: 0; }
+  .top span { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .mega { font-size: 112px; line-height: 0.82; font-weight: 800; letter-spacing: -0.06em; margin: 18px 0 4px; font-variant-numeric: tabular-nums; }
+  .mega small { display: block; font-size: 12px; font-weight: 500; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); margin-top: 10px; }
+  .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; border-top: 1px solid var(--line); padding-top: 12px; margin-top: 12px; }
+  .col h2 { font-size: 10px; text-transform: uppercase; letter-spacing: 0.1em; color: var(--muted); margin: 0 0 8px; font-weight: 600; }
+  .opt { padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 13px; display: flex; justify-content: space-between; align-items: center; }
+  .opt .no { font: 10px ui-monospace, Menlo, monospace; color: var(--muted); }
+  .opt.on { color: var(--accent); font-weight: 650; }
+  .opt.on .no { color: var(--accent); }
+  .sizes { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 12px; }
+  .sz { border: 1px solid var(--line); border-radius: 10px; padding: 10px; background: #fff; }
+  .sz b { font-size: 18px; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
+  .sz span { display: block; font-size: 10px; text-transform: uppercase; letter-spacing: 0.07em; color: var(--muted); }
+  .run { margin-top: 14px; border-top: 2px solid var(--ink); padding-top: 12px; }
+  .run .line { display: flex; justify-content: space-between; font-size: 12px; padding: 4px 0; font-variant-numeric: tabular-nums; }
+  .run .line .ok { color: var(--ok); }
+  .run .line .up { color: var(--accent); }
+  .go { margin-top: 14px; width: 100%; border: 0; border-radius: 8px; background: var(--ink); color: #fff; font-size: 15px; font-weight: 700; padding: 13px; letter-spacing: 0.01em; }
+  .foot { display: flex; justify-content: space-between; margin-top: 10px; font-size: 11px; color: var(--muted); }
+</style>
+</head>
+<body>
+  <div class="top"><h1>PHOTO SYNC</h1><span>Rahul’s S24 · grpc-web</span></div>
+  <div class="mega">09<small>of 17 files sent</small></div>
+  <div class="cols">
+    <div class="col">
+      <h2>Sources</h2>
+      <div class="opt on"><span>Camera &amp; Photos</span><span class="no">17</span></div>
+      <div class="opt"><span>Screenshots</span><span class="no">04</span></div>
+      <div class="opt"><span>Bluetooth</span><span class="no">00</span></div>
+      <div class="opt"><span>Downloads</span><span class="no">06</span></div>
+      <div class="opt"><span>Documents</span><span class="no">02</span></div>
+      <div class="opt"><span>Videos</span><span class="no">03</span></div>
+      <div class="opt"><span>Everything</span><span class="no">32</span></div>
+    </div>
+    <div class="col">
+      <h2>Only show</h2>
+      <div class="opt on"><span>All files</span><span class="no">●</span></div>
+      <div class="opt"><span>Photos</span><span class="no">●</span></div>
+      <div class="opt"><span>Videos</span><span class="no">●</span></div>
+      <div class="opt"><span>Documents</span><span class="no">●</span></div>
+      <div class="opt"><span>PDFs</span><span class="no">●</span></div>
+    </div>
+  </div>
+  <div class="sizes">
+    <div class="sz"><b>48.2 MB</b><span>sent</span></div>
+    <div class="sz"><b>78.0 MB</b><span>total</span></div>
+  </div>
+  <div class="run">
+    <div class="line"><span>IMG_2044.jpg</span><span class="ok">done</span></div>
+    <div class="line"><span>IMG_2045.jpg</span><span class="up">uploading 62%</span></div>
+    <div class="line"><span>receipt-march.pdf</span><span>queued</span></div>
+  </div>
+  <button class="go">PAUSE SYNC</button>
+  <div class="foot"><span>→ ~/received_files/rahul-s24/files</span><span>Wi-Fi · QUIC-ok</span></div>
+</body>
+</html>
