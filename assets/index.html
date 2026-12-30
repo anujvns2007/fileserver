@@ -65,6 +65,7 @@
   }
   .btn-primary:disabled { opacity: 0.4; }
   .btn-ghost { background: var(--card); border: 1.5px solid var(--line); border-radius: var(--radius); padding: 10px 14px; font-size: 14px; font-weight: 500; min-height: 44px; }
+  .btn-ghost:hover { border-color: var(--ink); }
 
   /* ---------- sync ---------- */
   #app { display: none; flex-direction: column; gap: 14px; }
@@ -83,14 +84,17 @@
   .chips { display: flex; flex-wrap: wrap; gap: 7px; }
   .chip {
     border: 1.5px solid var(--line); background: var(--card); border-radius: 999px;
-    padding: 9px 13px; font-size: 13px; font-weight: 500; color: var(--ink); min-height: 40px;
+    padding: 10px 14px; font-size: 13px; font-weight: 500; color: var(--ink); min-height: 44px;
     display: inline-flex; align-items: center; gap: 6px;
   }
-  .chip.on { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
-  .chip .cnt { font-size: 11px; opacity: 0.75; font-variant-numeric: tabular-nums; }
-  .filters { display: flex; gap: 7px; overflow-x: auto; padding-bottom: 2px; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+  .chip:not(.on):not(:disabled):hover { border-color: var(--ink); }
+  .chip.on { background: var(--accent-soft); border-color: var(--accent); color: var(--ink); font-weight: 600; }
+  .chip.on::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); flex: none; }
+  .chip:disabled { opacity: 0.5; cursor: default; }
+  .chip .cnt { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .filters { display: flex; flex-wrap: wrap; gap: 7px; padding-bottom: 2px; }
   .filters::-webkit-scrollbar { display: none; }
-  .filters .chip { white-space: nowrap; flex: none; }
+  .filters .chip { white-space: nowrap; }
 
   .actions { display: flex; gap: 8px; }
 
@@ -104,7 +108,7 @@
   .log { font: 12px/1.6 ui-monospace, Menlo, Consolas, monospace; color: var(--muted); border-top: 1px solid var(--line); padding-top: 8px; max-height: 150px; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
   .log .ok { color: var(--ok); }
   .log .bad { color: var(--bad); }
-  details summary { font-size: 13px; color: var(--muted); cursor: pointer; min-height: 32px; display: flex; align-items: center; }
+  details summary { font-size: 13px; color: var(--muted); cursor: pointer; min-height: 44px; display: flex; align-items: center; }
 
   .btn-go { border: 0; border-radius: var(--radius); background: var(--ink); color: #fff; font-size: 17px; font-weight: 600; padding: 16px; width: 100%; min-height: 56px; }
   .btn-go:disabled { opacity: 0.35; }
@@ -118,7 +122,8 @@
   .file:last-child { border-bottom: 0; }
   .file .nm { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .file .meta { font-size: 12px; color: var(--muted); }
-  .file a { color: var(--accent); text-decoration: none; font-size: 13px; padding: 8px 10px; min-height: 40px; display: inline-flex; align-items: center; }
+  .file a:hover { text-decoration: underline; }
+  .file a { color: #a33a1c; text-decoration: none; font-size: 14px; padding: 10px 12px; min-height: 44px; display: inline-flex; align-items: center; }
   .empty { color: var(--muted); font-size: 14px; padding: 4px 0; }
 
   .toast {
@@ -175,7 +180,7 @@
     <button class="btn-ghost" id="clearAll">Clear</button>
   </div>
 
-  <div class="section-label">Show</div>
+  <div class="section-label">Only show</div>
   <div class="filters" id="typeFilters"></div>
 
   <div class="panel">
@@ -501,8 +506,9 @@
     for (const tf of TYPE_FILTERS) {
       const el = document.createElement("button");
       el.className = "chip" + (state.typeFilter === tf.key ? " on" : "");
+      el.disabled = state.running;
       el.textContent = tf.label;
-      el.addEventListener("click", () => { state.typeFilter = tf.key; renderFilters(); renderQueue(); });
+      el.addEventListener("click", () => { if (state.running) return; state.typeFilter = tf.key; renderFilters(); renderQueue(); });
       wrap.appendChild(el);
     }
   }
@@ -800,7 +806,7 @@
     $("startBtn").textContent = "Syncing…";
     $("stopBtn").style.display = "";
     $("stopBtn").textContent = "Pause";
-    renderSources();
+    renderSources(); renderFilters();
     log(`Sync started: ${queue.length} file(s), ${fmtSize(state.totalBytes)} via ${state.transport}`);
 
     const existing = new Map();
@@ -862,7 +868,7 @@
     state.running = false;
     $("stopBtn").style.display = "none";
     $("startBtn").disabled = false;
-    renderSources();
+    renderSources(); renderFilters();
     $("startBtn").textContent = state.paused ? "Resume sync" : (state.failed ? "Retry failed / sync again" : "Sync again");
     if (state.paused) {
       $("nowText").textContent = "Paused — resume when ready.";
