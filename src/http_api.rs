@@ -415,36 +415,81 @@ async fn download_handler(req: &mut Request, depot: &mut Depot, res: &mut Respon
     if !real.starts_with(&base) {
         return json_resp(res, StatusCode::BAD_REQUEST, json!({"ok": false, "error": "bad name"}));
     }
-    match tokio::fs::read(&real).await {
-        Ok(bytes) => {
-            cors(res);
-            let inline = req.uri().query().map(|q| q.split('&').any(|kv| kv == "inline=1")).unwrap_or(false);
-            let mime = mime_for_name(&safe);
-            res.headers_mut()
-                .insert("content-type", HeaderValue::from_static(mime));
-            let ascii = safe.replace('"', "_");
-            let quoted: String = {
-                let mut q = String::new();
-                for b in ascii.bytes() {
-                    if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
-                        q.push(b as char);
-                    } else {
-                        q.push_str(&format!("%{:02X}", b));
-                    }
-                }
-                q
-            };
-            let disp = if inline { "inline" } else { "attachment" };
-            if let Ok(v) = HeaderValue::from_str(&format!(
-                "{}; filename=\"{}\"; filename*=UTF-8''{}",
-                disp, ascii, quoted
-            )) {
-                res.headers_mut().insert("content-disposition", v);
+    let meta = match tokio::fs::metadata(&real).await {
+        Ok(m) => m,
+        Err(_) => return json_resp(res, StatusCode::NOT_FOUND, json!({"ok": false, "error": "not found"})),
+    };
+    let total = meta.len();
+    let inline = req.uri().query().map(|q| q.split('&').any(|kv| kv == "inline=1")).unwrap_or(false);
+    let mime = mime_for_name(&safe);
+    let ascii = safe.replace('"', "_");
+    let quoted: String = {
+        let mut q = String::new();
+        for b in ascii.bytes() {
+            if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+                q.push(b as char);
+            } else {
+                q.push_str(&format!("%{:02X}", b));
             }
-            res.render(Bytes::from(bytes));
         }
-        Err(_) => json_resp(res, StatusCode::NOT_FOUND, json!({"ok": false, "error": "not found"})),
+        q
+    };
+    let disp = if inline { "inline" } else { "attachment" };
+    let disp_val = HeaderValue::from_str(&format!(
+        "{}; filename=\"{}\"; filename*=UTF-8''{}",
+        disp, ascii, quoted
+    )).ok();
+
+    // Byte-range support (required by iOS Safari to play/seek video).
+    let range = req.headers().get("range").and_then(|v| v.to_str().ok()).map(|s| s.to_string());
+    let mut start = 0u64;
+    let mut end = total.saturating_sub(1);
+    let mut partial = false;
+    if let Some(r) = range {
+        if let Some(spec) = r.strip_prefix("bytes=") {
+            let first = spec.split(',').next().unwrap_or("").trim();
+            if let Some((a, b)) = first.split_once('-') {
+                if a.is_empty() {
+                    // suffix range: last N bytes
+                    if let Ok(n) = b.parse::<u64>() {
+                        start = total.saturating_sub(n);
+                        partial = true;
+                    }
+                } else if let Ok(s) = a.parse::<u64>() {
+                    start = s.min(total.saturating_sub(1));
+                    if !b.is_empty() {
+                        if let Ok(e) = b.parse::<u64>() { end = e.min(total.saturating_sub(1)); }
+                    }
+                    partial = true;
+                }
+            }
+        }
     }
+    let len = if total == 0 { 0 } else { end.saturating_sub(start) + 1 };
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = match std::fs::File::open(&real) {
+        Ok(f) => f,
+        Err(_) => return json_resp(res, StatusCode::NOT_FOUND, json!({"ok": false, "error": "not found"})),
+    };
+    if partial && f.seek(SeekFrom::Start(start)).is_err() {
+        return json_resp(res, StatusCode::INTERNAL_SERVER_ERROR, json!({"ok": false, "error": "seek failed"}));
+    }
+    let mut buf = Vec::with_capacity(len as usize);
+    if len > 0 && f.take(len).read_to_end(&mut buf).is_err() {
+        return json_resp(res, StatusCode::INTERNAL_SERVER_ERROR, json!({"ok": false, "error": "read failed"}));
+    }
+    cors(res);
+    res.headers_mut().insert("content-type", HeaderValue::from_static(mime));
+    res.headers_mut().insert("accept-ranges", HeaderValue::from_static("bytes"));
+    if let Some(d) = disp_val { res.headers_mut().insert("content-disposition", d); }
+    if partial {
+        res.status_code(StatusCode::PARTIAL_CONTENT);
+        if let Ok(v) = HeaderValue::from_str(&format!("bytes {}-{}/{}", start, end, total)) {
+            res.headers_mut().insert("content-range", v);
+        }
+    }
+    res.headers_mut().insert("content-length", HeaderValue::from_str(&len.to_string()).unwrap_or(HeaderValue::from_static("0")));
+    res.render(Bytes::from(buf));
 }
 
 fn mime_for_name(name: &str) -> &'static str {
