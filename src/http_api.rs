@@ -121,6 +121,11 @@ pub fn router(state: AppState) -> Router {
                 .push(Router::with_path("api/files").get(files_handler))
                 .push(Router::with_path("api/received").get(received_handler))
                 .push(Router::with_path("api/download/{name}").get(download_handler))
+                .push(Router::with_path("api/duplicates").get(duplicates_handler))
+                .push(Router::with_path("api/accounts").get(accounts_handler))
+                .push(Router::with_path("api/server/info").get(server_info_handler))
+                .push(Router::with_path("api/admin/files").get(admin_files_handler))
+                .push(Router::with_path("api/files/{name}").delete(delete_file_handler))
                 .push(Router::with_path("fs.Files/UploadChunk").post(grpc_upload_chunk))
                 .push(Router::with_path("fs.Files/CancelUpload").post(grpc_cancel_upload))
                 .push(Router::with_path("fs.Files/ListFiles").post(grpc_list_files))
@@ -412,6 +417,80 @@ async fn download_handler(req: &mut Request, depot: &mut Depot, res: &mut Respon
         }
         Err(_) => json_resp(res, StatusCode::NOT_FOUND, json!({"ok": false, "error": "not found"})),
     }
+}
+
+fn is_loopback(req: &Request) -> bool {
+    req.remote_addr().ip().map(|ip| ip.is_loopback()).unwrap_or(false)
+}
+
+#[handler]
+async fn duplicates_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let st = state(depot);
+    let groups = st.store().duplicates();
+    let total: usize = groups.iter().map(|g| g["count"].as_u64().unwrap_or(1) as usize - 1).sum();
+    json_resp(res, StatusCode::OK, json!({"ok": true, "groups": groups, "total_duplicates": total}));
+}
+
+#[handler]
+async fn accounts_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    if !is_loopback(req) {
+        return json_resp(res, StatusCode::FORBIDDEN, json!({"ok": false, "error": "localhost only"}));
+    }
+    let st = state(depot);
+    json_resp(res, StatusCode::OK, json!({"ok": true, "accounts": st.store().accounts()}));
+}
+
+#[handler]
+async fn server_info_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    if !is_loopback(req) {
+        return json_resp(res, StatusCode::FORBIDDEN, json!({"ok": false, "error": "localhost only"}));
+    }
+    let st = state(depot);
+    json_resp(res, StatusCode::OK, json!({
+        "ok": true, "dest": st.store().dest().to_string_lossy(),
+        "files_root": st.store().dest().join("devices").to_string_lossy(),
+        "accounts": st.store().accounts(),
+    }));
+}
+
+#[handler]
+async fn admin_files_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    if !is_loopback(req) {
+        return json_resp(res, StatusCode::FORBIDDEN, json!({"ok": false, "error": "localhost only"}));
+    }
+    let st = state(depot);
+    let mut items: Vec<Value> = Vec::new();
+    {
+        let devices = st.store().devices_snapshot();
+        for rec in devices {
+            for e in st.store().list(&rec.slug) {
+                items.push(json!({
+                    "device": rec.slug, "name": e.name, "hash": e.hash, "category": e.category,
+                    "source": e.source, "size": e.size, "mime": e.mime, "received": e.received,
+                    "stored_as": e.stored_as,
+                }));
+            }
+        }
+    }
+    items.sort_by(|a, b| b["received"].as_str().cmp(&a["received"].as_str()));
+    let total: i64 = items.iter().map(|i| i["size"].as_i64().unwrap_or(0)).sum();
+    json_resp(res, StatusCode::OK, json!({"ok": true, "count": items.len(), "total_bytes": total, "items": items}));
+}
+
+#[handler]
+async fn delete_file_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    if !is_loopback(req) {
+        return json_resp(res, StatusCode::FORBIDDEN, json!({"ok": false, "error": "localhost only"}));
+    }
+    let name = urlencoding_decode(&req.param::<String>("name").unwrap_or_default());
+    let (slug, _store) = match device_from(req, depot) {
+        Some(x) => x,
+        None => return json_resp(res, StatusCode::BAD_REQUEST, json!({"ok": false, "error": "unknown device"})),
+    };
+    let st = state(depot);
+    let ok = st.store().delete_file(&slug, &name);
+    if ok { json_resp(res, StatusCode::OK, json!({"ok": true})) }
+    else { json_resp(res, StatusCode::NOT_FOUND, json!({"ok": false, "error": "not found"})) }
 }
 
 // ---------- gRPC / gRPC-Web ----------

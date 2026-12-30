@@ -120,3 +120,20 @@ connections mid-flight.
 - Implementation plan: `docs/superpowers/plans/2026-12-30-rust-fileserver-plan.md`
 - Product truth: `PRODUCT.md`
 - UI direction / design system: `DESIGN.md`
+
+## Desktop app (macOS .dmg / Linux AppImage)
+
+Single-click operator shell (`src/bin/deskapp.rs`, wry + tao) with a dashboard
+UI (`desktop/index.html`): start/stop the server, pick the storage folder, copy
+the phone URL, browse received files with thumbnails, delete files, and see the
+**Duplicates** report (same photo/video uploaded from another account or device).
+
+```bash
+scripts/build-dmg.sh        # macOS -> dist/PhotoSync.dmg
+scripts/build-appimage.sh   # Linux (needs appimagetool) -> dist/PhotoSync-<arch>.AppImage
+```
+
+Duplicate detection: every upload is keyed by SHA-256; a repeat upload (same
+account or another account) stores no extra bytes and is recorded as a sighting.
+API: `GET /api/duplicates`, `GET /api/admin/files`, `DELETE /api/files/{stored}`
+(localhost-only), `GET /api/accounts` (localhost-only).

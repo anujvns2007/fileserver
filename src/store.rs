@@ -36,6 +36,12 @@ pub struct FileEntry {
     pub mime: String,
     pub received: String,
     pub stored_as: String,
+    /// Set on duplicate sightings: stored_as of the first copy (may live in another account).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duplicate_of: Option<String>,
+    /// Account slug that holds `duplicate_of` (only set on cross-account sightings).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duplicate_owner: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -360,6 +366,10 @@ impl Store {
         }
     }
 
+    pub fn devices_snapshot(&self) -> Vec<DeviceRecord> {
+        self.devices.lock().unwrap().values().cloned().collect()
+    }
+
     pub fn slug_for_device(&self, device: &str) -> Option<String> {
         self.devices.lock().unwrap().get(device.trim()).map(|r| r.slug.clone())
     }
@@ -400,19 +410,28 @@ impl Store {
         let files_dir = self.files_dir(slug);
         std::fs::create_dir_all(&files_dir)?;
 
-        let dup_existing: Option<String> = {
-            let idx = self.index.lock().unwrap();
-            idx.get(slug)
-                .and_then(|s| if s.contains(&sha) { Some(sha.clone()) } else { None })
-        };
-        if dup_existing.is_some() {
+        // Duplicate check: same hash in this account OR in any other account.
+        let here = self.index.lock().unwrap().get(slug).map(|s| s.contains(&sha)).unwrap_or(false);
+        if here {
             let existing = self.find_stored_name(slug, &sha).unwrap_or_default();
-            let _ = std::fs::remove_file(tmp_path);
-            return Ok(RecordResult {
-                duplicate: true,
-                stored_as: existing,
-                hash: sha,
+            self.append_sighting(slug, &FileEntry {
+                hash: sha.clone(), name: name.clone(), category: category.clone(), source: source.clone(),
+                size, mime: mime.to_string(), received: now_human(), stored_as: existing.clone(),
+                duplicate_of: Some(existing.clone()), duplicate_owner: None,
             });
+            let _ = std::fs::remove_file(tmp_path);
+            self.bump_dupes(&sha);
+            return Ok(RecordResult { duplicate: true, stored_as: existing, hash: sha });
+        }
+        if let Some((owner, stored)) = self.find_first_copy(&sha) {
+            self.append_sighting(slug, &FileEntry {
+                hash: sha.clone(), name: name.clone(), category: category.clone(), source: source.clone(),
+                size, mime: mime.to_string(), received: now_human(), stored_as: stored.clone(),
+                duplicate_of: Some(stored.clone()), duplicate_owner: Some(owner.clone()),
+            });
+            let _ = std::fs::remove_file(tmp_path);
+            self.bump_dupes(&sha);
+            return Ok(RecordResult { duplicate: true, stored_as: stored, hash: sha });
         }
 
         let stored_as = self.pick_final_name(slug, &name, &sha);
@@ -436,6 +455,8 @@ impl Store {
             mime: mime.to_string(),
             received: now_human(),
             stored_as: stored_as.clone(),
+            duplicate_of: None,
+            duplicate_owner: None,
         };
         let line = serde_json::to_string(&entry).unwrap_or_default();
         let idx_path = self.index_path(slug);
@@ -456,6 +477,123 @@ impl Store {
             stored_as,
             hash: sha,
         })
+    }
+
+    /// Append a duplicate-sighting line to the account's index (no bytes copied).
+    fn append_sighting(&self, slug: &str, entry: &FileEntry) {
+        let path = self.index_path(slug);
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(line) = serde_json::to_string(entry) {
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+                let _ = writeln!(f, "{}", line);
+            }
+        }
+    }
+
+    /// Find the account and stored name of the first copy of `hash` anywhere.
+    fn find_first_copy(&self, hash: &str) -> Option<(String, String)> {
+        let devices = self.devices.lock().unwrap();
+        let mut best: Option<(String, String, String)> = None;
+        for rec in devices.values() {
+            let Some(text) = std::fs::read_to_string(self.index_path(&rec.slug)).ok() else { continue };
+            for line in text.lines() {
+                if let Ok(e) = serde_json::from_str::<FileEntry>(line) {
+                    if e.hash == hash && e.duplicate_of.is_none() {
+                        if best.as_ref().map(|b| e.received < b.2).unwrap_or(true) {
+                            best = Some((rec.slug.clone(), e.stored_as.clone(), e.received.clone()));
+                        }
+                    }
+                }
+            }
+        }
+        best.map(|(s, n, _)| (s, n))
+    }
+
+    fn dupes_path(&self) -> PathBuf {
+        self.dest.join("duplicates.json")
+    }
+
+    fn bump_dupes(&self, hash: &str) {
+        let mut map: HashMap<String, u64> = std::fs::read_to_string(self.dupes_path())
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+        *map.entry(hash.to_string()).or_insert(0) += 1;
+        if let Ok(s) = serde_json::to_string(&map) {
+            let _ = std::fs::write(self.dupes_path(), s);
+        }
+    }
+
+    /// Grouped duplicate report: one group per hash that arrived more than once
+    /// (across accounts or with a different name/source on resend).
+    pub fn duplicates(&self) -> Vec<serde_json::Value> {
+        let devices = self.devices.lock().unwrap();
+        // hash -> (first, copies)
+        struct G { first: Option<FileEntry>, first_slug: String, copies: Vec<FileEntry>, copy_slug: Vec<String> }
+        let mut map: HashMap<String, G> = HashMap::new();
+        for rec in devices.values() {
+            let Ok(text) = std::fs::read_to_string(self.index_path(&rec.slug)) else { continue };
+            for line in text.lines() {
+                let Ok(e) = serde_json::from_str::<FileEntry>(line) else { continue };
+                let g = map.entry(e.hash.clone()).or_insert(G { first: None, first_slug: rec.slug.clone(), copies: vec![], copy_slug: vec![] });
+                if e.duplicate_of.is_none() {
+                    if g.first.is_none() { g.first = Some(e.clone()); g.first_slug = rec.slug.clone(); }
+                } else {
+                    g.copies.push(e);
+                    g.copy_slug.push(rec.slug.clone());
+                }
+            }
+        }
+        let mut out: Vec<serde_json::Value> = map.into_iter().filter_map(|(hash, g)| {
+            let first = g.first?;
+            if g.copies.is_empty() { return None; }
+            let copies: Vec<serde_json::Value> = g.copies.iter().zip(g.copy_slug.iter()).map(|(c, slug)| {
+                serde_json::json!({"device": devices.values().find(|d| &d.slug == slug).map(|d| d.slug.clone()).unwrap_or(slug.clone()),
+                    "name": c.name, "source": c.source, "received": c.received})
+            }).collect();
+            Some(serde_json::json!({
+                "hash": hash, "size": first.size, "mime": first.mime,
+                "first": {"device": g.first_slug, "name": first.name, "stored_as": first.stored_as, "received": first.received},
+                "copies": copies, "count": copies.len() + 1,
+            }))
+        }).collect();
+        out.sort_by(|a, b| b["count"].as_u64().cmp(&a["count"].as_u64()));
+        out
+    }
+
+    /// Delete a stored file from an account and drop it from the index.
+    pub fn delete_file(&self, slug: &str, stored_as: &str) -> bool {
+        if safe_filename(stored_as).as_deref() != Some(stored_as) { return false; }
+        let path = self.files_dir(slug).join(stored_as);
+        let removed = std::fs::remove_file(&path).is_ok();
+        if removed {
+            let idx_path = self.index_path(slug);
+            if let Ok(text) = std::fs::read_to_string(&idx_path) {
+                let kept: Vec<String> = text.lines().filter(|l| {
+                    serde_json::from_str::<FileEntry>(l).map(|e| e.stored_as != stored_as || e.duplicate_of.is_some()).unwrap_or(true)
+                }).map(|s| s.to_string()).collect();
+                let _ = std::fs::write(&idx_path, kept.join("\n") + "\n");
+            }
+            if let Ok(mut idx) = self.index.lock() {
+                if let Some(set) = idx.get_mut(slug) {
+                    set.retain(|h| self.find_stored_name(slug, h).as_deref() != Some(stored_as));
+                }
+            }
+        }
+        removed
+    }
+
+    /// Enriched account list for the desktop UI.
+    pub fn accounts(&self) -> Vec<serde_json::Value> {
+        let devices = self.devices.lock().unwrap();
+        devices.values().map(|rec| {
+            let files = self.list(&rec.slug);
+            let bytes: i64 = files.iter().map(|f| f.size).sum();
+            serde_json::json!({"device": rec.slug, "folder": self.files_dir(&rec.slug).to_string_lossy(), "count": files.len(), "bytes": bytes})
+        }).collect()
     }
 
     fn find_stored_name(&self, slug: &str, hash: &str) -> Option<String> {
@@ -479,7 +617,7 @@ impl Store {
         let mut out: Vec<FileEntry> = text
             .lines()
             .filter_map(|l| serde_json::from_str::<FileEntry>(l).ok())
-            .filter(|e| files_dir.join(&e.stored_as).exists())
+            .filter(|e| e.duplicate_of.is_none() && files_dir.join(&e.stored_as).exists())
             .collect();
         out.reverse();
         out
@@ -807,6 +945,50 @@ mod tests {
         // A fresh upload_id for the same bytes is recognized as a duplicate.
         let o5 = s.upload_chunk(&l.slug, "u1-new", 0, &data, true, "a2.bin", "downloads", "DL", "", Some(1000), Some(&hash)).unwrap();
         assert!(matches!(o5, ChunkOutcome::Finished { duplicate: true, .. }));
+    }
+
+    #[test]
+    fn cross_account_duplicates_are_reported() {
+        let d = tmpdir("dupes");
+        let s = Store::open(d.clone()).unwrap();
+        let a = s.register("Alice", "pass1234").unwrap();
+        let b = s.register("Bob", "pass1234").unwrap();
+        let data = b"same photo bytes";
+        let h = sha256_hex(data);
+        let t1 = s.temp_path(); std::fs::write(&t1, data).unwrap();
+        let r1 = s.record(&a.slug, &t1, h.clone(), "IMG_1.jpg", "camera", "DCIM", data.len() as i64, "image/jpeg").unwrap();
+        assert!(!r1.duplicate);
+        // Same bytes from Bob's account: no second copy, reported as duplicate.
+        let t2 = s.temp_path(); std::fs::write(&t2, data).unwrap();
+        let r2 = s.record(&b.slug, &t2, h.clone(), "IMG_1_copy.jpg", "camera", "DCIM", data.len() as i64, "image/jpeg").unwrap();
+        assert!(r2.duplicate);
+        assert_eq!(r2.stored_as, r1.stored_as);
+        assert!(!b.slug.is_empty());
+        assert!(s.list(&b.slug).is_empty(), "no new file in bob's list");
+        let groups = s.duplicates();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0]["count"], 2);
+        assert_eq!(groups[0]["first"]["device"], "alice");
+        assert_eq!(groups[0]["copies"][0]["device"], "bob");
+        // Same account resend under a new name also counts as a sighting.
+        let t3 = s.temp_path(); std::fs::write(&t3, data).unwrap();
+        let r3 = s.record(&a.slug, &t3, h.clone(), "again.jpg", "downloads", "DL", data.len() as i64, "image/jpeg").unwrap();
+        assert!(r3.duplicate);
+        assert_eq!(s.duplicates()[0]["count"], 3);
+    }
+
+    #[test]
+    fn delete_file_removes_bytes_and_index() {
+        let d = tmpdir("delete");
+        let s = Store::open(d).unwrap();
+        let a = s.register("Del", "pass1234").unwrap();
+        let t = s.temp_path(); std::fs::write(&t, b"to delete").unwrap();
+        let r = s.record(&a.slug, &t, sha256_hex(b"to delete"), "x.txt", "file", "src", 9, "text/plain").unwrap();
+        assert!(s.files_dir(&a.slug).join(&r.stored_as).exists());
+        assert!(s.delete_file(&a.slug, &r.stored_as));
+        assert!(!s.files_dir(&a.slug).join(&r.stored_as).exists());
+        assert!(s.list(&a.slug).is_empty());
+        assert!(!s.delete_file(&a.slug, "../etc/passwd"));
     }
 
     #[test]
