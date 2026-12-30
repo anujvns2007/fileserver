@@ -68,7 +68,8 @@ Linux AppImage script). Native CLI `fsclient` negotiates QUIC → gRPC → HTTP.
 | 31 | Specs + superpowers plans kept in `docs/superpowers/{specs,plans}` | done | 4 spec files + plans |
 | 32 | Impeccable design workflow (PRODUCT.md, DESIGN.md, review, detector 0 findings) | done | cream-palette exception documented; theme now indigo |
 | 33 | Tests: 9 store unit + 5 integration + bin tests (12 unit total) | passing | `cargo test -- --test-threads=1` |
-| 34 | Improvement plans (desktop + browser) created in parallel for review | in progress | `docs/superpowers/plans/2026-12-31-*-improvement-plan.md` |
+| 34 | Improvement plans (desktop + browser) created in parallel for review | done | `docs/superpowers/plans/2026-12-31-desktop-improvement-plan.md` (37 KB, 17 tasks), `docs/superpowers/plans/2026-12-31-browser-improvement-plan.md` (61 KB, 17 tasks) |
+| 35 | UI redesign pass: mobile overflow fixed at 390px (scrollWidth 390), calm numbered upload steps (1 Choose photos → scroll chips, 2 Only show → scroll chips), icon-only refresh, tabs with counts | done (this change) | headless Chrome 390×844 audit |
 
 ## Known limits / open items
 - No real authentication (by design); admin endpoints localhost-only.
