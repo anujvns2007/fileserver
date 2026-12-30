@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "cream-palette",
+        "value": "*",
+        "files": [
+          "assets/index.html"
+        ],
+        "createdAt": "2026-12-30T14:34:12.146Z",
+        "reason": "Committed Operate-mode world from the user-picked lead sketch (stat grid + chips): warm paper ground, not an unconsidered default; finish review accepted."
+      }
+    ]
+  }
+}
