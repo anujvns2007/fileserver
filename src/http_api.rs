@@ -47,7 +47,7 @@ fn cors(res: &mut Response) {
     );
     h.insert(
         "access-control-expose-headers",
-        HeaderValue::from_static("grpc-status, grpc-message, content-type"),
+        HeaderValue::from_static("grpc-status, grpc-message, content-type, x-http-version"),
     );
     h.insert(
         "access-control-allow-private-network",
@@ -451,6 +451,14 @@ fn is_grpc_web(req: &Request) -> bool {
 /// Reply with one gRPC/gRPC-Web unary message.
 fn grpc_reply(req: &Request, res: &mut Response, msg: Bytes, status: u32, message: &str) {
     cors(res);
+    let ver = match req.version() {
+        salvo::http::Version::HTTP_3 => "h3",
+        salvo::http::Version::HTTP_2 => "h2",
+        _ => "http/1.1",
+    };
+    if let Ok(v) = HeaderValue::from_str(ver) {
+        res.headers_mut().insert("x-http-version", v);
+    }
     let web = is_grpc_web(req);
     let ct = if web {
         "application/grpc-web+proto"

@@ -122,6 +122,15 @@
   .foot .dest { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
   .files { display: flex; flex-direction: column; }
+  .fileq { display: flex; flex-direction: column; gap: 2px; max-height: 190px; overflow-y: auto; }
+  .fq { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); padding: 4px 0; min-width: 0; }
+  .fq .nm { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
+  .fq .st { flex: none; font-variant-numeric: tabular-nums; }
+  .fq .st.ok { color: var(--ok); }
+  .fq .st.bad { color: var(--bad); }
+  .fq .st.up { color: var(--accent); }
+  .fq .mini { flex: none; width: 56px; height: 4px; background: var(--line); border-radius: 2px; overflow: hidden; }
+  .fq .mini i { display: block; height: 100%; width: 0%; background: var(--accent); }
   .file { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--line); min-width: 0; }
   .file:last-child { border-bottom: 0; }
   .file .nm { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -193,11 +202,12 @@
   <div class="panel">
     <div class="bar"><i id="barFill"></i></div>
     <div class="row">
-      <span><b id="statDone">0</b> / <span id="statTotal">0</span> files</span>
+      <span><b id="statSent">0</b> of <b id="statTotal">0</b> files sent</span>
       <span><b id="statBytes">0 B</b></span>
       <span id="statSpeed">—</span>
     </div>
     <div class="now" id="nowText">Pick a source above to begin.</div>
+    <div class="fileq" id="fileQueue"></div>
     <details>
       <summary>Activity log</summary>
       <pre class="log" id="log"></pre>
@@ -271,7 +281,10 @@
     running: false,
     paused: false,
     abort: null,
-    transport: "http",
+    grpcWeb: false,
+    httpVersion: "",
+    items: [],
+    rpcLayer: "grpc",
     totalFiles: 0, doneFiles: 0, totalBytes: 0, doneBytes: 0, skipped: 0, failed: 0,
     startedAt: 0,
     localDir: null,
@@ -572,11 +585,13 @@
       state.totalFiles = q.length;
       state.totalBytes = q.reduce((s, x) => s + x.file.size, 0);
       state.doneFiles = 0; state.doneBytes = 0;
-      $("statDone").textContent = "0";
+      state.items = [];
+      $("statSent").textContent = "0";
       $("statTotal").textContent = q.length;
       $("statBytes").textContent = q.length ? fmtSize(state.totalBytes) : "0 B";
       $("statSpeed").textContent = "—";
       $("barFill").style.width = "0%";
+      renderQueueList();
       $("nowText").textContent = q.length ? `${q.length} file(s) ready — ${fmtSize(state.totalBytes)}` : "Pick a source above to begin.";
       $("startBtn").disabled = q.length === 0;
       $("startBtn").textContent = q.length ? `Start sync (${q.length})` : "Start sync";
@@ -584,13 +599,44 @@
   }
 
   function updateProgress() {
-    const pct = state.totalBytes > 0 ? Math.min(100, (state.doneBytes / state.totalBytes) * 100) : 0;
+    const sentBytes = state.doneBytes + state.items.reduce((s, it) => s + (it.status === "uploading" ? it.sent : 0), 0);
+    const pct = state.totalBytes > 0 ? Math.min(100, (sentBytes / state.totalBytes) * 100) : 0;
     $("barFill").style.width = pct.toFixed(1) + "%";
-    $("statDone").textContent = state.doneFiles;
+    $("statSent").textContent = state.doneFiles;
     $("statTotal").textContent = state.totalFiles;
-    $("statBytes").textContent = fmtSize(state.doneBytes) + " / " + fmtSize(state.totalBytes);
+    $("statBytes").textContent = fmtSize(sentBytes) + " / " + fmtSize(state.totalBytes);
     const secs = (Date.now() - state.startedAt) / 1000;
-    $("statSpeed").textContent = secs > 1 && state.doneBytes > 0 ? fmtSize(state.doneBytes / secs) + "/s" : "—";
+    $("statSpeed").textContent = secs > 1 && sentBytes > 0 ? fmtSize(sentBytes / secs) + "/s" : "—";
+    renderQueueList();
+  }
+
+  function renderQueueList() {
+    const box = $("fileQueue");
+    if (!state.items.length) { box.innerHTML = ""; return; }
+    box.innerHTML = "";
+    for (const it of state.items) {
+      const row = document.createElement("div");
+      row.className = "fq";
+      const nm = document.createElement("span");
+      nm.className = "nm"; nm.textContent = it.name;
+      row.appendChild(nm);
+      if (it.status === "uploading") {
+        const mini = document.createElement("span");
+        mini.className = "mini";
+        const p = it.size > 0 ? Math.min(100, (it.sent / it.size) * 100) : 0;
+        mini.innerHTML = `<i style="width:${p.toFixed(0)}%"></i>`;
+        row.appendChild(mini);
+        const st = document.createElement("span");
+        st.className = "st up"; st.textContent = `${fmtSize(it.sent)} / ${fmtSize(it.size)}`;
+        row.appendChild(st);
+      } else {
+        const st = document.createElement("span");
+        st.className = "st " + (it.status === "done" ? "ok" : it.status === "failed" ? "bad" : "");
+        st.textContent = it.status === "done" ? "sent" : it.status === "duplicate" ? "already here" : it.status === "failed" ? "failed" : "queued";
+        row.appendChild(st);
+      }
+      box.appendChild(row);
+    }
   }
 
   // ---------- transport: gRPC-Web chunked upload with HTTP fallback ----------
@@ -701,6 +747,8 @@
       body: frame,
     });
     if (!res.ok) throw new Error("HTTP " + res.status);
+    const ver = res.headers.get("x-http-version");
+    if (ver) { state.httpVersion = ver; updateTransportBadge(); }
     const buf = await res.arrayBuffer();
     return decodeUploadReply(new Uint8Array(buf));
   }
@@ -714,6 +762,7 @@
     const res = await fetch("/api/upload", { method: "POST", body: fd, headers: { "X-Device": encodeURIComponent(state.device) } });
     const body = await res.json().catch(() => null);
     if (!res.ok || !body || !body.ok) throw new Error((body && body.error) || ("HTTP " + res.status));
+    if (item.onProgress) item.onProgress(item.file.size);
     return { ok: true, done: true, duplicate: !!body.duplicate, stored_as: body.stored_as, hash: body.hash };
   }
 
@@ -767,6 +816,7 @@
       }
       if (!replied) throw new Error("upload gave up");
       last = replied;
+      if (item.onProgress) item.onProgress(replied.received);
       if (replied.done) break;
       offset = replied.received;
     }
@@ -796,6 +846,7 @@
       }
       if (!replied || !replied.ok) throw new Error("upload failed");
       last = replied;
+      if (item.onProgress) item.onProgress(replied.received);
       if (replied.done) break;
       offset = replied.received;
     }
@@ -805,9 +856,35 @@
   async function detectTransport() {
     try {
       const health = await (await fetch("/api/health")).json();
-      state.transport = health.grpc_web ? "grpc-web" : "http";
-    } catch (e) { state.transport = "http"; }
-    $("transportBadge").textContent = state.transport === "grpc-web" ? "gRPC-Web" : "HTTP";
+      state.grpcWeb = !!health.grpc_web;
+    } catch (e) { state.grpcWeb = false; }
+    updateTransportBadge();
+  }
+
+  // Report the protocol the browser actually used for the last upload request
+  // (Resource Timing nextHopProtocol: h3 = QUIC, h2 = HTTP/2, http/1.1 = TCP),
+  // then the RPC layer (gRPC-Web vs plain HTTP multipart).
+  function updateTransportBadge(rpc) {
+    if (rpc) state.rpcLayer = rpc;
+    let proto = "";
+    const hv = state.httpVersion || "";
+    if (hv === "h3") proto = "QUIC";
+    else if (hv === "h2") proto = "H2";
+    else if (hv.startsWith("http")) proto = "HTTP/1.1";
+    if (!proto) {
+      try {
+        const entries = performance.getEntriesByType("resource");
+        const uploads = entries.filter((e) => e.name.includes("UploadChunk") || e.name.includes("/api/upload"));
+        if (uploads.length) {
+          const hp = uploads[uploads.length - 1].nextHopProtocol || "";
+          if (hp.startsWith("h3")) proto = "QUIC";
+          else if (hp.startsWith("h2")) proto = "H2";
+          else if (hp.startsWith("http")) proto = "HTTP/1.1";
+        }
+      } catch (e) { /* Resource Timing unavailable */ }
+    }
+    const rpcLabel = state.rpcLayer === "http" ? "HTTP" : (state.grpcWeb ? "gRPC-Web" : "HTTP");
+    $("transportBadge").textContent = (proto ? proto + " · " : "") + rpcLabel;
   }
 
   // ---------- sync loop ----------
@@ -815,18 +892,21 @@
     if (state.running) return;
     const queue = queuedItems();
     if (!queue.length) return;
+    const useGrpc = !!state.grpcWeb;
     state.running = true;
     state.paused = false;
     state.doneFiles = 0; state.doneBytes = 0; state.skipped = 0; state.failed = 0;
     state.totalFiles = queue.length;
     state.totalBytes = queue.reduce((s, x) => s + x.file.size, 0);
     state.startedAt = Date.now();
+    state.items = queue.map((it) => ({ name: it.file.name, size: it.file.size, status: "queued", sent: 0 }));
+    renderQueueList();
     $("startBtn").disabled = true;
     $("startBtn").textContent = "Syncing…";
     $("stopBtn").style.display = "";
     $("stopBtn").textContent = "Pause";
     renderSources(); renderFilters();
-    log(`Sync started: ${queue.length} file(s), ${fmtSize(state.totalBytes)} via ${state.transport}`);
+    log(`Sync started: ${queue.length} file(s), ${fmtSize(state.totalBytes)} via ${useGrpc ? "gRPC-Web" : "HTTP"}`);
 
     const existing = new Map();
     try {
@@ -835,7 +915,6 @@
       for (const h of (j.hashes || [])) existing.set(h, true);
     } catch (e) { /* ignore */ }
 
-    const useGrpc = state.transport === "grpc-web";
     let idx = 0;
     const tick = setInterval(updateProgress, 500);
 
@@ -845,7 +924,11 @@
         const i = idx++;
         if (i >= queue.length) return;
         const item = queue[i];
+        const qi = state.items[i];
+        qi.status = "uploading"; qi.sent = 0;
+        item.onProgress = (sent) => { qi.sent = sent; };
         $("nowText").textContent = `Uploading ${item.file.name} (${fmtSize(item.file.size)})`;
+        updateProgress();
         let res = null, err = null;
         for (let attempt = 0; attempt < 3 && !res; attempt++) {
           try {
@@ -865,14 +948,16 @@
           }
         }
         if (res) {
-          if (res.duplicate) { state.skipped++; log(`Skip (already here): ${item.file.name}`); }
-          else { log(`✓ ${item.file.name} (${fmtSize(item.file.size)})`, "ok"); }
+          if (res.duplicate) { state.skipped++; qi.status = "duplicate"; log(`Skip (already here): ${item.file.name}`); }
+          else { qi.status = "done"; log(`✓ ${item.file.name} (${fmtSize(item.file.size)})`, "ok"); }
           if (res.hash) existing.set(res.hash, true);
           state.doneFiles++;
           state.doneBytes += item.file.size;
+          updateTransportBadge(useGrpc ? undefined : "http");
           if (i % 4 === 0 || state.doneFiles === state.totalFiles) refreshFiles();
         } else {
           state.failed++;
+          qi.status = "failed";
           log(`✗ ${item.file.name}: ${err && err.message}`, "bad");
           state.doneFiles++;
           state.doneBytes += item.file.size;
@@ -898,6 +983,7 @@
       toast(state.failed ? `Finished with ${state.failed} failure(s)` : "Sync complete");
     }
     refreshFiles();
+    updateTransportBadge(useGrpc ? undefined : "http");
   }
 
   function stopSync() {
