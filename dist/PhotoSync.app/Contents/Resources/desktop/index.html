@@ -81,7 +81,10 @@
   .pill.ok { background: var(--ok-soft); color: var(--ok); }
   .pill.warn { background: var(--warn-soft); color: var(--warn); }
   .empty { color: var(--muted); padding: 16px 4px; }
-  .tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
+  .tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
+  .kindtab { border: 1.5px solid var(--line); background: #fff; border-radius: 10px; padding: 7px 12px; font-size: 12px; font-weight: 650; color: var(--muted); display: inline-flex; align-items: center; gap: 6px; }
+  .kindtab .ico { font-size: 12px; }
+  .kindtab.on { background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #fff; border-color: transparent; }
   .tab { border: 1.5px solid var(--line); background: #fff; border-radius: 999px; padding: 7px 13px; font-size: 12px; font-weight: 650; color: var(--muted); }
   .tab.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
   .group { border: 1px solid var(--line); border-radius: 12px; padding: 12px; margin-bottom: 10px; background: #fbfcff; }
@@ -182,6 +185,7 @@
 
     <section class="view" id="view-files">
       <div class="panel">
+        <div class="tabs" id="kindTabs"></div>
         <div class="tabs" id="accountTabs"></div>
         <table>
           <thead><tr><th style="width:52px"></th><th>File</th><th>Account</th><th>Size</th><th>Received</th><th></th></tr></thead>
@@ -257,6 +261,13 @@
 
   let state = { running: false, url: "", localUrl: "", dest: "", port: 443, accounts: [], files: [], dupes: [], binItems: [] };
   let accountFilter = "all";
+  let kindFilter = "all";
+  const KINDS = [
+    { key: "all", label: "All", ico: "▦", match: () => true },
+    { key: "photos", label: "Photos", ico: "🖼", match: (f) => isImg(f.name) },
+    { key: "videos", label: "Videos", ico: "▶", match: (f) => isVid(f.name) },
+    { key: "documents", label: "Documents", ico: "▤", match: (f) => !isImg(f.name) && !isVid(f.name) },
+  ];
 
   function toast(m, ms = 2200) { const t = $("toast"); t.textContent = m; t.classList.add("show"); clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove("show"), ms); }
   function fmtSize(n) { if (n < 1024) return Math.round(n) + " B"; const u = ["KB", "MB", "GB", "TB"]; let i = -1; do { n /= 1024; i++; } while (n >= 1024 && i < u.length - 1); return n.toFixed(n >= 100 ? 0 : 1) + " " + u[i]; }
@@ -299,17 +310,32 @@
   }
 
   function renderFiles() {
+    // Kind tabs (All / Photos / Videos / Documents)
+    const kt = $("kindTabs");
+    kt.innerHTML = "";
+    const byKind = (k) => state.files.filter((f) => k.match(f));
+    for (const k of KINDS) {
+      const b = document.createElement("button");
+      b.className = "kindtab" + (kindFilter === k.key ? " on" : "");
+      b.innerHTML = `<span class="ico">${k.ico}</span>${k.label} <span class="cnt">${byKind(k).length}</span>`;
+      b.onclick = () => { kindFilter = k.key; renderFiles(); };
+      kt.appendChild(b);
+    }
+    // User tabs for the current kind
+    const curKind = KINDS.find((k) => k.key === kindFilter) || KINDS[0];
+    const kindFiles = byKind(curKind);
+    const accounts = [...new Set(kindFiles.map((f) => f.device))];
+    if (accountFilter !== "all" && !accounts.includes(accountFilter)) accountFilter = "all";
     const tabs = $("accountTabs");
-    const accounts = [...new Set(state.files.map((f) => f.device))];
     tabs.innerHTML = "";
     for (const acc of ["all", ...accounts]) {
       const b = document.createElement("button");
       b.className = "tab" + (accountFilter === acc ? " on" : "");
-      b.textContent = acc === "all" ? `All (${state.files.length})` : `${acc} (${state.files.filter((f) => f.device === acc).length})`;
+      b.textContent = acc === "all" ? `All users (${kindFiles.length})` : `${acc} (${kindFiles.filter((f) => f.device === acc).length})`;
       b.onclick = () => { accountFilter = acc; renderFiles(); };
       tabs.appendChild(b);
     }
-    const rows = state.files.filter((f) => accountFilter === "all" || f.device === accountFilter);
+    const rows = kindFiles.filter((f) => accountFilter === "all" || f.device === accountFilter);
     $("filesBody").innerHTML = rows.map((f) => {
       const thumb = isImg(f.name) ? `<img src="${state.localUrl}/api/download/${encodeURIComponent(f.stored_as)}?device=${encodeURIComponent(f.device)}" alt="" loading="lazy">` : (isVid(f.name) ? "▶" : "▤");
       return `<tr style="cursor:pointer" data-open="${esc(f.device)}|${esc(f.stored_as)}"><td><div class="thumb">${thumb}</div></td><td><div class="nm">${esc(f.name)}</div><div class="meta">${esc(f.category || "")}</div></td><td><span class="pill">${esc(f.device)}</span></td><td>${fmtSize(f.size)}</td><td class="meta">${esc(f.received || "")}</td><td><button class="btn sm danger" data-del="${esc(f.stored_as)}" data-dev="${esc(f.device)}">Delete</button></td></tr>`;

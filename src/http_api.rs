@@ -322,6 +322,24 @@ async fn upload_handler(req: &mut Request, depot: &mut Depot, res: &mut Response
 
 #[handler]
 async fn files_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    // ?all=1 lists every account's files (for the "all users" view in the phone UI).
+    let want_all = req.uri().query().map(|q| q.split('&').any(|kv| kv == "all=1")).unwrap_or(false);
+    if want_all {
+        let st = state(depot);
+        let mut items: Vec<Value> = Vec::new();
+        for rec in st.store().devices_snapshot() {
+            for e in st.store().list(&rec.slug) {
+                items.push(json!({
+                    "name": e.name, "hash": e.hash, "category": e.category, "source": e.source,
+                    "size": e.size, "mime": e.mime, "received": e.received, "stored_as": e.stored_as,
+                    "device": rec.slug,
+                }));
+            }
+        }
+        items.sort_by(|a, b| b["received"].as_str().cmp(&a["received"].as_str()));
+        let total: i64 = items.iter().map(|i| i["size"].as_i64().unwrap_or(0)).sum();
+        return json_resp(res, StatusCode::OK, json!({"ok": true, "count": items.len(), "total_bytes": total, "items": items, "all": true}));
+    }
     match device_from(req, depot) {
         Some((slug, store)) => {
             let items: Vec<Value> = store
@@ -331,6 +349,7 @@ async fn files_handler(req: &mut Request, depot: &mut Depot, res: &mut Response)
                     json!({
                         "name": e.name, "hash": e.hash, "category": e.category, "source": e.source,
                         "size": e.size, "mime": e.mime, "received": e.received, "stored_as": e.stored_as,
+                        "device": slug,
                     })
                 })
                 .collect();

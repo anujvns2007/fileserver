@@ -202,6 +202,12 @@
   .binrow { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
   .binrow .btn-ghost { flex: 1; min-height: 40px; font-size: 13px; }
   .binrow .btn-del { flex: 1; min-height: 40px; font-size: 13px; font-weight: 600; border: 1.5px solid #f3c4c4; background: #fff; border-radius: 12px; color: var(--bad, #b91c1c); }
+
+  .mfilters { display: flex; gap: 6px; overflow-x: auto; padding: 2px 0 6px; scrollbar-width: none; }
+  .mfilters::-webkit-scrollbar { display: none; }
+  .mchip { flex: none; border: 1.5px solid var(--line); background: #fff; border-radius: 999px; padding: 7px 11px; font-size: 12px; font-weight: 650; color: var(--muted); min-height: 34px; display: inline-flex; align-items: center; gap: 5px; }
+  .mchip.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+  .mchip .cnt { font-size: 11px; opacity: .75; font-variant-numeric: tabular-nums; }
   @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
   @media (min-width: 480px) {
     body { padding-left: 20px; padding-right: 20px; }
@@ -283,6 +289,8 @@
       </div>
       <button class="btn-ghost" id="refreshBtn">Refresh</button>
     </div>
+    <div class="mfilters" id="mKindFilters"></div>
+    <div class="mfilters" id="mUserFilters"></div>
     <div class="files" id="files"><div class="empty">Loading…</div></div>
   </div>
 
@@ -1085,8 +1093,14 @@
 
   function isViewImg(name) { return IMG.includes(extOf(name)); }
   function isViewVid(name) { return VID.includes(extOf(name)); }
+  function fileUrl(it, dev, inline = true) {
+    const d = dev || it.device || state.device;
+    return "/api/download/" + encodeURIComponent(it.stored_as) + "?device=" + encodeURIComponent(devAlt(d)) + (inline ? "&inline=1" : "");
+  }
+  // Accounts can be addressed by login name or slug; the server accepts both.
+  function devAlt(d) { return d; }
   function viewUrl(it, inline = true) {
-    return "/api/download/" + encodeURIComponent(it.stored_as) + "?device=" + encodeURIComponent(state.device) + (inline ? "&inline=1" : "");
+    return fileUrl(it, it.device || state.device, inline);
   }
 
   function closeViewer() {
@@ -1136,6 +1150,14 @@
   }
 
   let filesTab = "files";
+  let mKind = "all";
+  let mUser = "all";
+  const M_KINDS = [
+    { key: "all", label: "All", match: () => true },
+    { key: "photos", label: "Photos", match: (n) => isViewImg(n) },
+    { key: "videos", label: "Videos", match: (n) => isViewVid(n) },
+    { key: "documents", label: "Documents", match: (n) => !isViewImg(n) && !isViewVid(n) },
+  ];
 
   function setFilesTab(tab) {
     filesTab = tab;
@@ -1245,23 +1267,62 @@
       $("dupeBadge").className = "badge-n" + (t ? " warn" : "");
     }).catch(() => {});
     try {
-      const r = await fetch("/api/files", { headers: { "X-Device": encodeURIComponent(state.device) } });
+      // all users' files? default to this user's; ?all=1 for everyone
+      const r = await fetch("/api/files?all=1");
       const j = await r.json();
       if (!j.ok) throw new Error(j.error || "error");
-      if (!j.items.length) { box.innerHTML = `<div class="empty">Nothing received yet. Pick a source above.</div>`; return; }
+      let items = j.items || [];
+      // kind filter
+      const kind = M_KINDS.find((k) => k.key === mKind) || M_KINDS[0];
+      items = items.filter((it) => kind.match(it.name));
+      // user filter (accounts that actually have files of this kind)
+      const users = [...new Set(items.map((it) => it.device))].sort();
+      if (mUser !== "all" && !users.includes(mUser)) mUser = "all";
+      // counts for kind chips (over all users) — compute before per-user filter
+      const allItems = j.items || [];
+      const kf = $("mKindFilters");
+      kf.innerHTML = "";
+      for (const k of M_KINDS) {
+        const n = allItems.filter((it) => k.match(it.name)).length;
+        const b = document.createElement("button");
+        b.className = "mchip" + (mKind === k.key ? " on" : "");
+        b.innerHTML = `${k.label} <span class="cnt">${n}</span>`;
+        b.onclick = () => { mKind = k.key; mUser = "all"; refreshFiles(); };
+        kf.appendChild(b);
+      }
+      const uf = $("mUserFilters");
+      uf.innerHTML = "";
+      const userBase = kind.key === "all" ? allItems : allItems.filter((it) => kind.match(it.name));
+      const userCounts = {};
+      for (const it of userBase) userCounts[it.device] = (userCounts[it.device] || 0) + 1;
+      const userList = Object.keys(userCounts).sort();
+      for (const u of ["all", ...userList]) {
+        const b = document.createElement("button");
+        b.className = "mchip" + (mUser === u ? " on" : "");
+        b.textContent = u === "all" ? `All users (${userBase.length})` : `${u} (${userCounts[u]})`;
+        b.onclick = () => { mUser = u; refreshFiles(); };
+        uf.appendChild(b);
+      }
+      if (mUser !== "all") items = items.filter((it) => it.device === mUser);
+      if (!items.length) {
+        box.innerHTML = `<div class="empty">${allItems.length ? "No files match this filter." : "Nothing received yet. Pick a source above."}</div>`;
+        return;
+      }
       const head = document.createElement("div");
       head.className = "empty";
-      head.textContent = `${j.count} file(s) · ${fmtSize(j.total_bytes)} on this computer — tap to open`;
+      const total = items.reduce((s, it) => s + (it.size || 0), 0);
+      head.textContent = `${items.length} file(s) · ${fmtSize(total)} — tap to open`;
       box.innerHTML = "";
       box.appendChild(head);
-      for (const it of j.items) {
+      for (const it of items) {
+        const dev = it.device || state.slug || state.device;
         const row = document.createElement("div");
         row.className = "filehead";
         const th = document.createElement("div");
         th.className = "thumb";
         if (isViewImg(it.name)) {
           const im = document.createElement("img");
-          im.src = viewUrl(it); im.alt = ""; im.loading = "lazy";
+          im.src = fileUrl(it, dev); im.alt = ""; im.loading = "lazy";
           th.appendChild(im);
         } else {
           th.innerHTML = ico(it.name);
@@ -1272,17 +1333,17 @@
         const nm = document.createElement("div");
         nm.className = "nm"; nm.textContent = it.name;
         const meta = document.createElement("div");
-        meta.className = "meta"; meta.textContent = `${fmtSize(it.size)} · ${it.category} · ${it.received}`;
+        meta.className = "meta"; meta.textContent = `${fmtSize(it.size)} · ${it.category} · ${it.received} · ${dev}`;
         mid.append(nm, meta);
         row.append(th, mid);
         const a = document.createElement("a");
-        a.href = viewUrl(it, false);
+        a.href = fileUrl(it, dev, false);
         a.textContent = "Get";
         a.setAttribute("download", it.name);
         a.style.cssText = "color:var(--accent);font-weight:700;font-size:13px;padding:10px 8px;min-height:44px;display:inline-flex;align-items:center;text-decoration:none";
         a.onclick = (ev) => ev.stopPropagation();
         row.appendChild(a);
-        row.onclick = () => openFileViewer(it);
+        row.onclick = () => openFileViewer({ ...it, device: dev });
         box.appendChild(row);
       }
     } catch (e) {
