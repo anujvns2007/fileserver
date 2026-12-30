@@ -437,8 +437,13 @@
     renderQueue();
   }
 
+  // On Android, showDirectoryPicker forces the SAF folder picker (whole DCIM, with
+  // two confirmations). Photo/file chips should let you pick individual items
+  // through the system photo/file picker; "+ Add folder…" still walks a folder.
+  const isAndroid = /Android/i.test(navigator.userAgent);
+
   async function pickSource(src) {
-    if (!supportsPicker) { fallbackFolderPick(src); return; }
+    if (!supportsPicker || isAndroid) { fallbackFolderPick(src); return; }
     try {
       const dir = await window.showDirectoryPicker({ id: "sync-" + src.key, mode: "read", startIn: src.startIn || undefined });
       const files = [];
