@@ -1,0 +1,83 @@
+# Photo Sync — Consolidated Requirements & Progress Record
+
+Date: 2026-12-31
+Status: Living document — records every requirement delivered and its verification.
+
+## Product summary
+
+LAN photo/file sync: phone browser → computer. One Rust binary (`fileserver`)
+serves the phone UI, APIs, gRPC/gRPC-Web and QUIC; a small desktop shell
+(`deskapp`, wry + tao) gives the operator a single-click app (macOS .dmg,
+Linux AppImage script). Native CLI `fsclient` negotiates QUIC → gRPC → HTTP.
+
+## Requirement history (delivered)
+
+### Core server (2026-12-30)
+| # | Requirement | Status | Where / verification |
+|---|---|---|---|
+| 1 | Rust/Salvo server; HTTP/1.1 + h2c + gRPC-Web (TCP), HTTP/3/QUIC (UDP) on one port | done | `src/main.rs`, `src/http_api.rs`; `tests/transport_api.rs` (`health_over_http_and_quic`) |
+| 2 | Per-device folders + device name/PIN login | done, later replaced by accounts | `src/store.rs` |
+| 3 | Resumable + parallel chunked uploads (2 MB chunks, 3 workers, idempotent retries, completed-session cache) | done | `Store::upload_chunk`; `grpc_web_chunked_resumable_upload`, `parallel_uploads_through_dropping_proxy`; real Samsung Wi-Fi cut resume (`Retry 30.jpg at 2.0 MB`) |
+| 4 | Dedupe by SHA-256 | done | `Store::record` |
+| 5 | HTTP multipart streaming fallback | done | `src/multipart.rs`; `multipart_upload_and_device_isolation` |
+| 6 | Native CLI `fsclient` (QUIC → gRPC → HTTP ladder; register/login/upload/list) | done | `src/bin/fsclient.rs`; manual run on all 3 transports |
+| 7 | Web UI (login + stat grid + source chips + type filters + progress) | done; refreshed since | `assets/index.html` |
+| 8 | Real device verification: Samsung SM-S921B (Android 17), iPhone 15 (iOS 27, WDA at 192.168.70.47:8100) | done | screenshots + logs; Android needs `ACCESS_LOCAL_NETWORK` grant |
+
+### Accounts & security model
+| # | Requirement | Status | Notes |
+|---|---|---|---|
+| 9 | Register / login with username + password (replaces device name + PIN) | done | `/api/register`, `/api/login`; passwords SHA-256 hex in `devices.json`; legacy PIN records migrate (PIN becomes password) |
+| 10 | Each account keeps one folder `<dest>/devices/<slug>/files/` | done | legacy Samsung `Samsung S24` PIN 4321 migrated |
+| 11 | No real auth by design (LAN only); admin routes localhost-only | done | `is_loopback` guard on `/api/accounts`, `/api/server/info`, `/api/admin/*`, `/api/qr` |
+
+### Transport & HTTPS
+| # | Requirement | Status | Notes |
+|---|---|---|---|
+| 12 | HTTPS with a browser-trusted certificate, no phone-side install (client only types URL) | done | `*.my.local-ip.co` wildcard cert from local-ip.co (GlobalSign), `certs/`; URL `https://<ip-dashed>.my.local-ip.co[:port]`; default port 443 |
+| 13 | Chrome negotiates HTTP/3 (QUIC) over HTTPS | done (`QUIC · gRPC-Web` badge on Chrome, iPhone, Samsung); `alt-svc: h3` | server sends `x-http-version` on gRPC replies so Safari can show it |
+| 14 | Cert renewal script + hot reload, no restart | done | `scripts/renew-cert.sh`; `quic::cert_reload_stream` watches cert mtimes (~10 s), `tls config changed` logged |
+| 15 | HTTP Range (206) for video streaming/seeking | done | `download_handler`: `Range`, `Accept-Ranges`, `Content-Range` |
+
+### Phone browser UI (`assets/index.html`)
+| # | Requirement | Status | Notes |
+|---|---|---|---|
+| 16 | Source categories + type filters; Android uses system picker (individual photos); folder walk for `+ Add folder…`; iOS photo picker (PHPicker, no permission wall) | done | `isAndroid` branch; iOS PHPicker verified |
+| 17 | Per-file progress list + "N of M files sent" + overall bar with in-flight bytes + speed | done | verified on Samsung `2/3 → 3/3` |
+| 18 | File browser: thumbnails row list, tap opens viewer (photo / video / PDF-iframe / text / download prompt) | done | Files tab |
+| 19 | Files / Duplicates / Bin tabs; Duplicates = server-side report (×N, first from user, copies from other devices); Bin = 30-day retention with Restore / Delete permanently | done | `/api/duplicates`, `/api/bin*` |
+| 20 | Kind sections All / Photos / Videos / Documents + per-user filter chips (All users / each user) | done | `/api/files?all=1` |
+| 21 | UI redesign: no horizontal overflow at 390px, calmer upload card (numbered steps, scrollable chip rows), icon refresh | done (this change) | verified `scrollWidth == 390` |
+
+### Desktop app (`desktop/index.html`, `src/bin/deskapp.rs`, `dist/PhotoSync.dmg`)
+| # | Requirement | Status | Notes |
+|---|---|---|---|
+| 22 | Single-click desktop app: wry+tao shell spawning `fileserver`, auto-start on launch; macOS `.dmg` (`scripts/build-dmg.sh`), Linux AppImage script | done | `open dist/PhotoSync.app` → server on 443 + local HTTP loopback 44790 |
+| 23 | Operator UI: Overview (status pill, Start/Stop, sync URL, QR with "scan with your phone camera", accounts), Files, Duplicates, Bin, Settings (folder picker, port, certs) | done | IPC: status/start_server/stop_server/pick_folder/copy/open_url/delete_file/save_file/bin_list/bin_restore/bin_purge/admin_files/duplicates/qr |
+| 24 | QR code for URL (`/api/qr` SVG, IPC-routed) | done | scanned URL fixed after bundling `assets/index.html` |
+| 25 | Viewers: photo (rotate/zoom/brightness/contrast/save JPEG copy), video (capture frame, trim via MediaRecorder, mute), documents (PDF/HTML iframe, text editor save) | done | `/api/admin/save`; photo/doc verified in headless Chrome; video plays on Samsung + iPhone |
+| 26 | Video aspect ratio fixed (object-fit: contain) + Range streaming on mobile | done | verified on Samsung (vw 1080 vh 1920) and iPhone (plays, portrait) |
+| 27 | Duplicate detection across accounts (same photo from another device/account reported, no second copy) | done | `Store::duplicates()`, `duplicates.json`; unit + live tests |
+| 28 | Bin: delete moves to `<dest>/.bin/`, 30-day retention, Restore until expiry, permanent delete, hourly + startup purge, days-left | done | `delete_moves_to_bin_and_can_be_restored`, `bin_purge_removes_permanently`, `expired_bin_items_are_purged` |
+| 29 | Files view: kind tabs + user tabs (desktop) | done | screenshots via headless Chrome |
+| 30 | Bundled app serves phone UI (`assets/index.html` included in `.app`) | done | `PhotoSync.app/Contents/Resources/assets/` |
+
+### Engineering practice
+| # | Requirement | Status | Notes |
+|---|---|---|---|
+| 31 | Specs + superpowers plans kept in `docs/superpowers/{specs,plans}` | done | 4 spec files + plans |
+| 32 | Impeccable design workflow (PRODUCT.md, DESIGN.md, review, detector 0 findings) | done | cream-palette exception documented; theme now indigo |
+| 33 | Tests: 9 store unit + 5 integration + bin tests (12 unit total) | passing | `cargo test -- --test-threads=1` |
+| 34 | Improvement plans (desktop + browser) created in parallel for review | in progress | `docs/superpowers/plans/2026-12-31-*-improvement-plan.md` |
+
+## Known limits / open items
+- No real authentication (by design); admin endpoints localhost-only.
+- Video trim uses MediaRecorder → `.webm` (no ffmpeg transcode); HEIC display depends on platform decoder.
+- Wildcard cert expires 2027-07-03; `scripts/renew-cert.sh` (cron monthly) rotates it.
+- Linux AppImage script is provided but untested (needs Linux + appimagetool).
+- Phone page uses gRPC-Web over HTTPS (HTTP/3 negotiated by browser where available); QUIC direct is used by native CLI.
+
+## Verification artifacts (in /tmp during session, not committed)
+- `mobile_files_list.png`, `mobile_viewer_img.png`, `mobile_bin.png`, `mobile_kind_user.png`,
+  `samsung_video.png`, `iphone_video_playing.png`, `desktop_qr2.png`, `viewer_photo.png`,
+  `audit_mobile_full.png`, `redesign_mobile_full.png`, `redesign_mobile_top2.png`, `audit_desktop.png`.
