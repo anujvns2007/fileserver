@@ -26,6 +26,26 @@ gRPC-Web + HTTP multipart path and generates a self-signed cert for QUIC.
 Flags: `--cert-dir DIR` (server.pem / server.key / chain.pem), `--tls-cert`,
 `--tls-key`, `--tls-chain`, `--no-quic`, `--http`.
 
+### Certificate renewal
+
+The local-ip.co wildcard cert is valid ~6 months. Rotate it in place:
+
+```bash
+./scripts/renew-cert.sh certs        # downloads from local-ip.co, validates, replaces
+```
+
+A server started with `--cert-dir` watches the files and hot-reloads the TLS
+config within ~10 seconds — no restart, no phone changes (the domain
+`<ip-dashes>.my.local-ip.co` follows your LAN IP and the wildcard covers every
+IP). Schedule it monthly with cron, e.g.:
+
+```
+0 4 1 * * /path/to/fileserver/scripts/renew-cert.sh /path/to/fileserver/certs >> /tmp/fileserver-cert.log 2>&1
+```
+
+The same cert can be copied to other computers running the server — only the
+URL changes (`https://<that-ip-dashed>.my.local-ip.co:8765`).
+
 ## What happens
 
 - **Register / login** (`POST /api/register`, `POST /api/login`): username +

@@ -67,6 +67,7 @@ async fn main() -> anyhow::Result<()> {
     // TLS material: use a trusted wildcard cert (`--tls-cert/--tls-key/--tls-chain`) or
     // the project certs/ directory, else fall back to a generated self-signed cert.
     let mut chain_pem: Option<Vec<u8>> = None;
+    let mut reload_dir: Option<PathBuf> = None;
     let (cert_pem, key_pem) = if let Some(c) = arg_value(&args, "--tls-cert") {
         let key = arg_value(&args, "--tls-key").ok_or_else(|| anyhow::anyhow!("--tls-cert requires --tls-key"))?;
         let chain = arg_value(&args, "--tls-chain").map(std::fs::read).transpose()?;
@@ -74,6 +75,7 @@ async fn main() -> anyhow::Result<()> {
         (std::fs::read(c)?, std::fs::read(key)?)
     } else if let Some(c) = arg_value(&args, "--cert-dir") {
         let dir = PathBuf::from(c);
+        reload_dir = Some(dir.clone());
         let cert = std::fs::read(dir.join("server.pem")).map_err(|_| anyhow::anyhow!("missing {}/server.pem", dir.display()))?;
         let key = std::fs::read(dir.join("server.key")).map_err(|_| anyhow::anyhow!("missing {}/server.key", dir.display()))?;
         let chain = std::fs::read(dir.join("chain.pem")).ok();
@@ -90,6 +92,8 @@ async fn main() -> anyhow::Result<()> {
         bundle.extend_from_slice(chain);
     }
     let tls = RustlsConfig::new(Keycert::new().cert(bundle).key(key_pem.clone()));
+    let tls_https_stream = quic::cert_reload_stream(tls.clone(), reload_dir.clone());
+    let tls_quic_stream = quic::cert_reload_stream(tls.clone(), reload_dir.clone());
     let addr = format!("0.0.0.0:{}", port);
 
     let state = AppState {
@@ -99,8 +103,8 @@ async fn main() -> anyhow::Result<()> {
     let app = router(state);
 
     if https {
-        let tcp = TcpListener::new(addr.clone()).rustls(tls.clone());
-        let quic_listener = QuinnListener::new(tls.clone(), addr.clone());
+        let tcp = TcpListener::new(addr.clone()).rustls(tls_https_stream);
+        let quic_listener = QuinnListener::new(tls_quic_stream, addr.clone());
         if quic_only {
             let acceptor = quic_listener.bind().await;
             print_banner(&dest, &ips, port, true);

@@ -2,7 +2,9 @@
 
 use rcgen::{generate_simple_self_signed, CertifiedKey};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use salvo::conn::rustls::RustlsConfig;
 
 pub struct CertPem {
     pub cert: Vec<u8>,
@@ -66,4 +68,63 @@ pub fn lan_addresses() -> Vec<String> {
         }
     }
     out
+}
+
+/// A stream of `RustlsConfig`: when `reload_dir` is set, re-reads the cert files
+/// whenever their mtimes change (polled every 10s), so `scripts/renew-cert.sh`
+/// rotates certs without a server restart. Without a dir, yields `initial` once.
+pub fn cert_reload_stream(
+    initial: RustlsConfig,
+    reload_dir: Option<PathBuf>,
+) -> std::pin::Pin<Box<dyn futures_util::Stream<Item = RustlsConfig> + Send + 'static>> {
+    Box::pin(futures_util::stream::unfold((initial, reload_dir, 0u64, true), |(initial, dir, last, first)| async move {
+        let Some(dir) = dir else {
+            if first {
+                return Some((initial.clone(), (initial, None, 0, false)));
+            }
+            // Park forever after the single yield.
+            std::future::pending::<()>().await;
+            return None;
+        };
+        loop {
+            let stamp = cert_mtime(&dir);
+            if first || stamp != last {
+                match load_rustls(&dir) {
+                    Some(cfg) => {
+                        return Some((cfg, (initial, Some(dir), stamp, false)));
+                    }
+                    None => {
+                        tracing::error!("failed to load TLS certs from {}", dir.display());
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(10)).await;
+        }
+    }))
+}
+
+fn cert_mtime(dir: &Path) -> u64 {
+    let mut sum = 0u64;
+    for f in ["server.pem", "server.key", "chain.pem"] {
+        if let Ok(m) = std::fs::metadata(dir.join(f)).and_then(|m| m.modified()) {
+            if let Ok(d) = m.duration_since(std::time::UNIX_EPOCH) {
+                sum = sum.wrapping_add(d.as_nanos() as u64);
+            }
+        }
+    }
+    sum
+}
+
+fn load_rustls(dir: &Path) -> Option<salvo::conn::rustls::RustlsConfig> {
+    let cert = std::fs::read(dir.join("server.pem")).ok()?;
+    let key = std::fs::read(dir.join("server.key")).ok()?;
+    let chain = std::fs::read(dir.join("chain.pem")).ok();
+    let mut bundle = cert;
+    if let Some(c) = chain {
+        bundle.push(b'\n');
+        bundle.extend_from_slice(&c);
+    }
+    Some(salvo::conn::rustls::RustlsConfig::new(
+        salvo::conn::rustls::Keycert::new().cert(bundle).key(key),
+    ))
 }
