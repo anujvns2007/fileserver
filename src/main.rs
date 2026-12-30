@@ -23,10 +23,19 @@ fn print_banner(dest: &std::path::Path, ips: &[String], port: u16, https: bool) 
         for ip in ips {
             let o: Vec<&str> = ip.split('.').collect();
             if o.len() == 4 {
-                println!("    https://{}-{}-{}-{}.my.local-ip.co:{}", o[0], o[1], o[2], o[3], port);
+                let host = format!("{}-{}-{}-{}.my.local-ip.co", o[0], o[1], o[2], o[3]);
+                if port == 443 {
+                    println!("    https://{}", host);
+                } else {
+                    println!("    https://{}:{}", host, port);
+                }
             }
         }
-        println!("    https://localhost:{}   (this computer)", port);
+        if port == 443 {
+            println!("    https://localhost   (this computer)");
+        } else {
+            println!("    https://localhost:{}   (this computer)", port);
+        }
     } else {
         for ip in ips {
             println!("    http://{}:{}", ip, port);
@@ -47,9 +56,11 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let args: Vec<String> = std::env::args().collect();
+    // Default to 443 for HTTPS (short URL with no port); 8765 only in --http mode.
+    let https = !args.iter().any(|a| a == "--http");
     let port: u16 = arg_value(&args, "--port")
         .and_then(|v| v.parse().ok())
-        .unwrap_or(8765);
+        .unwrap_or(if https { 443 } else { 8765 });
     let dest = PathBuf::from(
         arg_value(&args, "--dest").unwrap_or_else(|| "uploads".to_string()),
     );
@@ -61,7 +72,6 @@ async fn main() -> anyhow::Result<()> {
 
     let store = Arc::new(Store::open(dest.clone())?);
     let ips = quic::lan_addresses();
-    let https = !args.iter().any(|a| a == "--http");
     let quic_only = args.iter().any(|a| a == "--no-quic");
 
     // TLS material: use a trusted wildcard cert (`--tls-cert/--tls-key/--tls-chain`) or

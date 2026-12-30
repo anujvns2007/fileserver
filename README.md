@@ -8,13 +8,14 @@ parallel uploads, and a transport ladder (QUIC → gRPC → HTTP).
 
 ```bash
 cargo build --release
-./target/release/fileserver --cert-dir certs   # HTTPS + HTTP/3, port 8765
-./target/release/fileserver --http             # plain HTTP fallback
+./target/release/fileserver --cert-dir certs   # HTTPS + HTTP/3, port 443 (short URL)
+./target/release/fileserver --port 8765 --cert-dir certs
+./target/release/fileserver --http             # plain HTTP fallback, port 8765
 ```
 
-Open the printed HTTPS URL (e.g. `https://192-168-70-232.my.local-ip.co:8765`)
-on the phone, create an account (or log in), pick a source, and press **Start
-sync**. No certificate install is needed on the phone: the `*.my.local-ip.co`
+Open the printed HTTPS URL (e.g. `https://192-168-70-232.my.local-ip.co` —
+port 443 is the default, so no `:port` suffix) on the phone, create an account
+(or log in), pick a source, and press **Start sync**. No certificate install is needed on the phone: the `*.my.local-ip.co`
 wildcard certificate from local-ip.co is signed by a public CA (GlobalSign) that
 browsers already trust, and the name resolves to your LAN IP via DNS.
 
