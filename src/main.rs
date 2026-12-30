@@ -68,7 +68,20 @@ async fn main() -> anyhow::Result<()> {
         arg_value(&args, "--index").unwrap_or_else(|| "assets/index.html".to_string()),
     );
     let dest = std::fs::canonicalize(std::env::current_dir()?)?.join(dest);
-    let index_path = std::fs::canonicalize(std::env::current_dir()?)?.join(index_path);
+    let mut index_path = std::fs::canonicalize(std::env::current_dir()?)?.join(index_path.clone());
+    if !index_path.exists() {
+        // Bundled app: index may sit next to the executable or ../Resources.
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                for cand in [dir.join(&index_path), dir.join("..").join("Resources").join("assets").join("index.html"), dir.join("..").join("share").join("photosync").join("assets").join("index.html")] {
+                    if cand.exists() {
+                        index_path = cand;
+                        break;
+                    }
+                }
+            }
+        }
+    }
 
     let store = Arc::new(Store::open(dest.clone())?);
     let ips = quic::lan_addresses();

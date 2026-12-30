@@ -143,6 +143,9 @@ fn cmd_start(ctx: &Ctx, port: u16, dest: &str, cert_dir: &str) -> Result<(), Str
     let cert_path = std::fs::canonicalize(&cert_dir).unwrap_or_else(|_| PathBuf::from(&cert_dir));
     let mut cmd = Command::new(&bin);
     cmd.args(["--port", &port.to_string(), "--dest", &dest, "--cert-dir", &cert_path.to_string_lossy()]);
+    if let Some(assets) = resolve_bundled("assets") {
+        cmd.args(["--index", &assets.join("index.html").to_string_lossy()]);
+    }
     if !cert_path.join("server.pem").exists() {
         cmd.arg("--http");
     }
