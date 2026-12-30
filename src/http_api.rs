@@ -115,6 +115,7 @@ pub fn router(state: AppState) -> Router {
                 .get(index_handler)
                 .options(options_handler)
                 .push(Router::with_path("api/health").get(health_handler))
+                .push(Router::with_path("api/register").post(register_handler))
                 .push(Router::with_path("api/login").post(login_handler))
                 .push(Router::with_path("api/upload").post(upload_handler))
                 .push(Router::with_path("api/files").get(files_handler))
@@ -171,28 +172,61 @@ async fn health_handler(depot: &mut Depot, res: &mut Response) {
     )
 }
 
-#[handler]
-async fn login_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+async fn auth_fields(req: &mut Request) -> (String, String) {
     let body = req.payload().await.cloned().unwrap_or_default();
     let v: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-    let device = v.get("device").and_then(|x| x.as_str()).unwrap_or("");
-    let pin = v.get("pin").and_then(|x| x.as_str()).unwrap_or("");
+    let user = v
+        .get("username")
+        .or_else(|| v.get("device"))
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string();
+    let password = v
+        .get("password")
+        .or_else(|| v.get("pin"))
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string();
+    (user, password)
+}
+
+#[handler]
+async fn login_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let (user, password) = auth_fields(req).await;
     let st = state(depot);
-    match st.store().login(device, pin) {
+    match st.store().login(&user, &password) {
         Ok(l) => json_resp(
             res,
             StatusCode::OK,
-            json!({"ok": true, "device": device, "slug": l.slug, "created": l.created, "folder": st.store().files_dir(&l.slug).to_string_lossy()}),
+            json!({"ok": true, "username": user, "slug": l.slug, "created": false, "folder": st.store().files_dir(&l.slug).to_string_lossy()}),
         ),
-        Err(LoginError::PinMismatch) => json_resp(
+        Err(_) => json_resp(
+            res,
+            StatusCode::UNAUTHORIZED,
+            json!({"ok": false, "error": "credentials", "message": "Wrong username or password."}),
+        ),
+    }
+}
+
+#[handler]
+async fn register_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let (user, password) = auth_fields(req).await;
+    let st = state(depot);
+    match st.store().register(&user, &password) {
+        Ok(l) => json_resp(
+            res,
+            StatusCode::OK,
+            json!({"ok": true, "username": user, "slug": l.slug, "created": true, "folder": st.store().files_dir(&l.slug).to_string_lossy()}),
+        ),
+        Err(LoginError::AlreadyExists) => json_resp(
             res,
             StatusCode::CONFLICT,
-            json!({"ok": false, "error": "pin", "message": "That name already exists with a different PIN."}),
+            json!({"ok": false, "error": "exists", "message": "That username is already taken. Log in instead."}),
         ),
-        Err(LoginError::EmptyName) => json_resp(
+        Err(_) => json_resp(
             res,
             StatusCode::BAD_REQUEST,
-            json!({"ok": false, "error": "invalid", "message": "Enter a device name and a 4-digit PIN."}),
+            json!({"ok": false, "error": "invalid", "message": "Enter a username (max 40 chars) and a password of at least 4 characters."}),
         ),
     }
 }

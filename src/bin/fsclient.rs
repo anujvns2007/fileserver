@@ -1,9 +1,10 @@
 //! Native client with transport ladder: QUIC (HTTP/3) → gRPC (h2c) → HTTP multipart.
 //!
 //! Usage:
-//!   fsclient --host 192.168.70.232 [--port 8765] --device "Name" --pin 1234 login
-//!   fsclient --host ... --device "Name" --pin 1234 [--transport auto|quic|grpc|http] upload <file>... [--category camera] [--source DCIM]
-//!   fsclient --host ... --device "Name" --pin 1234 [--transport auto|quic|grpc|http] list
+//!   fsclient --host 192.168.70.232 [--port 8765] --user rahul --password secret register
+//!   fsclient --host 192.168.70.232 [--port 8765] --user rahul --password secret login
+//!   fsclient --host ... --user rahul --password secret [--transport auto|quic|grpc|http] upload <file>... [--category camera] [--source DCIM]
+//!   fsclient --host ... --user rahul --password secret [--transport auto|quic|grpc|http] list
 
 use anyhow::{anyhow, Context, Result};
 use bytes::Bytes;
@@ -51,11 +52,11 @@ fn parse_args() -> Result<Args> {
                 i += 1;
                 a.port = raw.get(i).and_then(|v| v.parse().ok()).unwrap_or(8765);
             }
-            "--device" => {
+            "--device" | "--user" | "--username" => {
                 i += 1;
                 a.device = raw.get(i).cloned().unwrap_or_default();
             }
-            "--pin" => {
+            "--pin" | "--password" | "--pass" => {
                 i += 1;
                 a.pin = raw.get(i).cloned().unwrap_or_default();
             }
@@ -83,7 +84,7 @@ fn parse_args() -> Result<Args> {
     }
     if a.device.is_empty() || a.pin.is_empty() {
         return Err(anyhow!(
-            "required: --device <name> --pin <4 digits>\nusage: fsclient --host H --port P --device NAME --pin 1234 [--transport auto|quic|grpc|http] login|list|upload <files...>"
+            "required: --user <username> --password <password>\nusage: fsclient --host H --port P --user NAME --password PASS [--transport auto|quic|grpc|http] register|login|list|upload <files...>"
         ));
     }
     Ok(a)
@@ -96,7 +97,7 @@ fn addr_of(a: &Args) -> Result<SocketAddr> {
 }
 
 async fn login(addr: SocketAddr, device: &str, pin: &str) -> Result<()> {
-    let body = serde_json::json!({"device": device, "pin": pin}).to_string();
+    let body = serde_json::json!({"username": device, "password": pin}).to_string();
     let (status, _, resp) = transport::http_request(
         addr,
         Method::POST,
@@ -387,7 +388,25 @@ async fn main() -> Result<()> {
     let a = parse_args()?;
     let addr = addr_of(&a)?;
 
-    // Always log in over HTTP first (registers / checks PIN).
+    let registering = a.command == "register";
+    if registering {
+        let body = serde_json::json!({"username": a.device, "password": a.pin}).to_string();
+        let (status, _, resp) = transport::http_request(
+            addr,
+            Method::POST,
+            "/api/register",
+            vec![("content-type", "application/json".into())],
+            body.into_bytes(),
+        )
+        .await?;
+        let v: serde_json::Value = serde_json::from_slice(&resp).unwrap_or_default();
+        if status == 200 && v["ok"] == true {
+            println!("registered \"{}\" → {}", a.device, v["folder"].as_str().unwrap_or(""));
+            return Ok(());
+        }
+        return Err(anyhow!("register failed ({}): {}", status, v["message"].as_str().unwrap_or("unknown error")));
+    }
+    // Always log in over HTTP first (account check).
     login(addr, &a.device, &a.pin).await?;
 
     match a.command.as_str() {

@@ -49,19 +49,20 @@ async fn start_server() -> Server {
     Server { child, port, dest }
 }
 
-async fn login(port: u16, device: &str, pin: &str) -> serde_json::Value {
+/// Register a fresh account (username + password) and return the response.
+async fn register(port: u16, user: &str, password: &str) -> serde_json::Value {
     let addr: std::net::SocketAddr = format!("127.0.0.1:{}", port).parse().unwrap();
-    let body = serde_json::json!({"device": device, "pin": pin}).to_string();
+    let body = serde_json::json!({"username": user, "password": password}).to_string();
     let (status, _, bytes) = fileserver::transport::http_request(
         addr,
         Method::POST,
-        "/api/login",
+        "/api/register",
         vec![("content-type", "application/json".into())],
         body.into_bytes(),
     )
     .await
     .unwrap();
-    assert_eq!(status, 200, "login failed");
+    assert_eq!(status, 200, "register failed: {}", String::from_utf8_lossy(&bytes));
     serde_json::from_slice(&bytes).unwrap()
 }
 
@@ -143,7 +144,7 @@ async fn health_over_http_and_quic() {
 async fn grpc_web_chunked_resumable_upload() {
     let srv = start_server().await;
     let addr: std::net::SocketAddr = format!("127.0.0.1:{}", srv.port).parse().unwrap();
-    login(srv.port, "Chunk Phone", "4321").await;
+    register(srv.port, "Chunk Phone", "4321").await;
 
     let data: Vec<u8> = (0..5000u32).map(|i| (i * 7 % 251) as u8).collect();
     let sha = fileserver::store::sha256_hex(&data);
@@ -192,7 +193,7 @@ async fn grpc_web_chunked_resumable_upload() {
 async fn grpc_native_h2c_and_quic_upload() {
     let srv = start_server().await;
     let addr: std::net::SocketAddr = format!("127.0.0.1:{}", srv.port).parse().unwrap();
-    login(srv.port, "Native Box", "7777").await;
+    register(srv.port, "Native Box", "7777").await;
     let data = b"native grpc upload payload".to_vec();
     let sha = fileserver::store::sha256_hex(&data);
 
@@ -237,8 +238,8 @@ async fn grpc_native_h2c_and_quic_upload() {
 async fn multipart_upload_and_device_isolation() {
     let srv = start_server().await;
     let addr: std::net::SocketAddr = format!("127.0.0.1:{}", srv.port).parse().unwrap();
-    login(srv.port, "Dev A", "1111").await;
-    login(srv.port, "Dev B", "2222").await;
+    register(srv.port, "Dev A", "1111").await;
+    register(srv.port, "Dev B", "2222").await;
 
     let boundary = "----testboundary123";
     let file_bytes = b"multipart file content";
@@ -286,7 +287,7 @@ async fn parallel_uploads_through_dropping_proxy() {
     // Start a TCP proxy that kills the client connection after 3 requests to force retries.
     let srv = start_server().await;
     let addr: std::net::SocketAddr = format!("127.0.0.1:{}", srv.port).parse().unwrap();
-    login(srv.port, "Drop Phone", "5555").await;
+    register(srv.port, "Drop Phone", "5555").await;
 
     let proxy_port = free_port();
     let upstream = addr;

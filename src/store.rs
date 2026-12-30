@@ -13,6 +13,14 @@ const MAX_NAME: usize = 200;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct DeviceRecord {
+    /// Hashed password (sha256 hex) for registered accounts. Legacy device records
+    /// carry a 4-digit PIN and `legacy = true`.
+    #[serde(default)]
+    pub password: String,
+    #[serde(default)]
+    pub legacy: bool,
+    /// Pre-register records stored a 4-digit PIN in plain text; migrated on load.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub pin: String,
     pub slug: String,
     pub first_seen: String,
@@ -39,8 +47,9 @@ pub struct RecordResult {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LoginError {
-    PinMismatch,
-    EmptyName,
+    WrongPassword,
+    AlreadyExists,
+    Invalid,
 }
 
 #[derive(Debug, Clone)]
@@ -192,6 +201,10 @@ pub fn sha256_hex(data: &[u8]) -> String {
     hex(&h.finalize())
 }
 
+pub fn hash_password(password: &str) -> String {
+    sha256_hex(password.as_bytes())
+}
+
 fn sanitize_label(label: &str, default: &str) -> String {
     let cleaned: String = label
         .chars()
@@ -214,11 +227,21 @@ impl Store {
         std::fs::create_dir_all(dest.join(".tmp"))?;
         std::fs::create_dir_all(dest.join("certs"))?;
         let devices_path = dest.join("devices.json");
-        let devices: HashMap<String, DeviceRecord> = if devices_path.exists() {
+        let mut devices: HashMap<String, DeviceRecord> = if devices_path.exists() {
             serde_json::from_str(&std::fs::read_to_string(&devices_path)?).unwrap_or_default()
         } else {
             HashMap::new()
         };
+        // Migrate legacy PIN records: the PIN becomes the password.
+        let mut migrated = false;
+        for rec in devices.values_mut() {
+            if rec.password.is_empty() && !rec.pin.is_empty() {
+                rec.password = hash_password(&rec.pin);
+                rec.legacy = true;
+                rec.pin.clear();
+                migrated = true;
+            }
+        }
         // Load per-device indexes.
         let mut index: HashMap<String, HashSet<String>> = HashMap::new();
         for rec in devices.values() {
@@ -240,6 +263,10 @@ impl Store {
             sessions: Mutex::new(HashMap::new()),
             completed: Mutex::new(HashMap::new()),
         };
+        if migrated {
+            let devs = store.devices.lock().unwrap();
+            store.save_devices_locked(&devs);
+        }
         store.sweep_tmp();
         Ok(store)
     }
@@ -264,27 +291,26 @@ impl Store {
         self.device_dir(slug).join("received.jsonl")
     }
 
-    /// Register a device or check its PIN.
-    pub fn login(&self, device: &str, pin: &str) -> Result<DeviceLogin, LoginError> {
-        let name = device.trim();
-        if name.is_empty() {
-            return Err(LoginError::EmptyName);
+    fn validate_credentials(user: &str, password: &str) -> Result<(String, String), LoginError> {
+        let name = user.trim();
+        let password = password.trim();
+        if name.is_empty() || password.is_empty() {
+            return Err(LoginError::Invalid);
         }
-        let pin = pin.trim();
-        if pin.len() != 4 || !pin.chars().all(|c| c.is_ascii_digit()) {
-            return Err(LoginError::EmptyName);
+        if name.chars().count() > 40 || password.len() < 4 || password.len() > 128 {
+            return Err(LoginError::Invalid);
         }
+        Ok((name.to_string(), password.to_string()))
+    }
+
+    /// Create a new account: username + password, one folder per account.
+    pub fn register(&self, user: &str, password: &str) -> Result<DeviceLogin, LoginError> {
+        let (name, password) = Self::validate_credentials(user, password)?;
         let mut devices = self.devices.lock().unwrap();
-        if let Some(rec) = devices.get(name) {
-            if rec.pin != pin {
-                return Err(LoginError::PinMismatch);
-            }
-            return Ok(DeviceLogin {
-                slug: rec.slug.clone(),
-                created: false,
-            });
+        if devices.contains_key(&name) {
+            return Err(LoginError::AlreadyExists);
         }
-        let base = slugify(name);
+        let base = slugify(&name);
         let mut slug = base.clone();
         let mut n = 2;
         while devices.values().any(|r| r.slug == slug) {
@@ -292,11 +318,13 @@ impl Store {
             n += 1;
         }
         let rec = DeviceRecord {
-            pin: pin.to_string(),
+            password: hash_password(&password),
+            legacy: false,
+            pin: String::new(),
             slug: slug.clone(),
             first_seen: now_human(),
         };
-        devices.insert(name.to_string(), rec);
+        devices.insert(name, rec);
         self.save_devices_locked(&devices);
         drop(devices);
         let dir = self.device_dir(&slug);
@@ -306,6 +334,20 @@ impl Store {
             slug,
             created: true,
         })
+    }
+
+    /// Log in an existing account by username + password.
+    pub fn login(&self, user: &str, password: &str) -> Result<DeviceLogin, LoginError> {
+        let (name, password) = Self::validate_credentials(user, password)?;
+        let devices = self.devices.lock().unwrap();
+        match devices.get(&name) {
+            Some(rec) if rec.password == hash_password(&password) => Ok(DeviceLogin {
+                slug: rec.slug.clone(),
+                created: false,
+            }),
+            Some(_) => Err(LoginError::WrongPassword),
+            None => Err(LoginError::WrongPassword),
+        }
     }
 
     fn save_devices_locked(&self, devices: &HashMap<String, DeviceRecord>) {
@@ -669,27 +711,48 @@ mod tests {
     }
 
     #[test]
-    fn login_pin_and_collision() {
+    fn register_login_and_collision() {
         let d = tmpdir("login");
         let s = Store::open(d.clone()).unwrap();
-        let a = s.login("Phone", "1234").unwrap();
+        let a = s.register("Phone", "secret1").unwrap();
         assert!(a.created);
         assert_eq!(a.slug, "phone");
-        assert_eq!(s.login("Phone", "1234").unwrap().slug, "phone");
-        assert_eq!(s.login("Phone", "9999").unwrap_err(), LoginError::PinMismatch);
-        // Second device name that slugifies to the same base gets a suffix.
-        let b = s.login("phone", "0000").unwrap();
+        assert_eq!(s.login("Phone", "secret1").unwrap().slug, "phone");
+        assert_eq!(s.login("Phone", "wrong").unwrap_err(), LoginError::WrongPassword);
+        assert_eq!(s.login("Nobody", "secret1").unwrap_err(), LoginError::WrongPassword);
+        assert_eq!(s.register("Phone", "other").unwrap_err(), LoginError::AlreadyExists);
+        // Second user whose name slugifies to the same base gets a suffix.
+        let b = s.register("phone", "other1").unwrap();
         assert!(b.created);
         assert_ne!(b.slug, a.slug);
-        assert!(s.login("", "1234").is_err());
-        assert!(s.login("Phone", "12a4").is_err());
+        assert!(s.register("", "secret1").is_err());
+        assert!(s.register("Phone", "").is_err());
+        assert!(s.register("x", "123").is_err());
+    }
+
+    #[test]
+    fn legacy_pin_records_migrate_to_password() {
+        let d = tmpdir("migrate");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(
+            d.join("devices.json"),
+            r#"{"Samsung S24":{"pin":"4321","slug":"samsung-s24","first_seen":"2026-12-30 00:00:00"}}"#,
+        )
+        .unwrap();
+        let s = Store::open(d.clone()).unwrap();
+        assert_eq!(s.login("Samsung S24", "4321").unwrap().slug, "samsung-s24");
+        let saved = std::fs::read_to_string(d.join("devices.json")).unwrap();
+        assert!(saved.contains("\"password\"") && !saved.contains("\"pin\""));
+        // Reopening keeps the migrated account working.
+        let s2 = Store::open(d).unwrap();
+        assert_eq!(s2.login("Samsung S24", "4321").unwrap().slug, "samsung-s24");
     }
 
     #[test]
     fn record_dedupe_and_list() {
         let d = tmpdir("record");
         let s = Store::open(d.clone()).unwrap();
-        let l = s.login("My Phone", "1234").unwrap();
+        let l = s.register("My Phone", "1234").unwrap();
         let tmp = s.temp_path();
         std::fs::write(&tmp, b"hello photo").unwrap();
         let hash = sha256_hex(b"hello photo");
@@ -712,7 +775,7 @@ mod tests {
     fn chunked_upload_resumable() {
         let d = tmpdir("chunks");
         let s = Store::open(d).unwrap();
-        let l = s.login("Chunky", "1111").unwrap();
+        let l = s.register("Chunky", "1111").unwrap();
         let data: Vec<u8> = (0..1000u32).map(|i| (i % 251) as u8).collect();
         let hash = sha256_hex(&data);
         // Chunk 1
@@ -750,7 +813,7 @@ mod tests {
     fn chunk_hash_mismatch_fails() {
         let d = tmpdir("badhash");
         let s = Store::open(d).unwrap();
-        let l = s.login("Bad", "1111").unwrap();
+        let l = s.register("Bad", "1111").unwrap();
         let err = s.upload_chunk(&l.slug, "u2", 0, b"data", true, "a.bin", "downloads", "DL", "", Some(4), Some(&"0".repeat(64))).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
         assert!(s.cancel_upload(&l.slug, "u2") == false);

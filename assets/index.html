@@ -52,11 +52,15 @@
   .field input:focus { border-color: var(--accent); outline: none; }
   .pin-row { display: flex; gap: 8px; }
   .pin-row input {
-    font: 22px ui-monospace, Menlo, monospace; letter-spacing: 0.35em; text-align: center;
+    font: inherit; font-size: 18px;
     background: var(--card); border: 1.5px solid var(--line); border-radius: var(--radius);
-    padding: 12px 8px; width: 100%; color: var(--ink);
+    padding: 14px; width: 100%; color: var(--ink);
   }
+  .pin-row input::placeholder { color: #6f6a60; }
   .pin-row input:focus { border-color: var(--accent); outline: none; }
+  .auth-tabs { display: flex; gap: 0; background: var(--card); border: 1.5px solid var(--line); border-radius: var(--radius); padding: 4px; }
+  .auth-tab { flex: 1; border: 0; background: transparent; border-radius: 9px; padding: 11px 10px; font-size: 15px; font-weight: 500; color: var(--muted); min-height: 44px; }
+  .auth-tab.on { background: var(--ink); color: #fff; font-weight: 600; }
   .error { color: var(--bad); font-size: 14px; min-height: 20px; margin: 0; }
   .btn-primary {
     background: var(--ink); color: #fff; border: 0; border-radius: var(--radius);
@@ -142,20 +146,24 @@
 
 <section id="login">
   <h1>Photo Sync: send photos &amp; files to this computer</h1>
-  <p>Same Wi-Fi. No app to install. Your files land in a folder named after your device.</p>
-  <div class="field">
-    <label for="deviceInput">Device name</label>
-    <input id="deviceInput" type="text" autocomplete="off" autocapitalize="words" placeholder="e.g. Rahul’s S24" maxlength="40">
+  <p>Same Wi-Fi. No app to install. Create an account once — your files always land in the same folder on this computer.</p>
+  <div class="auth-tabs" role="tablist">
+    <button class="auth-tab on" id="tabLogin" role="tab" aria-selected="true">Log in</button>
+    <button class="auth-tab" id="tabRegister" role="tab" aria-selected="false">Create account</button>
   </div>
   <div class="field">
-    <label for="pinInput">4-digit PIN</label>
+    <label for="deviceInput">Username</label>
+    <input id="deviceInput" type="text" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="e.g. rahul" maxlength="40">
+  </div>
+  <div class="field">
+    <label for="pinInput">Password</label>
     <div class="pin-row">
-      <input id="pinInput" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off" placeholder="••••" aria-label="4-digit PIN">
+      <input id="pinInput" type="password" autocomplete="current-password" placeholder="At least 4 characters" aria-label="Password">
     </div>
   </div>
   <p class="error" id="loginError" role="alert"></p>
-  <button class="btn-primary" id="loginBtn">Continue</button>
-  <p class="foot"><span>No account needed — the PIN just protects your device’s folder.</span></p>
+  <button class="btn-primary" id="loginBtn">Log in</button>
+  <p class="foot"><span id="authHint">New here? Tap “Create account”. Your folder is kept for your username.</span></p>
 </section>
 
 <section id="app">
@@ -306,31 +314,51 @@
   }
   function isPhoto(name) { return IMG.includes(extOf(name)); }
 
-  // ---------- login ----------
-  async function doLogin() {
-    const device = $("deviceInput").value.trim();
-    const pin = $("pinInput").value.trim();
+  // ---------- login / register ----------
+  let authMode = "login";
+
+  function setAuthMode(mode) {
+    authMode = mode;
+    const isLogin = mode === "login";
+    $("tabLogin").classList.toggle("on", isLogin);
+    $("tabRegister").classList.toggle("on", !isLogin);
+    $("tabLogin").setAttribute("aria-selected", String(isLogin));
+    $("tabRegister").setAttribute("aria-selected", String(!isLogin));
+    $("loginBtn").textContent = isLogin ? "Log in" : "Create account";
+    $("pinInput").setAttribute("autocomplete", isLogin ? "current-password" : "new-password");
+    $("authHint").textContent = isLogin
+      ? "New here? Tap “Create account”. Your folder is kept for your username."
+      : "One folder per account — log in from any device and files go to the same place.";
     $("loginError").textContent = "";
-    if (!device) { $("loginError").textContent = "Enter a device name."; return; }
-    if (!/^\d{4}$/.test(pin)) { $("loginError").textContent = "PIN must be 4 digits."; return; }
+  }
+
+  async function doLogin() {
+    const username = $("deviceInput").value.trim();
+    const password = $("pinInput").value;
+    const registering = authMode === "register";
+    $("loginError").textContent = "";
+    if (!username) { $("loginError").textContent = "Enter a username."; return; }
+    if (password.length < 4) { $("loginError").textContent = "Password must be at least 4 characters."; return; }
     $("loginBtn").disabled = true;
     try {
-      const r = await fetch("/api/login", {
+      const r = await fetch(registering ? "/api/register" : "/api/login", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ device, pin }),
+        body: JSON.stringify({ username, password }),
       });
       const j = await r.json();
       if (!r.ok || !j.ok) {
-        $("loginError").textContent = j.message || "Login failed.";
-        if (j.error === "pin") $("pinInput").select();
+        $("loginError").textContent = j.message || (registering ? "Could not create account." : "Login failed.");
+        if (j.error === "exists") setAuthMode("login");
+        else if (j.error === "credentials") $("pinInput").select();
         return;
       }
-      state.device = device;
+      state.device = username;
       state.slug = j.slug || "";
-      localStorage.setItem("ps_device", device);
-      localStorage.setItem("ps_pin", pin);
+      localStorage.setItem("ps_device", username);
+      localStorage.setItem("ps_pin", password);
       enterApp(j.folder);
+      if (registering) toast("Account created — syncing to your folder");
     } catch (e) {
       $("loginError").textContent = "Could not reach the server. Same Wi-Fi?";
     } finally {
@@ -355,6 +383,7 @@
     $("app").style.display = "none";
     $("login").style.display = "flex";
     $("pinInput").value = "";
+    setAuthMode("login");
   }
 
   // ---------- scanning ----------
@@ -935,10 +964,8 @@
   // ---------- wire up ----------
   function init() {
     $("loginBtn").addEventListener("click", doLogin);
-    $("pinInput").addEventListener("input", (e) => {
-      e.target.value = e.target.value.replace(/\D/g, "").slice(0, 4);
-      if (e.target.value.length === 4 && $("deviceInput").value.trim()) doLogin();
-    });
+    $("tabLogin").addEventListener("click", () => setAuthMode("login"));
+    $("tabRegister").addEventListener("click", () => setAuthMode("register"));
     $("pinInput").addEventListener("keydown", (e) => { if (e.key === "Enter") doLogin(); });
     $("deviceInput").addEventListener("keydown", (e) => { if (e.key === "Enter") $("pinInput").focus(); });
     $("pickMore").addEventListener("click", pickAnything);
@@ -953,18 +980,20 @@
     $("refreshBtn").addEventListener("click", refreshFiles);
     $("logoutBtn").addEventListener("click", logout);
 
+    setAuthMode("login");
     detectTransport().then(() => {
-      const savedDevice = state.device;
-      const savedPin = localStorage.getItem("ps_pin");
-      if (savedDevice && savedPin) {
-        $("deviceInput").value = savedDevice;
-        $("pinInput").value = savedPin;
+      const savedUser = state.device;
+      const savedPass = localStorage.getItem("ps_pin");
+      if (savedUser && savedPass) {
+        $("deviceInput").value = savedUser;
+        $("pinInput").value = savedPass;
         fetch("/api/login", {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ device: savedDevice, pin: savedPin }),
+          body: JSON.stringify({ username: savedUser, password: savedPass }),
         }).then((r) => r.json()).then((j) => {
           if (j.ok) { state.slug = j.slug; enterApp(j.folder); }
+          else { localStorage.removeItem("ps_pin"); }
         }).catch(() => {});
       }
     });

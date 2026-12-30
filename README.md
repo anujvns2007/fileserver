@@ -13,16 +13,19 @@ cargo build --release
 ```
 
 Open the printed LAN URL (e.g. `http://192.168.70.232:8765`) on the phone,
-enter a device name and 4-digit PIN, pick a source, and press **Start sync**.
+create an account (or log in), pick a source, and press **Start sync**.
 
 On the first run the server generates a self-signed cert under `<dest>/certs/`
 for the QUIC/HTTP3 listener; no trust setup is needed.
 
 ## What happens
 
-- **Login** (`POST /api/login`): device name + 4-digit PIN. A new name registers
-  and gets its own folder `<dest>/devices/<slug>/files/`; an existing name must
-  match its PIN. No real auth — this just names and separates folders.
+- **Register / login** (`POST /api/register`, `POST /api/login`): username +
+  password. Each account owns one folder `<dest>/devices/<slug>/files/`, kept
+  across devices and sessions (log in from any phone and files go to the same
+  place). Passwords are stored as SHA-256 hex in `devices.json`. No real auth —
+  this just names and separates folders. Legacy device-name/PIN records migrate
+  automatically (the PIN becomes the password).
 - **Scan**: Android Chrome can pick a folder and walk subfolders; other browsers
   fall back to the system file picker. Files are filtered by source and by the
   type filter row (All / Photos / Videos / Documents / PDFs).
@@ -51,7 +54,8 @@ RPC endpoint is unavailable.
 ```bash
 cargo build --bin fsclient
 ./target/debug/fsclient --host 192.168.70.232 --port 8765 \
-    --device "Laptop" --pin 4242 upload ./photo.jpg --category camera --source DCIM
+    --user rahul --password secret upload ./photo.jpg --category camera --source DCIM
+./target/debug/fsclient --host ... --user rahul --password secret register   # create account
 ./target/debug/fsclient ... --transport auto|quic|grpc|http list
 ```
 
