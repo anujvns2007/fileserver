@@ -176,7 +176,6 @@
   <div class="chips" id="sourceChips"></div>
   <div class="actions">
     <button class="btn-ghost" id="pickMore">+ Add folder…</button>
-    <button class="btn-ghost" id="pickPhotos" style="display:none">Pick photos</button>
     <button class="btn-ghost" id="clearAll">Clear</button>
   </div>
 
@@ -413,11 +412,23 @@
     }
   }
 
+  // Android Chrome over plain HTTP has no showDirectoryPicker, and Android's folder
+  // picker refuses the storage root ("Can't use this folder"), so fall back to a
+  // plain multi-file picker: photo/video sources get the system photo picker.
+  function acceptFor(src) {
+    if (src.key === "camera") return "image/*,video/*";
+    if (src.key === "screenshots") return "image/*";
+    if (src.key === "videos") return "video/*";
+    if (src.exts) return src.exts.map((e) => "." + e).join(",");
+    return "";
+  }
+
   function fallbackFolderPick(src) {
     const inp = document.createElement("input");
     inp.type = "file";
     inp.multiple = true;
-    inp.webkitdirectory = true;
+    const acc = acceptFor(src);
+    if (acc) inp.accept = acc;
     inp.className = "hidden";
     inp.addEventListener("change", () => {
       const all = [...inp.files];
@@ -425,33 +436,12 @@
       const files = all.filter((f) => {
         if (SKIP_FILES.test(f.name)) return false;
         if (src.exts && !src.exts.includes(extOf(f.name))) return false;
-        const parts = (f.webkitRelativePath || "").split("/").slice(0, -1);
-        return !parts.some((seg) => SKIP_DIRS.has(seg));
+        return true;
       });
-      if (!files.length) { toast("No matching files in that folder"); return; }
-      const root = (all[0].webkitRelativePath || "folder").split("/")[0];
-      addFiles(src.key, files, root, src.exts);
-      log(`Scanned ${src.label}: ${files.length} file(s) from “${root}”`);
-      toast(`Found ${files.length} file(s)`);
-    });
-    document.body.appendChild(inp);
-    inp.click();
-  }
-
-  function pickPhotosDirect() {
-    // Android Chrome revokes picker file access when the input is cleared or removed,
-    // so each pick gets a fresh input that stays alive in the DOM.
-    const inp = document.createElement("input");
-    inp.type = "file";
-    inp.accept = "image/*,video/*";
-    inp.multiple = true;
-    inp.className = "hidden";
-    inp.addEventListener("change", () => {
-      const files = [...inp.files];
-      if (!files.length) return;
-      addFiles("camera", files, "Photo library", [...IMG, ...VID]);
-      log(`Picked ${files.length} photo(s) from library`);
-      toast(`Found ${files.length} file(s) in Camera & Photos`);
+      if (!files.length) { toast("No matching files in that selection"); return; }
+      addFiles(src.key, files, src.label, src.exts);
+      log(`Picked ${src.label}: ${files.length} file(s)`);
+      toast(`Found ${files.length} file(s) in ${src.label}`);
     });
     document.body.appendChild(inp);
     inp.click();
@@ -944,10 +934,6 @@
 
   // ---------- wire up ----------
   function init() {
-    if (!supportsPicker) {
-      $("pickPhotos").style.display = "";
-      $("pickPhotos").addEventListener("click", pickPhotosDirect);
-    }
     $("loginBtn").addEventListener("click", doLogin);
     $("pinInput").addEventListener("input", (e) => {
       e.target.value = e.target.value.replace(/\D/g, "").slice(0, 4);
