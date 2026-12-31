@@ -1295,7 +1295,7 @@
   function micSupported() { return !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && (window.AudioContext || window.webkitAudioContext)); }
   function renderMic() {
     const b = $("micBtn");
-    if (!micSupported()) { b.style.display = "none"; return; }
+    if (!micSupported()) { b.classList.remove("listening"); b.disabled = false; b.textContent = "🎤"; b.title = "Voice search"; return; }
     b.classList.toggle("listening", mic.state === "listening");
     b.disabled = mic.state === "transcribing";
     b.textContent = mic.state === "listening" ? "⏹" : "🎤";
@@ -1365,7 +1365,10 @@
     $("searchHint").textContent = "“" + tr + "” · " + searchResults.length + (searchResults.length === 1 ? " result" : " results");
     renderFiles();
   }
-  $("micBtn").onclick = () => { if (mic.state === "listening") stopMic(true); else if (mic.state === "idle") startMic(); };
+  $("micBtn").onclick = () => {
+    if (!micSupported()) { toast("Voice search needs the desktop window served over http://127.0.0.1 — start the server first"); return; }
+    if (mic.state === "listening") stopMic(true); else if (mic.state === "idle") startMic();
+  };
 
   // ---------- Settings: Search & AI card ----------
   const MODEL_STATE_LABEL = { ready: "Installed", missing: "Not installed", partial: "Incomplete — download again", downloading: "Downloading…" };
@@ -1428,7 +1431,15 @@
   // poll model status briefly while the Search & AI card is visible (progress bars)
   setInterval(() => { if (state.running && $("view-settings").classList.contains("on")) refreshSearchPanel(); }, 4000);
   renderMic();
-  if (!micSupported()) $("micBtn").style.display = "none";
+  // Loaded via with_html the page has an opaque origin (not a secure context), so
+  // navigator.mediaDevices is missing. The shell navigates to the loopback HTTP URL
+  // (secure context) as soon as the server is up; until then keep the mic visible
+  // and explain on click.
+  if (!micSupported()) $("micBtn").style.display = "";
+  window.__psNavigateSecure = () => {
+    const url = "http://127.0.0.1:44790/desktop";
+    if (location.href !== url) location.href = url;
+  };
 
   document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
   setInterval(refresh, 4000);

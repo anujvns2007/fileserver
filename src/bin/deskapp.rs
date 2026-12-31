@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoop};
 use tao::window::WindowBuilder;
-use wry::{http::Request, WebViewBuilder};
+use wry::{http::Request, PermissionKind, PermissionResponse, WebViewBuilder};
 
 struct Ctx {
     child: Mutex<Option<Child>>,
@@ -891,6 +891,11 @@ fn main() -> wry::Result<()> {
     let ipc_ctx = ctx.clone();
     let builder = WebViewBuilder::new()
         .with_html(&html)
+        .with_permission_handler(|kind| match kind {
+            // Voice search needs the microphone; nothing else is requested.
+            PermissionKind::Microphone => PermissionResponse::Allow,
+            _ => PermissionResponse::Default,
+        })
         .with_devtools(true)
         .with_drag_drop_handler(|ev: wry::DragDropEvent| {
             if let wry::DragDropEvent::Drop { paths, .. } = ev {
@@ -922,6 +927,42 @@ fn main() -> wry::Result<()> {
             });
         });
     let webview = build_webview(builder, &window).expect("webview");
+
+    // The page was loaded with loadHTMLString (opaque origin, not a secure context),
+    // so navigator.mediaDevices is unavailable and the mic hidden. Once the loopback
+    // listener answers, navigate to http://127.0.0.1:44790/desktop — a secure
+    // context — so voice search works. Re-checks after a server restart.
+    {
+        let nav = ctx.clone();
+        std::thread::spawn(move || {
+            let mut navigated = false;
+            loop {
+                std::thread::sleep(Duration::from_millis(700));
+                let running = nav
+                    .child
+                    .lock()
+                    .unwrap()
+                    .as_mut()
+                    .map(|c| matches!(c.try_wait(), Ok(None)))
+                    .unwrap_or(false);
+                if running && !navigated {
+                    let out = Command::new("curl")
+                        .args(["-s", "-m", "2", "-o", "/dev/null", "-w", "%{http_code}", "http://127.0.0.1:44790/desktop"])
+                        .output();
+                    if let Ok(o) = out {
+                        if String::from_utf8_lossy(&o.stdout).trim() == "200" {
+                            navigated = true;
+                            PENDING.lock().unwrap().push(
+                                "window.__psNavigateSecure && window.__psNavigateSecure();".to_string(),
+                            );
+                        }
+                    }
+                } else if !running {
+                    navigated = false;
+                }
+            }
+        });
+    }
 
     // Single-click: bring the server up automatically unless --no-autostart.
     if autostart && !std::env::args().any(|a| a == "--no-autostart") {

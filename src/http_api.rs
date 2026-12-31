@@ -120,6 +120,8 @@ pub fn router(state: AppState) -> Router {
                 .push(Router::with_path("icon-512.png").get(static_asset_handler))
                 .push(Router::with_path("apple-touch-icon.png").get(static_asset_handler))
                 .push(Router::with_path("photo-editor.js").get(static_asset_handler))
+                .push(Router::with_path("desktop").get(desktop_page_handler))
+                .push(Router::with_path("desktop/index.html").get(desktop_page_handler))
                 .push(Router::with_path("manifest.webmanifest").get(static_asset_handler))
                 .push(Router::with_path("sw.js").get(static_asset_handler))
                 .push(Router::with_path("share").post(share_fallback_handler))
@@ -306,6 +308,50 @@ async fn share_fallback_handler(res: &mut Response) {
         "location",
         HeaderValue::from_static("/?share_unsupported=1"),
     );
+}
+
+/// Desktop shell page, served over the loopback listener so the webview gets a
+/// secure context (`http://127.0.0.1` is secure) — required for getUserMedia.
+#[handler]
+async fn desktop_page_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    if !is_loopback(req) {
+        return json_resp(res, StatusCode::FORBIDDEN, json!({"ok": false, "error": "localhost only"}));
+    }
+    let st = state(depot);
+    // Candidates: next to the phone UI (assets/../desktop), next to the exe,
+    // ../Resources/desktop (macOS .app), cwd/desktop.
+    let mut cands: Vec<PathBuf> = Vec::new();
+    if let Some(dir) = st.index_path.parent() {
+        cands.push(dir.join("desktop").join("index.html"));
+        if let Some(parent) = dir.parent() {
+            cands.push(parent.join("desktop").join("index.html"));
+            cands.push(parent.join("Resources").join("desktop").join("index.html"));
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            cands.push(dir.join("desktop").join("index.html"));
+            cands.push(dir.join("..").join("Resources").join("desktop").join("index.html"));
+        }
+    }
+    cands.push(PathBuf::from("desktop/index.html"));
+    let path = cands.into_iter().find(|p| p.exists());
+    match path {
+        Some(p) => match tokio::fs::read(&p).await {
+            Ok(bytes) => {
+                cors(res);
+                res.headers_mut().insert(
+                    "content-type",
+                    HeaderValue::from_static("text/html; charset=utf-8"),
+                );
+                res.headers_mut()
+                    .insert("cache-control", HeaderValue::from_static("no-store"));
+                res.render(Bytes::from(bytes));
+            }
+            Err(e) => json_resp(res, StatusCode::INTERNAL_SERVER_ERROR, json!({"ok": false, "error": e.to_string()})),
+        },
+        None => json_resp(res, StatusCode::NOT_FOUND, json!({"ok": false, "error": "desktop UI not found"})),
+    }
 }
 
 #[handler]

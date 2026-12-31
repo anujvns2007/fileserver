@@ -490,3 +490,28 @@ async fn search_unicode_filename_roundtrips() {
     assert_eq!(v["results"].as_array().unwrap().len(), 1, "{v}");
     assert_eq!(v["results"][0]["name"], "café_日本語_note.txt");
 }
+
+#[tokio::test]
+async fn desktop_page_is_served_over_loopback_for_secure_context() {
+    let s = start_server().await;
+    let addr: SocketAddr = format!("127.0.0.1:{}", s.port).parse().unwrap();
+    let (status, headers, bytes) =
+        fileserver::transport::http_request(addr, Method::GET, "/desktop", vec![], vec![])
+            .await
+            .unwrap();
+    assert_eq!(status, 200);
+    let ct = headers
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(ct.starts_with("text/html"), "content-type {ct}");
+    let body = String::from_utf8_lossy(&bytes);
+    assert!(body.contains("micBtn"), "desktop page should carry the mic button");
+    // The phone UI root still serves the phone page.
+    let (status2, _, bytes2) =
+        fileserver::transport::http_request(addr, Method::GET, "/", vec![], vec![])
+            .await
+            .unwrap();
+    assert_eq!(status2, 200);
+    assert!(!String::from_utf8_lossy(&bytes2).contains("micBtn"));
+}
