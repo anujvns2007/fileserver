@@ -1,7 +1,7 @@
 //! TinyASR wrapper: whole-recording transcription into timestamped segments.
 
 use super::extract::RawChunk;
-use super::models::{model_dir, model_state, spec, ModelState};
+use super::models::{model_state, ModelState};
 use super::Fail;
 use std::path::Path;
 
@@ -21,11 +21,10 @@ pub fn available(dir: &Path) -> bool {
 }
 
 impl Asr {
+    /// Load from the ASR model folder (`<models-dir>/tinyasr`).
     pub fn load(dir: &Path) -> Result<Self, Fail> {
-        let _ = spec("asr").ok_or(Fail::MissingModel("asr"))?;
-        let mdir = model_dir(dir, "asr");
-        let asr = std::fs::read(mdir.join("en-es-it-pt.tzf")).map_err(|_| Fail::MissingModel("asr"))?;
-        let vad = std::fs::read(mdir.join("silero_vad.onnx")).map_err(|_| Fail::MissingModel("asr"))?;
+        let asr = std::fs::read(dir.join("en-es-it-pt.tzf")).map_err(|_| Fail::MissingModel("asr"))?;
+        let vad = std::fs::read(dir.join("silero_vad.onnx")).map_err(|_| Fail::MissingModel("asr"))?;
         let mut models = tinyasr::Models::load(tinyasr::Files { asr: &asr, vad: &vad })
             .map_err(|e| Fail::Decode(format!("tinyasr load: {e}")))?;
         let threads = std::thread::available_parallelism().map(|n| n.get().saturating_sub(1)).unwrap_or(1).clamp(1, 4);
@@ -96,6 +95,7 @@ pub fn segment_chunks(segs: &[Segment]) -> Vec<RawChunk> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::models::{model_dir, spec};
 
     #[test]
     fn segment_chunks_groups_words_with_time_ranges() {
@@ -126,9 +126,9 @@ mod tests {
     #[ignore]
     fn tinyasr_transcribes_fixture() {
         let dir = std::env::var("FILESERVER_TEST_MODELS").expect("FILESERVER_TEST_MODELS");
-        let asr = Asr::load(Path::new(&dir)).unwrap();
         assert!(spec("asr").is_some());
-        assert!(model_dir(Path::new(&dir), "asr").exists());
+        let mdir = model_dir(Path::new(&dir), "asr");
+        let asr = Asr::load(&mdir).unwrap();
         let wav = std::env::var("FILESERVER_TEST_WAV").expect("FILESERVER_TEST_WAV");
         let pcm = super::super::audio::parse_wav_16k(&std::fs::read(wav).unwrap()).unwrap();
         let segs = asr.transcribe(&pcm).unwrap();

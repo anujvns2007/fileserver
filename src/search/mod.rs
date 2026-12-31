@@ -342,7 +342,13 @@ impl SearchEngine {
         let mut slot = self.embed.lock().unwrap();
         if let ModelSlot::Unloaded = *slot {
             let loaded = if matches!(models::model_state(&self.cfg.models_dir, "embed"), ModelState::Ready) {
-                embed::Embedder::load(&models::model_dir(&self.cfg.models_dir, "embed")).ok().map(Arc::new)
+                match embed::Embedder::load(&models::model_dir(&self.cfg.models_dir, "embed")) {
+                    Ok(e) => Some(Arc::new(e)),
+                    Err(e) => {
+                        tracing::warn!("search: embed model load failed: {e}");
+                        None
+                    }
+                }
             } else {
                 None
             };
@@ -358,7 +364,13 @@ impl SearchEngine {
         let mut slot = self.asr.lock().unwrap();
         if let ModelSlot::Unloaded = *slot {
             let loaded = if matches!(models::model_state(&self.cfg.models_dir, "asr"), ModelState::Ready) {
-                asr::Asr::load(&models::model_dir(&self.cfg.models_dir, "asr")).ok().map(Arc::new)
+                match asr::Asr::load(&models::model_dir(&self.cfg.models_dir, "asr")) {
+                    Ok(a) => Some(Arc::new(a)),
+                    Err(e) => {
+                        tracing::warn!("search: asr model load failed: {e}");
+                        None
+                    }
+                }
             } else {
                 None
             };
@@ -374,7 +386,13 @@ impl SearchEngine {
         let mut slot = self.rerank.lock().unwrap();
         if let ModelSlot::Unloaded = *slot {
             let loaded = if matches!(models::model_state(&self.cfg.models_dir, "rerank"), ModelState::Ready) {
-                rerank::Reranker::load(&models::model_dir(&self.cfg.models_dir, "rerank")).ok().map(Arc::new)
+                match rerank::Reranker::load(&models::model_dir(&self.cfg.models_dir, "rerank")) {
+                    Ok(r) => Some(Arc::new(r)),
+                    Err(e) => {
+                        tracing::warn!("search: rerank model load failed: {e}");
+                        None
+                    }
+                }
             } else {
                 None
             };

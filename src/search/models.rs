@@ -136,8 +136,12 @@ pub fn model_state(dir: &Path, id: &str) -> ModelState {
     for f in spec.files {
         let p = mdir.join(f.local);
         match std::fs::metadata(&p) {
-            Ok(m) if m.len() == f.size => found += 1,
-            Ok(m) => return ModelState::Invalid(format!("{}: size {} != {}", f.local, m.len(), f.size)),
+            // gz files are gunzipped after the download: the manifest size describes
+            // the download, so for the final file existence (non-empty) is the check.
+            Ok(m) if f.gz && m.len() > 0 => found += 1,
+            Ok(m) if !f.gz && m.len() == f.size => found += 1,
+            Ok(m) if !f.gz => return ModelState::Invalid(format!("{}: size {} != {}", f.local, m.len(), f.size)),
+            Ok(m) => return ModelState::Invalid(format!("{}: empty file ({})", f.local, m.len())),
             Err(_) => {}
         }
     }
@@ -336,6 +340,21 @@ mod tests {
         let r = rt.block_on(download("http://127.0.0.1:1", d.path(), &spec, |_, _, _| {}));
         assert!(r.is_err());
         assert!(!d.path().join("bad/a").exists());
+    }
+
+    #[test]
+    fn gz_model_ready_when_gunzipped_file_exists_with_different_size() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("tinyasr")).unwrap();
+        // manifest sizes are the *gzip* upload sizes; the gunzipped file can be larger
+        for f in MODELS[2].files {
+            let p = d.path().join("tinyasr").join(f.local);
+            std::fs::write(&p, vec![1u8; (f.size + 1000) as usize]).unwrap();
+        }
+        assert!(matches!(model_state(d.path(), "asr"), ModelState::Ready));
+        // an empty gunzipped file is invalid
+        std::fs::write(d.path().join("tinyasr").join(MODELS[2].files[0].local), b"").unwrap();
+        assert!(matches!(model_state(d.path(), "asr"), ModelState::Invalid(_)));
     }
 
     #[test]
