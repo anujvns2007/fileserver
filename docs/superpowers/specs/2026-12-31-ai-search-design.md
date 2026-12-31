@@ -115,8 +115,8 @@ feature), `tokenizers` 1.x (HF tokenizer JSON), `tinyasr` 0.1.0 (pure Rust ASR,
 takes the `.tzf` bytes and VAD ONNX bytes), `image` 0.25 (JPEG/PNG/WebP/GIF/BMP/TIFF),
 `pdf-extract` (PDF text), `symphonia` 0.6 with `mp3, aac, isomp4, ogg, vorbis,
 opus, wav, flac, aiff` features (audio decode for uploaded media; not needed for
-voice queries), `flate2` (gunzip TinyASR files, docx/odt text), `reqwest` (already
-in lock) for downloads.
+voice queries), `flate2` (gunzip TinyASR files), `zip` (DOCX/ODT container),
+`reqwest` (already in lock) for downloads.
 
 ## Approaches considered
 
@@ -180,6 +180,17 @@ after a non-duplicate record (and after bin restore), the caller notifies
   file to `<models-dir>/<model>/<name>.part`, verifies sha256, renames; progress is
   polled from `GET /api/search/models`. Gunzip for `.gz` files after verify.
   Failure leaves existing files untouched; re-download overwrites.
+  URL = `{hf_base_url}/{repo}/resolve/{revision}/{file}` where `hf_base_url`
+  defaults to `https://huggingface.co` and may be overridden in `sources.json`
+  (a mirror serving the standard HF repo layout); the pinned revision stays in
+  the manifest.
+- Remove (`DELETE /api/search/models/{id}`, loopback-only): only offered when
+  the models folder is the app's default folder (`owned: true` in the manifest
+  response). In an outside/external folder the UI hides Remove and shows the path
+  instead (never delete files in a shared folder). Removing deletes the model's
+  files on disk, unloads it from memory if loaded (next search falls back to
+  degraded mode), and marks its records `unavailable_model` for re-index when it
+  is installed again.
 - A model is `ready` when every manifest file exists with matching size (sha256
   checked at download and once at load). Mismatch → state `invalid` with reason;
   search still works in degraded mode.
@@ -208,6 +219,15 @@ Record:
 when the model becomes ready). A record with zero chunks still stores
 `title`/`filename` for lexical hits.
 
+Two stages so partial work is kept: the worker first writes a `chunks` record
+with `vec` omitted per chunk (`vectors: false`) when `embed` is not ready, and a
+later pass embeds those chunks from their stored text without re-running
+extraction (no second TinyASR pass on long video). If `asr` is missing for an
+audio/video file the record is `unavailable_model` and only that file is
+re-extracted when `asr` becomes ready. `vectors: true` + `model` id marks a
+fully embedded record; a model change (`model` id differs) re-embeds from stored
+chunks, re-extracting only if chunk text is missing.
+
 Extraction by `FileEntry.category` / MIME / extension:
 
 | Input | Extraction | Chunks |
@@ -215,7 +235,7 @@ Extraction by `FileEntry.category` / MIME / extension:
 | Image (jpeg/png/webp/gif/bmp/tiff) | one image chunk: filename/title + vision encoder output of the downscaled image (preprocess per `processor_config.json`: rescale 1/255, patch 16, pooling 3, max_soft_tokens 280; implementation mirrors Gemma4ImageProcessor). Filename also in the chunk text for lexical match | 1 vector (`kind: "image"`, text = filename) |
 | Text-like docs (`.txt .md .markdown .json .csv .tsv .xml .html .htm .log .yaml .yml .toml .ini`, source code extensions) | read as UTF-8 lossy, strip HTML tags for html, cap 1 MB read | split ~800 chars on paragraph/line boundaries, ≤ 64 chunks, each `title: name | text: chunk` |
 | PDF | `pdf-extract` text; encrypted/scanned → `status: skipped, reason: no_text` (still filename-searchable) | same splitting, ≤ 64 chunks |
-| DOCX / ODT | unzip `word/document.xml` / `content.xml`, strip tags | same |
+| DOCX / ODT | read `word/document.xml` / `content.xml` with the `zip` crate (0.2/2.x, deflate feature), strip tags | same |
 | Audio (mp3/m4a/aac/wav/flac/ogg/opus/aiff) | Symphonia → 16 kHz mono, TinyASR full-context transcription with timestamps | transcript segments grouped to ~800 chars with `[start,end]`; each embedded as text; plus excerpt in `snippet` |
 | Video (mp4/m4v/mov/webm/mkv) | decode audio track only with Symphonia → TinyASR transcript (same as audio); no audio track → `skipped, no_audio_track` | same as audio |
 | Anything else | filename only | lexical only |
@@ -286,12 +306,19 @@ Endpoints (all JSON envelope `{ok,…}` like existing handlers):
 
 | Method | Path | Guard | Purpose |
 |---|---|---|---|
-| GET | `/api/search?q=&device=&all=1&kind=&limit=` | same as `/api/files` (device or `all=1`; `all=1` loopback-only, matching `/api/files?all=1` today) | semantic + lexical search |
+| GET | `/api/search?q=&device=&all=1&kind=&limit=` | same as `/api/files` (device or `all=1`) | semantic + lexical search |
 | POST | `/api/search/voice?device=&all=1&kind=` | same | WAV body → transcript + results |
-| GET | `/api/search/status` | public (same as `/api/health`) | `{ready, models:{embed,rerank,asr: ready/downloading/missing/invalid}, indexed, pending, skipped, failed, queue, dim, models_dir}` |
-| GET | `/api/search/models` | loopback-only | manifest list + installed state + download progress |
+| GET | `/api/search/status` | public (same as `/api/health`) | `{ready, models:{embed,rerank,asr: ready/downloading/missing/invalid}, indexed, pending, skipped, failed, queue, dim}` — no host paths on the public endpoint |
+| GET | `/api/search/models` | loopback-only | manifest list + installed state + download progress + `models_dir`, `owned` |
 | POST | `/api/search/models/{id}/download` | loopback-only | start download |
+| DELETE | `/api/search/models/{id}` | loopback-only | remove (default folder only, see §2) |
 | POST | `/api/search/reindex` | loopback-only | truncate index, re-enqueue all |
+
+`kind` takes the existing UI keys `all|photos|videos|documents|audio` (audio
+files get their own `audio` key; `documents` keeps today's behaviour and includes
+audio except when `audio` is requested; an unknown or empty `kind` = `all`). The
+filter is applied at the result-join step from `FileEntry.category`/MIME, not at
+chunk level.
 
 `all=1` in existing `/api/files` is actually not loopback-guarded today (README
 says loopback for admin only). Keep `/api/search?all=1` consistent with
