@@ -341,11 +341,68 @@ pub fn embed_files_ready(models_dir: &Path) -> bool {
     }
 }
 
-/// Embedding backend: ONNX Runtime (CPU, or CoreML for vision when enabled) or
-/// llama.cpp GGUF (Metal/Vulkan/CUDA GPU). Same 256-d normalized output contract.
+/// Embedding via an external OpenAI-compatible `/embeddings` endpoint
+/// (llama.cpp server, Ollama, vLLM, LM Studio…). Vectors are truncated to
+/// DIM and re-normalized like the local backends; image input is sent as an
+/// `image_url` data URL when the server accepts multimodal content parts,
+/// otherwise the file title is embedded as text.
+pub struct ExternalEmbedder {
+    client: std::sync::Arc<super::external::ExternalClient>,
+    model: String,
+    model_id: String,
+}
+
+impl ExternalEmbedder {
+    pub fn new(base: &str, model: &str) -> Result<Self, Fail> {
+        let client = super::external::ExternalClient::new(base)?;
+        let model_id = format!("external:{}#{}", base.trim().trim_end_matches('/'), model);
+        Ok(ExternalEmbedder {
+            client: std::sync::Arc::new(client),
+            model: model.to_string(),
+            model_id,
+        })
+    }
+
+    pub fn embed_text(&self, text: &str, is_query: bool) -> Result<Vec<f32>, Fail> {
+        let full = if is_query {
+            format!("{QUERY_PREFIX}{text}")
+        } else {
+            text.to_string()
+        };
+        let vecs = self.client.embed_texts(&self.model, &[full])?;
+        let v = vecs
+            .into_iter()
+            .next()
+            .ok_or_else(|| Fail::Decode("external embedding empty".into()))?;
+        Ok(truncate_normalize(&v))
+    }
+
+    pub fn embed_image(&self, path: &Path, title: &str) -> Result<Vec<f32>, Fail> {
+        if let Some(url) = super::external::image_data_url(path) {
+            let input = serde_json::json!([{
+                "role": "user",
+                "content": [{"type": "image_url", "image_url": {"url": url}}]
+            }]);
+            if let Ok(v) = self.client.embed_raw_input(&self.model, input) {
+                return Ok(truncate_normalize(&v));
+            }
+        }
+        // Text-only server: fall back to embedding the title as a document.
+        self.embed_text(&doc_prefix(title, title), false)
+    }
+
+    pub fn model_id(&self) -> &str {
+        &self.model_id
+    }
+}
+
+/// Embedding backend: ONNX Runtime (CPU, or CoreML for vision when enabled),
+/// llama.cpp GGUF (Metal/Vulkan/CUDA GPU), or an external HTTP endpoint.
+/// Same 256-d normalized output contract for the local backends.
 pub enum Embedder {
     Onnx(OnnxEmbedder),
     Llama(super::embed_llama::LlamaEmbedder),
+    External(ExternalEmbedder),
 }
 
 impl Embedder {
@@ -356,25 +413,32 @@ impl Embedder {
     /// `embeddinggemma-2-gguf/`); the backend picks its own subfolder.
     /// If GGUF files are present but fail to load, ONNX is tried next.
     pub fn load(models_dir: &Path) -> Result<Self, Fail> {
+        Self::load_dirs(
+            &models_dir.join(super::embed_llama::GGUF_DIR),
+            &models_dir.join("embeddinggemma-2"),
+            chosen_backend_is_gguf(models_dir),
+        )
+    }
+
+    /// Load from explicit folders (per-model custom folders or the default
+    /// subfolders). `use_gguf` picks the llama.cpp backend first, then ONNX.
+    pub fn load_dirs(gguf_dir: &Path, onnx_dir: &Path, use_gguf: bool) -> Result<Self, Fail> {
         let requested = std::env::var("FILESERVER_EMBED_BACKEND").ok();
-        let gguf_dir = models_dir.join(super::embed_llama::GGUF_DIR);
-        let use_gguf = chosen_backend_is_gguf(models_dir);
         if use_gguf {
-            match super::embed_llama::LlamaEmbedder::load(&gguf_dir) {
+            match super::embed_llama::LlamaEmbedder::load(gguf_dir) {
                 Ok(l) => return Ok(Embedder::Llama(l)),
                 Err(e) if requested.as_deref() == Some("gguf") => return Err(e),
                 Err(e) => tracing::warn!("search: gguf embedder failed to load ({e}); trying onnx"),
             }
         }
-        Ok(Embedder::Onnx(OnnxEmbedder::load_onnx(
-            &models_dir.join("embeddinggemma-2"),
-        )?))
+        Ok(Embedder::Onnx(OnnxEmbedder::load_onnx(onnx_dir)?))
     }
 
     pub fn backend_name(&self) -> &'static str {
         match self {
             Embedder::Onnx(_) => "onnx",
             Embedder::Llama(_) => "llama.cpp",
+            Embedder::External(_) => "external",
         }
     }
 
@@ -383,6 +447,7 @@ impl Embedder {
         match self {
             Embedder::Onnx(e) => e.vision_gpu,
             Embedder::Llama(l) => l.gpu_requested(),
+            Embedder::External(_) => false,
         }
     }
 
@@ -390,6 +455,7 @@ impl Embedder {
         match self {
             Embedder::Onnx(e) => e.embed_text(text, is_query),
             Embedder::Llama(l) => l.embed_text(text, is_query),
+            Embedder::External(e) => e.embed_text(text, is_query),
         }
     }
 
@@ -397,14 +463,16 @@ impl Embedder {
         match self {
             Embedder::Onnx(e) => e.embed_image(path, title),
             Embedder::Llama(l) => l.embed_image(path, title),
+            Embedder::External(e) => e.embed_image(path, title),
         }
     }
 
     /// Model id used in index records (re-embeds when the backend changes).
-    pub fn model_id(&self) -> &'static str {
+    pub fn model_id(&self) -> &str {
         match self {
             Embedder::Onnx(_) => EMBED_MODEL_ID,
             Embedder::Llama(_) => super::embed_llama::EMBED_GGUF_MODEL_ID,
+            Embedder::External(e) => e.model_id(),
         }
     }
 }

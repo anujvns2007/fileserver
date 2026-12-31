@@ -98,15 +98,39 @@ Other ways to run:
 | `--index FILE` | `assets/index.html` | Phone web UI file |
 | `--local-http PORT` | — | Extra loopback HTTP listener (used by the desktop app) |
 | `--models-dir DIR` | app data `PhotoSync/models` | AI search models folder (can point at an external folder) |
+| `--hf-base-url URL` | `https://huggingface.co` | Model download host/mirror (overrides `sources.json`; env `FILESERVER_HF_BASE_URL`) |
 | `--no-search` | off | Disable the AI search engine (filename-only search) |
 
 AI search environment variables: `FILESERVER_EMBED_BACKEND=gguf|onnx` forces the
 embedding backend (default: llama.cpp GGUF when installed, else ONNX),
+`FILESERVER_HF_BASE_URL` sets the model download host (same as `--hf-base-url`),
 `FILESERVER_LLAMA_CPU=1` keeps llama.cpp on CPU, `FILESERVER_VISION_GPU=1` uses
 CoreML for the ONNX vision encoder, and `FILESERVER_GGUF_IMAGE_TOKENS` caps the
-GGUF image token budget. Indexing settings (toggle) live in
-`<dest>/search/settings.json`; the model mirror is `hf_base_url` in
-`<models-dir>/sources.json` (also editable from Settings).
+GGUF image token budget. Indexing settings (toggle, per-model folder/repo
+overrides, external endpoints) live in `<dest>/search/settings.json`; the model
+mirror is `hf_base_url` in `<models-dir>/sources.json` (also editable from
+Settings).
+
+**Models from outside:**
+
+- **Existing folder on disk** — each model row in Settings → Search & AI has
+  **Use existing folder…**: pick the folder where that model's files already
+  live (for example an `embeddinggemma-2-gguf` folder copied from another
+  machine), or switch back to the models folder. Download/Remove are only
+  offered for folders the app owns.
+- **Hugging Face repo URL** — each model row has a **Hugging Face repo** field
+  (`https://huggingface.co/<org>/<repo>`, also accepts `/tree/<rev>` or
+  `/resolve/<rev>/…`). Download fetches the manifest's files from that repo
+  using the repo's host as the base URL; leave it empty to use the default
+  repo. Downloads still verify the pinned sha256, so a different revision with
+  different weights is rejected with a clear error.
+- **External inference servers** — Settings → Search & AI → *External inference
+  servers* accepts an OpenAI-compatible base URL (llama.cpp server, Ollama,
+  vLLM, LM Studio, …) per role: Embedding (`/embeddings`), Reranker (`/rerank`,
+  then `/score`, then embedding similarity), Speech (`/audio/transcriptions`).
+  When set, the running server is used instead of the local model and the
+  model row shows **External**; clear the URL to go back to local. The **Test**
+  button probes reachability and a 1-item embeddings call.
 
 ### On the phone
 
@@ -196,9 +220,15 @@ Example monthly cron:
   phone browser is the primary voice surface.
 - **Model downloads**: cancelled or interrupted downloads keep a `.part` file and
   resume with HTTP Range on the next attempt. If huggingface.co is unreachable,
-  set a mirror in Settings → Search & AI (or `hf_base_url` in
-  `<models-dir>/sources.json`); there is no CLI flag or environment variable for
-  the mirror yet.
+  set a mirror in Settings → Search & AI, `--hf-base-url`/`FILESERVER_HF_BASE_URL`,
+  or `hf_base_url` in `<models-dir>/sources.json`.
+- **External servers**: only the OpenAI-compatible API shape is supported
+  (embeddings, `/rerank` or `/score`, audio transcriptions). External embedding
+  vectors are truncated to 256-d and re-normalized like the local backends;
+  switching embedder or endpoint re-embeds the index. Live word-by-word voice partials are
+  local-TinyASR only — external speech servers return the final transcript.
+  Endpoint URLs are used as given (`http://` or `https://`), including local
+  ones.
 - **Auth**: accounts name and separate folders on the local network; they are not
   a security boundary against someone on the same Wi-Fi. Keep the server on a
   trusted home network or use the HTTPS certificate.

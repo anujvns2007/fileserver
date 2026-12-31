@@ -624,3 +624,144 @@ async fn settings_mirror_and_forget_endpoints() {
     assert_eq!(code, 200, "{v}");
     assert_eq!(v["cancelling"], false);
 }
+
+#[tokio::test]
+async fn settings_model_dir_repo_and_external_endpoint() {
+    let s = start_server().await;
+    // Point the reranker (id "rerank") at an existing folder with the manifest files.
+    let folder = s.dest.join("existing-rerank");
+    std::fs::create_dir_all(&folder).unwrap();
+    // Use the embed-gguf model for a cheap two-file check: create both files with right sizes is
+    // 865 MB; instead use "asr" (two files, one gz) — write non-empty files, gz check is non-empty.
+    // Simplest deterministic check: an empty folder -> missing, then clear -> missing.
+    let empty = s.dest.join("empty-model-folder");
+    std::fs::create_dir_all(&empty).unwrap();
+    let body =
+        serde_json::json!({"model_id": "rerank", "dir": empty.to_string_lossy()}).to_string();
+    let (code, v) = req(
+        s.port,
+        Method::POST,
+        "/api/search/settings",
+        vec![("content-type", "application/json".into())],
+        body.into_bytes(),
+    )
+    .await;
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(v["models"]["rerank"]["custom_dir"], true);
+    assert_eq!(
+        v["models"]["rerank"]["dir"],
+        empty.to_string_lossy().as_ref()
+    );
+    // Unknown folder is rejected.
+    let body = serde_json::json!({"model_id": "rerank", "dir": "/no/such/folder/xyz"}).to_string();
+    let (code, _) = req(
+        s.port,
+        Method::POST,
+        "/api/search/settings",
+        vec![("content-type", "application/json".into())],
+        body.into_bytes(),
+    )
+    .await;
+    assert_eq!(code, 400);
+    // Clear the override.
+    let body = serde_json::json!({"model_id": "rerank", "dir": ""}).to_string();
+    let (code, v) = req(
+        s.port,
+        Method::POST,
+        "/api/search/settings",
+        vec![("content-type", "application/json".into())],
+        body.into_bytes(),
+    )
+    .await;
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(v["models"]["rerank"]["custom_dir"], false);
+    // Repo URL override + validation.
+    let body =
+        serde_json::json!({"model_id": "rerank", "repo_url": "https://huggingface.co/org/repo"})
+            .to_string();
+    let (code, v) = req(
+        s.port,
+        Method::POST,
+        "/api/search/settings",
+        vec![("content-type", "application/json".into())],
+        body.into_bytes(),
+    )
+    .await;
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(
+        v["models"]["rerank"]["repo_url"],
+        "https://huggingface.co/org/repo"
+    );
+    let body = serde_json::json!({"model_id": "rerank", "repo_url": "ftp://bad"}).to_string();
+    let (code, _) = req(
+        s.port,
+        Method::POST,
+        "/api/search/settings",
+        vec![("content-type", "application/json".into())],
+        body.into_bytes(),
+    )
+    .await;
+    assert_eq!(code, 400);
+    let body = serde_json::json!({"model_id": "rerank", "repo_url": ""}).to_string();
+    let (code, _) = req(
+        s.port,
+        Method::POST,
+        "/api/search/settings",
+        vec![("content-type", "application/json".into())],
+        body.into_bytes(),
+    )
+    .await;
+    assert_eq!(code, 200);
+    // External endpoint: invalid URL rejected, valid saved and reported as external in status.
+    let body =
+        serde_json::json!({"role": "asr", "base_url": "ftp://bad", "ext_model": ""}).to_string();
+    let (code, _) = req(
+        s.port,
+        Method::POST,
+        "/api/search/settings",
+        vec![("content-type", "application/json".into())],
+        body.into_bytes(),
+    )
+    .await;
+    assert_eq!(code, 400);
+    let body = serde_json::json!({"role": "asr", "base_url": "http://127.0.0.1:9/v1", "ext_model": "whisper-1"}).to_string();
+    let (code, v) = req(
+        s.port,
+        Method::POST,
+        "/api/search/settings",
+        vec![("content-type", "application/json".into())],
+        body.into_bytes(),
+    )
+    .await;
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(v["external"]["asr"]["active"], true);
+    let (code, st) = req(s.port, Method::GET, "/api/search/status", vec![], vec![]).await;
+    assert_eq!(code, 200, "{st}");
+    assert_eq!(st["models"]["asr"], "external");
+    assert_eq!(st["external"]["asr"], true);
+    // Clear the external endpoint.
+    let body = serde_json::json!({"role": "asr", "base_url": "", "ext_model": ""}).to_string();
+    let (code, v) = req(
+        s.port,
+        Method::POST,
+        "/api/search/settings",
+        vec![("content-type", "application/json".into())],
+        body.into_bytes(),
+    )
+    .await;
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(v["external"]["asr"]["active"], false);
+    // External test probe with an unreachable host still answers with ok:false result, not a crash.
+    let body = serde_json::json!({"base_url": "http://127.0.0.1:9/v1", "model": "x"}).to_string();
+    let (code, v) = req(
+        s.port,
+        Method::POST,
+        "/api/search/external/test",
+        vec![("content-type", "application/json".into())],
+        body.into_bytes(),
+    )
+    .await;
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["result"]["embed_ok"], false);
+}

@@ -383,7 +383,9 @@ fn kill_stale_server() {
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .unwrap_or_default();
     if comm.contains("fileserver") {
-        let _ = Command::new("kill").args(["-TERM", &pid.to_string()]).status();
+        let _ = Command::new("kill")
+            .args(["-TERM", &pid.to_string()])
+            .status();
         for _ in 0..25 {
             std::thread::sleep(Duration::from_millis(100));
             let alive = Command::new("ps")
@@ -731,6 +733,16 @@ fn handle_ipc(ctx: &Ctx, body: &str) -> (String, String) {
             serde_json::from_str(&body)
                 .unwrap_or_else(|_| serde_json::json!({"ok": false, "models": []}))
         }
+        "search_pick_folder" => {
+            // Folder picker for a model's "existing folder" override.
+            match rfd::FileDialog::new()
+                .set_title("Choose model folder")
+                .pick_folder()
+            {
+                Some(p) => serde_json::json!({"ok": true, "path": p.to_string_lossy()}),
+                None => serde_json::json!({"ok": false}),
+            }
+        }
         "search_settings_get" => {
             let body = http_get(ctx, "/api/search/settings");
             serde_json::from_str(&body).unwrap_or_else(|_| serde_json::json!({"ok": false}))
@@ -851,11 +863,17 @@ fn handle_ipc(ctx: &Ctx, body: &str) -> (String, String) {
             let id = v["id"].as_str().unwrap_or("");
             let out = Command::new("curl")
                 .args([
-                    "-s", "-m", "15", "-X", "POST",
+                    "-s",
+                    "-m",
+                    "15",
+                    "-X",
+                    "POST",
                     &format!("http://127.0.0.1:44790/api/search/models/{}/cancel", id),
                 ])
                 .output();
-            let body = out.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+            let body = out
+                .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+                .unwrap_or_default();
             serde_json::from_str(&body).unwrap_or_else(|_| serde_json::json!({"ok": false}))
         }
         "search_forget" => {
@@ -864,31 +882,97 @@ fn handle_ipc(ctx: &Ctx, body: &str) -> (String, String) {
             let _ = std::fs::write(&tmp, serde_json::json!({"hash": hash}).to_string());
             let out = Command::new("curl")
                 .args([
-                    "-s", "-m", "15", "-X", "POST",
-                    "-H", "content-type: application/json",
-                    "--data-binary", &format!("@{}", tmp.display()),
+                    "-s",
+                    "-m",
+                    "15",
+                    "-X",
+                    "POST",
+                    "-H",
+                    "content-type: application/json",
+                    "--data-binary",
+                    &format!("@{}", tmp.display()),
                     "http://127.0.0.1:44790/api/search/forget",
                 ])
                 .output();
             let _ = std::fs::remove_file(&tmp);
-            let body = out.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+            let body = out
+                .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+                .unwrap_or_default();
             serde_json::from_str(&body).unwrap_or_else(|_| serde_json::json!({"ok": false}))
         }
         "search_settings" => {
-            let enabled = v["indexing_enabled"].as_bool().unwrap_or(true);
+            // Forward the full payload (indexing toggle, mirror, per-model folder/
+            // repo, external endpoint) to the server's settings endpoint.
+            let mut payload = serde_json::Map::new();
+            if let Some(on) = v.get("indexing_enabled").and_then(|x| x.as_bool()) {
+                payload.insert("indexing_enabled".into(), serde_json::json!(on));
+            }
+            for k in [
+                "hf_base_url",
+                "dir",
+                "repo_url",
+                "base_url",
+                "role",
+                "ext_model",
+            ] {
+                if let Some(x) = v.get(k) {
+                    payload.insert(k.into(), x.clone());
+                }
+            }
+            // Per-model settings: IPC {"id": model_id, ...} -> {"model_id": ...}
+            if let Some(id) = v.get("id").and_then(|x| x.as_str()) {
+                payload.insert("model_id".into(), serde_json::json!(id));
+            }
             let tmp = std::env::temp_dir().join(format!("ps-settings-{}.json", uuid_like()));
-            let _ = std::fs::write(&tmp, serde_json::json!({"indexing_enabled": enabled}).to_string());
+            let _ = std::fs::write(&tmp, serde_json::Value::Object(payload).to_string());
             let out = Command::new("curl")
                 .args([
-                    "-s", "-m", "15", "-X", "POST",
-                    "-H", "content-type: application/json",
-                    "--data-binary", &format!("@{}", tmp.display()),
+                    "-s",
+                    "-m",
+                    "15",
+                    "-X",
+                    "POST",
+                    "-H",
+                    "content-type: application/json",
+                    "--data-binary",
+                    &format!("@{}", tmp.display()),
                     "http://127.0.0.1:44790/api/search/settings",
                 ])
                 .output();
             let _ = std::fs::remove_file(&tmp);
-            let body = out.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+            let body = out
+                .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+                .unwrap_or_default();
             serde_json::from_str(&body).unwrap_or_else(|_| serde_json::json!({"ok": false}))
+        }
+        "search_external_test" => {
+            let base = v["base_url"].as_str().unwrap_or("");
+            let model = v["model"].as_str().unwrap_or("");
+            let tmp = std::env::temp_dir().join(format!("ps-exttest-{}.json", uuid_like()));
+            let _ = std::fs::write(
+                &tmp,
+                serde_json::json!({"base_url": base, "model": model}).to_string(),
+            );
+            let out = Command::new("curl")
+                .args([
+                    "-s",
+                    "-m",
+                    "20",
+                    "-X",
+                    "POST",
+                    "-H",
+                    "content-type: application/json",
+                    "--data-binary",
+                    &format!("@{}", tmp.display()),
+                    "http://127.0.0.1:44790/api/search/external/test",
+                ])
+                .output();
+            let _ = std::fs::remove_file(&tmp);
+            let body = out
+                .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+                .unwrap_or_default();
+            serde_json::from_str(&body)
+                .unwrap_or_else(|_| serde_json::json!({"ok": false, "error": "test failed"}))
         }
         "search_reindex" => {
             let out = Command::new("curl")

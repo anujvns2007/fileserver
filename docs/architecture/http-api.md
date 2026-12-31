@@ -26,7 +26,11 @@ All routes are served by the same Salvo router (TCP + QUIC listeners and the opt
 | `POST` | `/api/search/voice` | `?device=&all=1&kind=` — `audio/wav` body (≤ 2 MB) → `{transcript, results, mode}` |
 | `GET` | `/api/search/status` | public: model states (`ready`/`missing`/`invalid`/`downloading`) + index counts |
 | `GET` | `/api/search/models` | loopback-only: model manifest, installed state, progress, models folder, owned flag |
-| `POST` | `/api/search/models/{id}/download` | loopback-only: start a model download (embed/rerank/asr) |
+| `POST` | `/api/search/models/{id}/download` | loopback-only: start a model download (embed-gguf/embed/rerank/asr; honours per-model repo URL) |
+| `POST` | `/api/search/models/{id}/cancel` | loopback-only: cancel an in-progress download (keeps `.part` for resume) |
+| `GET`/`POST` | `/api/search/settings` | loopback-only: indexing toggle, mirror `hf_base_url`, per-model `dir` / `repo_url`, external endpoints (`role`=embed/rerank/asr, `base_url`, `ext_model`) |
+| `POST` | `/api/search/external/test` | loopback-only: probe an OpenAI-compatible `base_url` (reachability + embeddings) |
+| `POST` | `/api/search/forget` | loopback-only: remove one `hash` from the search index |
 | `DELETE` | `/api/search/models/{id}` | loopback-only: remove a model (default models folder only) |
 | `POST` | `/api/search/reindex` | loopback-only: clear the index and re-enqueue every file |
 | `GET` | `/api/admin/files` | loopback-only all files (desktop) |

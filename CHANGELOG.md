@@ -6,6 +6,12 @@ All notable changes to Photo Sync are documented here. Format follows
 
 ## [Unreleased]
 
+### Added
+- AI search model flexibility: per-model **Use existing folder…** (point at
+  model files already on disk), per-model **Hugging Face repo URL**, and
+  **External inference servers** (OpenAI-compatible endpoints for embedding,
+  reranker and speech), plus `--hf-base-url` / `FILESERVER_HF_BASE_URL`.
+
 ### Changed
 - AI search embedding defaults to llama.cpp GGUF (GPU) when installed, with ONNX
   Runtime as the CPU fallback; Settings shows the active backend.

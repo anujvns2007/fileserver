@@ -5,11 +5,13 @@ pub mod asr;
 pub mod audio;
 pub mod embed;
 pub mod embed_llama;
+pub mod external;
 pub mod extract;
 pub mod index;
 pub mod models;
 pub mod rank;
 pub mod rerank;
+pub mod settings;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -299,6 +301,49 @@ enum ModelSlot<T> {
     Downloading,
 }
 
+/// ASR runtime: in-process TinyASR or an external OpenAI-compatible endpoint.
+#[derive(Clone)]
+pub enum AsrBackend {
+    Local(Arc<asr::Asr>),
+    External(Arc<external::ExternalClient>, String),
+}
+
+/// Reranker runtime: in-process MiniLM or an external OpenAI-compatible endpoint.
+#[derive(Clone)]
+pub enum RerankBackend {
+    Local(Arc<rerank::Reranker>),
+    External(Arc<external::ExternalClient>, String),
+}
+
+impl AsrBackend {
+    /// Transcribe 16 kHz mono f32 PCM into segments.
+    pub fn transcribe(&self, pcm: &[f32]) -> Result<Vec<asr::Segment>, Fail> {
+        match self {
+            AsrBackend::Local(a) => a.transcribe(pcm),
+            AsrBackend::External(c, model) => {
+                let text = c.transcribe(model, pcm)?;
+                Ok(if text.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![asr::Segment {
+                        ts: [0.0, pcm.len() as f32 / audio::VOICE_SAMPLE_RATE as f32],
+                        text,
+                    }]
+                })
+            }
+        }
+    }
+}
+
+impl RerankBackend {
+    pub fn score(&self, query: &str, passages: &[String]) -> Result<Vec<f32>, Fail> {
+        match self {
+            RerankBackend::Local(r) => r.score(query, passages),
+            RerankBackend::External(c, model) => c.rerank(model, query, passages),
+        }
+    }
+}
+
 pub struct SearchEngine {
     pub cfg: SearchConfig,
     index: Mutex<index::SearchIndex>,
@@ -306,8 +351,8 @@ pub struct SearchEngine {
     in_flight: Mutex<HashSet<String>>,
     pending: AtomicUsize,
     embed: Mutex<ModelSlot<embed::Embedder>>,
-    rerank: Mutex<ModelSlot<rerank::Reranker>>,
-    asr: Mutex<ModelSlot<asr::Asr>>,
+    rerank: Mutex<ModelSlot<RerankBackend>>,
+    asr: Mutex<ModelSlot<AsrBackend>>,
     downloading: Mutex<HashSet<String>>,
     /// Models whose files look installed but failed to load into memory.
     load_failed: Mutex<HashSet<String>>,
@@ -324,6 +369,10 @@ pub struct SearchEngine {
     download_errors: Mutex<HashMap<String, String>>,
     /// Model ids whose current download resumed from a partial file (UI hint).
     download_resumed: Mutex<HashSet<String>>,
+    /// Persisted per-model overrides and external endpoints (settings.json).
+    settings: Mutex<settings::SearchSettings>,
+    /// Buffered PCM for external (non-streaming) ASR voice sessions.
+    external_streams: Mutex<HashMap<String, Vec<f32>>>,
 }
 
 fn slot_ready<T>(slot: &ModelSlot<T>) -> bool {
@@ -356,6 +405,8 @@ impl SearchEngine {
             cancel_downloads: Mutex::new(HashSet::new()),
             download_errors: Mutex::new(HashMap::new()),
             download_resumed: Mutex::new(HashSet::new()),
+            settings: Mutex::new(settings::SearchSettings::default()),
+            external_streams: Mutex::new(HashMap::new()),
         });
         engine.load_settings();
         // Worker thread: blocking CPU work, one job at a time.
@@ -443,24 +494,12 @@ impl SearchEngine {
     pub fn backfill(&self) {
         // Readiness comes from the model files on disk, not the lazily-loaded slots:
         // at startup (and right after a model download) nothing is loaded yet.
-        self.backfill_with(
-            if embed::chosen_backend_is_gguf(&self.cfg.models_dir) {
-                embed::embed_files_ready(&self.cfg.models_dir)
-            } else {
-                matches!(
-                    models::model_state(&self.cfg.models_dir, "embed"),
-                    ModelState::Ready
-                )
-            },
-            matches!(
-                models::model_state(&self.cfg.models_dir, "asr"),
-                ModelState::Ready
-            ),
-        );
+        self.backfill_with(self.embed_ready(), self.asr_ready());
     }
 
     fn backfill_with(&self, embed_ready: bool, asr_ready: bool) {
-        let embed_model = embed::chosen_model_id(&self.cfg.models_dir);
+        let embed_model = self.effective_embed_model_id();
+        let embed_model = embed_model.as_str();
         let recs: HashMap<String, IndexRecord> = self.index.lock().unwrap().last_by_hash().clone();
         for rec in self.store.devices_snapshot() {
             for e in self.store.list(&rec.slug) {
@@ -479,24 +518,90 @@ impl SearchEngine {
         }
     }
 
-    fn rerank_ready(&self) -> bool {
-        slot_ready(&*self.rerank.lock().unwrap())
+    // ---------- effective model configuration (overrides + external) ----------
+
+    fn model_state_of(&self, id: &str) -> ModelState {
+        let dir = {
+            let s = self.settings.lock().unwrap();
+            s.model_dir_for(&self.cfg.models_dir, id)
+        };
+        models::model_state_in(&dir, id)
+    }
+
+    fn external_for(&self, role: &str) -> Option<(String, String)> {
+        self.settings.lock().unwrap().external_for(role)
+    }
+
+    fn embed_backend_is_gguf(&self) -> bool {
+        match std::env::var("FILESERVER_EMBED_BACKEND").ok().as_deref() {
+            Some("gguf") => true,
+            Some("onnx") => false,
+            _ => {
+                let dir = self
+                    .settings
+                    .lock()
+                    .unwrap()
+                    .model_dir_for(&self.cfg.models_dir, "embed-gguf");
+                embed_llama::gguf_files_present(&dir)
+            }
+        }
+    }
+
+    /// Model id index records carry for the active embedder (local or external).
+    fn effective_embed_model_id(&self) -> String {
+        if let Some((base, model)) = self.external_for("embed") {
+            return format!("external:{base}#{model}");
+        }
+        if self.embed_backend_is_gguf() {
+            embed_llama::EMBED_GGUF_MODEL_ID.to_string()
+        } else {
+            embed::EMBED_MODEL_ID.to_string()
+        }
+    }
+
+    fn embed_ready(&self) -> bool {
+        if self.external_for("embed").is_some() {
+            return true;
+        }
+        if self.embed_backend_is_gguf() {
+            let dir = self
+                .settings
+                .lock()
+                .unwrap()
+                .model_dir_for(&self.cfg.models_dir, "embed-gguf");
+            embed_llama::gguf_files_present(&dir)
+        } else {
+            matches!(self.model_state_of("embed"), ModelState::Ready)
+        }
+    }
+
+    fn asr_ready(&self) -> bool {
+        self.external_for("asr").is_some()
+            || matches!(self.model_state_of("asr"), ModelState::Ready)
     }
 
     fn ensure_embed(&self) -> Option<Arc<embed::Embedder>> {
         let mut slot = self.embed.lock().unwrap();
         if let ModelSlot::Unloaded = *slot {
-            let gguf = embed::chosen_backend_is_gguf(&self.cfg.models_dir);
-            let ready = if gguf {
-                embed::embed_files_ready(&self.cfg.models_dir)
-            } else {
-                matches!(
-                    models::model_state(&self.cfg.models_dir, "embed"),
-                    ModelState::Ready
-                )
-            };
-            let loaded = if ready {
-                match embed::Embedder::load(&self.cfg.models_dir) {
+            let loaded = if let Some((base, model)) = self.external_for("embed") {
+                match embed::ExternalEmbedder::new(&base, &model) {
+                    Ok(e) => Some(Arc::new(embed::Embedder::External(e))),
+                    Err(e) => {
+                        tracing::warn!("search: external embedder failed: {e}");
+                        self.load_failed.lock().unwrap().insert("embed".into());
+                        None
+                    }
+                }
+            } else if self.embed_ready() {
+                let (gguf_dir, onnx_dir) = {
+                    let s = self.settings.lock().unwrap();
+                    (
+                        s.model_dir_for(&self.cfg.models_dir, "embed-gguf"),
+                        s.model_dir_for(&self.cfg.models_dir, "embed"),
+                    )
+                };
+                match embed::Embedder::load_dirs(&gguf_dir, &onnx_dir, self.embed_backend_is_gguf())
+                {
                     Ok(e) => Some(Arc::new(e)),
                     Err(e) => {
                         tracing::warn!("search: embed model load failed: {e}");
@@ -515,15 +620,26 @@ impl SearchEngine {
         }
     }
 
-    fn ensure_asr(&self) -> Option<Arc<asr::Asr>> {
+    fn ensure_asr(&self) -> Option<AsrBackend> {
         let mut slot = self.asr.lock().unwrap();
         if let ModelSlot::Unloaded = *slot {
-            let loaded = if matches!(
-                models::model_state(&self.cfg.models_dir, "asr"),
-                ModelState::Ready
-            ) {
-                match asr::Asr::load(&models::model_dir(&self.cfg.models_dir, "asr")) {
-                    Ok(a) => Some(Arc::new(a)),
+            let loaded = if let Some((base, model)) = self.external_for("asr") {
+                match external::ExternalClient::new(&base) {
+                    Ok(c) => Some(Arc::new(AsrBackend::External(Arc::new(c), model))),
+                    Err(e) => {
+                        tracing::warn!("search: external asr failed: {e}");
+                        self.load_failed.lock().unwrap().insert("asr".into());
+                        None
+                    }
+                }
+            } else if matches!(self.model_state_of("asr"), ModelState::Ready) {
+                let dir = self
+                    .settings
+                    .lock()
+                    .unwrap()
+                    .model_dir_for(&self.cfg.models_dir, "asr");
+                match asr::Asr::load(&dir) {
+                    Ok(a) => Some(Arc::new(AsrBackend::Local(Arc::new(a)))),
                     Err(e) => {
                         tracing::warn!("search: asr model load failed: {e}");
                         self.load_failed.lock().unwrap().insert("asr".into());
@@ -536,20 +652,31 @@ impl SearchEngine {
             *slot = ModelSlot::Loaded(loaded);
         }
         match &*slot {
-            ModelSlot::Loaded(Some(a)) => Some(Arc::clone(a)),
+            ModelSlot::Loaded(Some(a)) => Some((**a).clone()),
             _ => None,
         }
     }
 
-    fn ensure_rerank(&self) -> Option<Arc<rerank::Reranker>> {
+    fn ensure_rerank(&self) -> Option<RerankBackend> {
         let mut slot = self.rerank.lock().unwrap();
         if let ModelSlot::Unloaded = *slot {
-            let loaded = if matches!(
-                models::model_state(&self.cfg.models_dir, "rerank"),
-                ModelState::Ready
-            ) {
-                match rerank::Reranker::load(&models::model_dir(&self.cfg.models_dir, "rerank")) {
-                    Ok(r) => Some(Arc::new(r)),
+            let loaded = if let Some((base, model)) = self.external_for("rerank") {
+                match external::ExternalClient::new(&base) {
+                    Ok(c) => Some(Arc::new(RerankBackend::External(Arc::new(c), model))),
+                    Err(e) => {
+                        tracing::warn!("search: external rerank failed: {e}");
+                        self.load_failed.lock().unwrap().insert("rerank".into());
+                        None
+                    }
+                }
+            } else if matches!(self.model_state_of("rerank"), ModelState::Ready) {
+                let dir = self
+                    .settings
+                    .lock()
+                    .unwrap()
+                    .model_dir_for(&self.cfg.models_dir, "rerank");
+                match rerank::Reranker::load(&dir) {
+                    Ok(r) => Some(Arc::new(RerankBackend::Local(Arc::new(r)))),
                     Err(e) => {
                         tracing::warn!("search: rerank model load failed: {e}");
                         self.load_failed.lock().unwrap().insert("rerank".into());
@@ -562,7 +689,7 @@ impl SearchEngine {
             *slot = ModelSlot::Loaded(loaded);
         }
         match &*slot {
-            ModelSlot::Loaded(Some(r)) => Some(Arc::clone(r)),
+            ModelSlot::Loaded(Some(r)) => Some((**r).clone()),
             _ => None,
         }
     }
@@ -578,7 +705,7 @@ impl SearchEngine {
             .last_by_hash()
             .get(&job.hash)
             .cloned();
-        let active_model = embed::chosen_model_id(&self.cfg.models_dir);
+        let active_model = self.effective_embed_model_id();
         if let Some(prev) = existing {
             let needs_vectors = prev.status == "indexed"
                 && !prev.chunks.is_empty()
@@ -591,7 +718,7 @@ impl SearchEngine {
                 };
                 {
                     let mut rec = prev;
-                    rec.model = active_model.to_string();
+                    rec.model = active_model.clone();
                     rec.vectors = false;
                     let mut ok = true;
                     for c in rec.chunks.iter_mut() {
@@ -744,7 +871,7 @@ impl SearchEngine {
         };
 
         // Record carries the active backend's model id so switching backends re-embeds.
-        rec.model = active_model.to_string();
+        rec.model = active_model.clone();
         // Embed chunks if the embed model is ready and the record has work.
         if rec.status == "indexed" {
             if let Some(emb) = self.ensure_embed() {
@@ -944,17 +1071,18 @@ impl SearchEngine {
     /// Models a caller cannot rely on right now: not installed, invalid on disk,
     /// or installed but failed to load (e.g. a corrupt model of the right size).
     fn models_missing(&self) -> Vec<&'static str> {
-        let failed = self.load_failed.lock().unwrap();
+        let failed = self.load_failed.lock().unwrap().clone();
         let mut out = Vec::new();
-        let gguf = embed::chosen_backend_is_gguf(&self.cfg.models_dir);
-        let embed_id = if gguf { "embed-gguf" } else { "embed" };
+        let embed_id = if self.embed_backend_is_gguf() {
+            "embed-gguf"
+        } else {
+            "embed"
+        };
         for id in [embed_id, "rerank", "asr"] {
             let key = if id == "embed-gguf" { "embed" } else { id };
-            if failed.contains(key)
-                || !matches!(
-                    models::model_state(&self.cfg.models_dir, id),
-                    ModelState::Ready
-                )
+            let external = self.external_for(key).is_some();
+            if !external
+                && (failed.contains(key) || !matches!(self.model_state_of(id), ModelState::Ready))
             {
                 out.push(key);
             }
@@ -1024,22 +1152,61 @@ impl SearchEngine {
             Some(a) => a,
             None => return Err((503, "speech model not installed".into())),
         };
-        let handle = {
-            let mut map = self.voice_streams.lock().unwrap();
-            if let Some(h) = map.get(session_id) {
-                h.clone()
-            } else {
-                let h = asr.start_stream().map_err(|e| (500, e.to_string()))?;
-                map.insert(session_id.to_string(), h.clone());
-                h
+        let upd = match &asr {
+            AsrBackend::Local(local) => {
+                let handle = {
+                    let mut map = self.voice_streams.lock().unwrap();
+                    if let Some(h) = map.get(session_id) {
+                        h.clone()
+                    } else {
+                        let h = local.start_stream().map_err(|e| (500, e.to_string()))?;
+                        map.insert(session_id.to_string(), h.clone());
+                        h
+                    }
+                };
+                if final_chunk {
+                    let r = handle.finish().map_err(|e| (500, e.to_string()));
+                    self.voice_streams.lock().unwrap().remove(session_id);
+                    r?
+                } else {
+                    handle.push(&pcm).map_err(|e| (500, e.to_string()))?
+                }
             }
-        };
-        let upd = if final_chunk {
-            let r = handle.finish().map_err(|e| (500, e.to_string()));
-            self.voice_streams.lock().unwrap().remove(session_id);
-            r?
-        } else {
-            handle.push(&pcm).map_err(|e| (500, e.to_string()))?
+            AsrBackend::External(_, _) => {
+                // OpenAI-compatible transcription is request/response (no live
+                // partials): buffer the session's PCM and transcribe on finish.
+                if final_chunk {
+                    let all = {
+                        let mut map = self.external_streams.lock().unwrap();
+                        let mut buf = map.remove(session_id).unwrap_or_default();
+                        buf.extend_from_slice(&pcm);
+                        buf
+                    };
+                    let text = asr.transcribe(&all).map_err(|e| (500, e.to_string()))?;
+                    let text = text
+                        .into_iter()
+                        .map(|s| s.text)
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    asr::StreamUpdate {
+                        text: text.clone(),
+                        final_text: text,
+                        ended: true,
+                    }
+                } else {
+                    self.external_streams
+                        .lock()
+                        .unwrap()
+                        .entry(session_id.to_string())
+                        .or_default()
+                        .extend_from_slice(&pcm);
+                    asr::StreamUpdate {
+                        text: String::new(),
+                        final_text: String::new(),
+                        ended: false,
+                    }
+                }
+            }
         };
         if !final_chunk {
             return Ok(serde_json::json!({
@@ -1063,7 +1230,7 @@ impl SearchEngine {
         Ok(res)
     }
 
-    // ---------- indexing toggle ----------
+    // ---------- settings (toggle, per-model folders/repos, external endpoints) ----------
     fn settings_path(&self) -> PathBuf {
         self.cfg.dest.join("search").join("settings.json")
     }
@@ -1072,36 +1239,47 @@ impl SearchEngine {
         self.indexing_enabled.load(Ordering::SeqCst)
     }
 
-    /// Load the persisted indexing toggle at startup (absent file = enabled).
+    /// Load persisted settings at startup and apply the indexing toggle.
     pub fn load_settings(&self) {
-        if let Ok(text) = std::fs::read_to_string(self.settings_path()) {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
-                if let Some(on) = v.get("indexing_enabled").and_then(|x| x.as_bool()) {
-                    self.indexing_enabled.store(on, Ordering::SeqCst);
-                }
-            }
-        }
+        let s = settings::SearchSettings::load(&self.settings_path());
+        self.indexing_enabled
+            .store(s.indexing_enabled, Ordering::SeqCst);
+        *self.settings.lock().unwrap() = s;
+    }
+
+    fn save_settings(&self, s: &settings::SearchSettings) -> Result<(), String> {
+        s.save(&self.settings_path())
     }
 
     pub fn set_indexing_enabled(&self, on: bool) -> Result<(), String> {
         self.indexing_enabled.store(on, Ordering::SeqCst);
-        let path = self.settings_path();
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let body = serde_json::json!({"indexing_enabled": on}).to_string();
-        std::fs::write(&path, body).map_err(|e| e.to_string())?;
+        let snapshot = {
+            let mut s = self.settings.lock().unwrap();
+            s.indexing_enabled = on;
+            s.clone()
+        };
+        self.save_settings(&snapshot)?;
         if on {
             self.backfill();
         }
         Ok(())
     }
 
-    /// Current Hugging Face mirror override from `<models_dir>/sources.json`, if any.
+    /// Current Hugging Face mirror override: `FILESERVER_HF_BASE_URL` (set by
+    /// `--hf-base-url`) or `<models_dir>/sources.json`'s `hf_base_url`.
     pub fn mirror_url(&self) -> Option<String> {
         let text = std::fs::read_to_string(self.cfg.models_dir.join("sources.json")).ok()?;
         let v: serde_json::Value = serde_json::from_str(&text).ok()?;
-        v.get("hf_base_url").and_then(|u| u.as_str()).map(str::to_string)
+        v.get("hf_base_url")
+            .and_then(|u| u.as_str())
+            .map(str::to_string)
+    }
+
+    /// True when the download host is forced by `--hf-base-url` / env.
+    pub fn mirror_locked_by_env(&self) -> bool {
+        std::env::var("FILESERVER_HF_BASE_URL")
+            .map(|u| u.starts_with("http://") || u.starts_with("https://"))
+            .unwrap_or(false)
     }
 
     /// Set or clear the mirror override (keeps any other keys in sources.json).
@@ -1111,7 +1289,9 @@ impl SearchEngine {
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_else(|| serde_json::json!({}));
-        let obj = v.as_object_mut().ok_or_else(|| "sources.json is not an object".to_string())?;
+        let obj = v
+            .as_object_mut()
+            .ok_or_else(|| "sources.json is not an object".to_string())?;
         match url.map(str::trim).filter(|u| !u.is_empty()) {
             Some(u) if u.starts_with("http://") || u.starts_with("https://") => {
                 obj.insert("hf_base_url".into(), serde_json::json!(u));
@@ -1123,6 +1303,156 @@ impl SearchEngine {
         }
         std::fs::create_dir_all(&self.cfg.models_dir).map_err(|e| e.to_string())?;
         std::fs::write(&path, v.to_string()).map_err(|e| e.to_string())
+    }
+
+    /// Point a model at a folder already on disk (`None` clears the override).
+    /// Re-checks the model state immediately and reloads slots on change.
+    pub fn set_model_dir(&self, id: &str, dir: Option<&str>) -> Result<(), String> {
+        if models::spec(id).is_none() {
+            return Err("unknown model".into());
+        }
+        let clean = dir.map(str::trim).filter(|d| !d.is_empty());
+        if let Some(d) = clean {
+            let p = std::path::Path::new(d);
+            if !p.is_dir() {
+                return Err(format!("folder not found: {d}"));
+            }
+        }
+        let snapshot = {
+            let mut s = self.settings.lock().unwrap();
+            let entry = s.models.entry(id.to_string()).or_default();
+            entry.dir = clean.map(str::to_string);
+            if entry.dir.is_none() && entry.repo_url.is_none() {
+                s.models.remove(id);
+            }
+            s.clone()
+        };
+        self.save_settings(&snapshot)?;
+        self.after_model_change(id);
+        Ok(())
+    }
+
+    /// Download a model from a user-supplied Hugging Face repo URL
+    /// (`None` clears the override and uses the manifest repo).
+    pub fn set_model_repo_url(&self, id: &str, repo_url: Option<&str>) -> Result<(), String> {
+        if models::spec(id).is_none() {
+            return Err("unknown model".into());
+        }
+        let clean = repo_url.map(str::trim).filter(|d| !d.is_empty());
+        if let Some(u) = clean {
+            models::parse_repo_url(u)?;
+        }
+        let snapshot = {
+            let mut s = self.settings.lock().unwrap();
+            let entry = s.models.entry(id.to_string()).or_default();
+            entry.repo_url = clean.map(str::to_string);
+            if entry.dir.is_none() && entry.repo_url.is_none() {
+                s.models.remove(id);
+            }
+            s.clone()
+        };
+        self.save_settings(&snapshot)
+    }
+
+    /// Set or clear an external OpenAI-compatible endpoint for a role
+    /// (`embed`, `rerank`, `asr`). Empty base URL clears it.
+    pub fn set_external(
+        &self,
+        role: &str,
+        base_url: Option<&str>,
+        model: Option<&str>,
+    ) -> Result<(), String> {
+        if !matches!(role, "embed" | "rerank" | "asr") {
+            return Err("role must be embed, rerank or asr".into());
+        }
+        let base = base_url.map(str::trim).filter(|u| !u.is_empty());
+        if let Some(u) = base {
+            if !(u.starts_with("http://") || u.starts_with("https://")) {
+                return Err("external URL must start with http:// or https://".into());
+            }
+        }
+        let model = model.map(str::trim).filter(|m| !m.is_empty());
+        let snapshot = {
+            let mut s = self.settings.lock().unwrap();
+            if base.is_none() {
+                s.external.remove(role);
+            } else {
+                s.external.insert(
+                    role.to_string(),
+                    settings::ExternalEndpoint {
+                        base_url: base.map(str::to_string),
+                        model: model.map(str::to_string),
+                    },
+                );
+            }
+            s.clone()
+        };
+        self.save_settings(&snapshot)?;
+        self.after_model_change(role);
+        Ok(())
+    }
+
+    /// Unload slots and re-index after a folder / repo / endpoint change.
+    fn after_model_change(&self, id: &str) {
+        let key = if id == "embed-gguf" { "embed" } else { id };
+        self.load_failed.lock().unwrap().remove(key);
+        if key == "embed" {
+            *self.embed.lock().unwrap() = ModelSlot::Unloaded;
+        } else if key == "asr" {
+            *self.asr.lock().unwrap() = ModelSlot::Unloaded;
+        } else if key == "rerank" {
+            *self.rerank.lock().unwrap() = ModelSlot::Unloaded;
+        }
+        self.backfill();
+    }
+
+    /// Snapshot of settings for the Settings UI.
+    pub fn settings_json(&self) -> serde_json::Value {
+        let s = self.settings.lock().unwrap().clone();
+        let mut models = serde_json::Map::new();
+        for m in models::MODELS {
+            let dir = s.custom_dir_for(m.id).map(str::to_string);
+            let effective = s.model_dir_for(&self.cfg.models_dir, m.id);
+            let custom = dir.is_some();
+            let state = match self.model_state_of(m.id) {
+                ModelState::Ready => "ready".to_string(),
+                ModelState::Missing => "missing".into(),
+                ModelState::Partial => "partial".into(),
+                ModelState::Invalid(e) => format!("invalid: {e}"),
+            };
+            models.insert(
+                m.id.to_string(),
+                serde_json::json!({
+                    "dir": dir,
+                    "repo_url": s.repo_url_for(m.id),
+                    "effective_dir": effective.to_string_lossy(),
+                    "custom_dir": custom,
+                    "state": state,
+                }),
+            );
+        }
+        let mut external = serde_json::Map::new();
+        for role in ["embed", "rerank", "asr"] {
+            let e = s.external.get(role);
+            external.insert(
+                role.to_string(),
+                serde_json::json!({
+                    "base_url": e.and_then(|x| x.base_url.clone()).unwrap_or_default(),
+                    "model": e.and_then(|x| x.model.clone()).unwrap_or_default(),
+                    "active": s.external_for(role).is_some(),
+                }),
+            );
+        }
+        serde_json::json!({
+            "ok": true,
+            "indexing_enabled": self.indexing_enabled(),
+            "hf_base_url": self.mirror_url(),
+            "hf_base_url_effective": models::sources_base(&self.cfg.models_dir),
+            "hf_base_url_locked": self.mirror_locked_by_env(),
+            "default_hf_base_url": "https://huggingface.co",
+            "models": models,
+            "external": external,
+        })
     }
 
     /// Drop one file's index record (privacy: "forget this file"). Vectors and
@@ -1155,23 +1485,40 @@ impl SearchEngine {
             if downloading.contains(&id.to_string()) {
                 return "downloading".into();
             }
-            match models::model_state(&self.cfg.models_dir, id) {
+            match self.model_state_of(id) {
                 ModelState::Ready => "ready".into(),
                 ModelState::Missing => "missing".into(),
                 ModelState::Partial => "partial".into(),
                 ModelState::Invalid(e) => format!("invalid: {e}"),
             }
         };
-        let gguf = embed::chosen_backend_is_gguf(&self.cfg.models_dir);
-        let embed_state = if gguf {
+        let ext_embed = self.external_for("embed").is_some();
+        let ext_rerank = self.external_for("rerank").is_some();
+        let ext_asr = self.external_for("asr").is_some();
+        let gguf = self.embed_backend_is_gguf();
+        let embed_state = if ext_embed {
+            "external".to_string()
+        } else if gguf {
             state_of("embed-gguf")
         } else {
             state_of("embed")
         };
+        let backend = if ext_embed {
+            "external"
+        } else if gguf {
+            "llama.cpp"
+        } else {
+            "onnx"
+        };
         serde_json::json!({
-            "ready": embed_state == "ready",
-            "models": {"embed": embed_state, "rerank": state_of("rerank"), "asr": state_of("asr")},
-            "embed_backend": if gguf { "llama.cpp" } else { "onnx" },
+            "ready": embed_state == "ready" || embed_state == "external",
+            "models": {
+                "embed": embed_state,
+                "rerank": if ext_rerank { "external".to_string() } else { state_of("rerank") },
+                "asr": if ext_asr { "external".to_string() } else { state_of("asr") },
+            },
+            "embed_backend": backend,
+            "external": {"embed": ext_embed, "rerank": ext_rerank, "asr": ext_asr},
             "indexed": indexed, "skipped": skipped, "failed": failed,
             "pending": self.pending.load(Ordering::SeqCst), "dim": embed::DIM,
             "indexing_enabled": self.indexing_enabled(),
@@ -1191,18 +1538,27 @@ impl SearchEngine {
                 let state = if downloading.contains(&m.id.to_string()) {
                     "downloading".to_string()
                 } else {
-                    match models::model_state(&self.cfg.models_dir, m.id) {
+                    match self.model_state_of(m.id) {
                         ModelState::Ready => "ready".into(),
                         ModelState::Missing => "missing".into(),
                         ModelState::Partial => "partial".into(),
                         ModelState::Invalid(e) => format!("invalid: {e}"),
                     }
                 };
+                let (dir, repo_url) = {
+                    let s = self.settings.lock().unwrap();
+                    (
+                        s.model_dir_for(&self.cfg.models_dir, m.id).to_string_lossy().to_string(),
+                        s.repo_url_for(m.id).map(str::to_string),
+                    )
+                };
+                let custom = self.settings.lock().unwrap().custom_dir_for(m.id).is_some();
                 let bytes: u64 = m.files.iter().map(|f| f.size).sum();
                 serde_json::json!({
                     "id": m.id, "label": m.label, "license": m.license, "bytes": bytes, "state": state, "files": m.files.len(),
                     "error": self.download_error(m.id),
                     "resumed": self.download_resumed_flag(m.id),
+                    "dir": dir, "custom_dir": custom, "repo_url": repo_url,
                 })
             })
             .collect()
@@ -1221,11 +1577,35 @@ impl SearchEngine {
         if self.downloading.lock().unwrap().contains(id) {
             return Ok(());
         }
+        let (mdir, repo, revision) = {
+            let s = self.settings.lock().unwrap();
+            let repo_url = s.repo_url_for(id).map(str::to_string);
+            let parsed = match repo_url.as_deref().map(models::parse_repo_url) {
+                Some(Ok(p)) => Some(p),
+                Some(Err(e)) => return Err(e),
+                None => None,
+            };
+            let (repo, revision) = match parsed {
+                Some(p) => (p.repo, p.revision),
+                None => (spec.repo.to_string(), None),
+            };
+            (s.model_dir_for(&self.cfg.models_dir, id), repo, revision)
+        };
         self.downloading.lock().unwrap().insert(id.to_string());
         self.cancel_downloads.lock().unwrap().remove(id);
         self.download_errors.lock().unwrap().remove(id);
         let base = models::sources_base(&self.cfg.models_dir);
-        let dir = self.cfg.models_dir.clone();
+        // A user-supplied repo URL may live on a different host than the mirror.
+        let base = match self
+            .settings
+            .lock()
+            .unwrap()
+            .repo_url_for(id)
+            .map(models::parse_repo_url)
+        {
+            Some(Ok(p)) => p.base,
+            _ => base,
+        };
         let engine = Arc::clone(self);
         let id_owned = id.to_string();
         let prog = Arc::clone(&self.progress);
@@ -1235,13 +1615,27 @@ impl SearchEngine {
             let res_engine = Arc::clone(&engine);
             let id_res = id_owned.clone();
             // A leftover .part means this run may resume from an earlier attempt.
-            let has_part = models::spec(&id_owned).map(|s| {
-                let mdir = models::model_dir(&dir, &id_owned);
-                s.files.iter().any(|f| mdir.join(format!("{}.part", f.local)).exists())
-            }).unwrap_or(false);
-            let result = models::download(&base, &dir, spec, move |_i, done, total| {
-                progress.lock().unwrap().insert(id_p.clone(), (done, total));
-            }, || res_engine.cancel_downloads.lock().unwrap().contains(&id_res))
+            let has_part = spec
+                .files
+                .iter()
+                .any(|f| mdir.join(format!("{}.part", f.local)).exists());
+            let result = models::download(
+                &base,
+                &mdir,
+                spec,
+                Some(repo.as_str()),
+                revision.as_deref(),
+                move |_i, done, total| {
+                    progress.lock().unwrap().insert(id_p.clone(), (done, total));
+                },
+                || {
+                    res_engine
+                        .cancel_downloads
+                        .lock()
+                        .unwrap()
+                        .contains(&id_res)
+                },
+            )
             .await;
             let cancelled = engine.cancel_downloads.lock().unwrap().contains(&id_owned);
             engine.cancel_downloads.lock().unwrap().remove(&id_owned);
@@ -1250,7 +1644,11 @@ impl SearchEngine {
                     tracing::info!("search: model {id_owned} downloaded");
                     engine.download_errors.lock().unwrap().remove(&id_owned);
                     if has_part {
-                        engine.download_resumed.lock().unwrap().insert(id_owned.clone());
+                        engine
+                            .download_resumed
+                            .lock()
+                            .unwrap()
+                            .insert(id_owned.clone());
                     } else {
                         engine.download_resumed.lock().unwrap().remove(&id_owned);
                     }
@@ -1260,21 +1658,17 @@ impl SearchEngine {
                 }
                 Err(e) => {
                     tracing::warn!("search: model {id_owned} download failed: {e}");
-                    engine.download_errors.lock().unwrap().insert(id_owned.clone(), e.to_string());
+                    engine
+                        .download_errors
+                        .lock()
+                        .unwrap()
+                        .insert(id_owned.clone(), e.to_string());
                 }
             }
             engine.downloading.lock().unwrap().remove(&id_owned);
             prog.lock().unwrap().remove(&id_owned);
             // Unload slots so the next call reloads the newly installed model, then backfill.
-            engine.load_failed.lock().unwrap().remove(&id_owned);
-            if id_owned == "embed" {
-                *engine.embed.lock().unwrap() = ModelSlot::Unloaded;
-            } else if id_owned == "asr" {
-                *engine.asr.lock().unwrap() = ModelSlot::Unloaded;
-            } else if id_owned == "rerank" {
-                *engine.rerank.lock().unwrap() = ModelSlot::Unloaded;
-            }
-            engine.backfill();
+            engine.after_model_change(&id_owned);
         });
         Ok(())
     }
@@ -1287,20 +1681,24 @@ impl SearchEngine {
         if self.downloading.lock().unwrap().contains(id) {
             return Err("download in progress".into());
         }
-        let mdir = models::model_dir(&self.cfg.models_dir, id);
+        let (mdir, custom) = {
+            let s = self.settings.lock().unwrap();
+            (
+                s.model_dir_for(&self.cfg.models_dir, id),
+                s.custom_dir_for(id).is_some(),
+            )
+        };
+        if custom {
+            return Err(
+                "this model points at a folder outside the models folder; remove it there".into(),
+            );
+        }
         for f in spec.files {
             let _ = std::fs::remove_file(mdir.join(f.local));
             let _ = std::fs::remove_file(mdir.join(format!("{}.part", f.local)));
         }
         let _ = std::fs::remove_dir(&mdir);
-        self.load_failed.lock().unwrap().remove(id);
-        if id == "embed" {
-            *self.embed.lock().unwrap() = ModelSlot::Unloaded;
-        } else if id == "asr" {
-            *self.asr.lock().unwrap() = ModelSlot::Unloaded;
-        } else if id == "rerank" {
-            *self.rerank.lock().unwrap() = ModelSlot::Unloaded;
-        }
+        self.after_model_change(id);
         Ok(())
     }
 
@@ -1577,17 +1975,38 @@ mod engine_tests {
         std::fs::write(&tmp, b"hello quokka note").unwrap();
         let h = crate::store::sha256_hex(b"hello quokka note");
         let rr = store
-            .record(&login.slug, &tmp, h.clone(), "note.txt", "file", "x", 18, "text/plain")
+            .record(
+                &login.slug,
+                &tmp,
+                h.clone(),
+                "note.txt",
+                "file",
+                "x",
+                18,
+                "text/plain",
+            )
             .unwrap();
         let cfg = SearchConfig {
             dest: d.path().join("dest"),
             models_dir: d.path().join("models"),
             owned_models_dir: false,
         };
-        let engine = SearchEngine::new(cfg.clone(), Arc::clone(&store));
-        // Turn indexing off before enqueueing: nothing is queued.
-        engine.set_indexing_enabled(false).unwrap();
+        // Start with indexing disabled (settings.json pre-written before the engine starts):
+        // the startup backfill and explicit enqueue must both skip the file.
+        let cfg0 = SearchConfig {
+            dest: d.path().join("dest"),
+            models_dir: d.path().join("models"),
+            owned_models_dir: false,
+        };
+        std::fs::create_dir_all(cfg0.dest.join("search")).unwrap();
+        std::fs::write(
+            cfg0.dest.join("search").join("settings.json"),
+            r#"{"indexing_enabled":false}"#,
+        )
+        .unwrap();
+        let engine = SearchEngine::new(cfg0.clone(), Arc::clone(&store));
         engine.enqueue(&login.slug, &rr.stored_as, &rr.hash);
+        std::thread::sleep(std::time::Duration::from_millis(150));
         assert!(!engine.index.lock().unwrap().last_by_hash().contains_key(&h));
         assert_eq!(engine.status()["indexing_enabled"], false);
         // Re-enable: backfill re-queues and indexes.
@@ -1613,10 +2032,22 @@ mod engine_tests {
             visible: visible_hashes(&store),
             ..Default::default()
         };
-        assert_eq!(engine.search("quokka", filters.clone(), 10)["results"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            engine.search("quokka", filters.clone(), 10)["results"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
         assert!(engine.forget(&h));
         assert!(!engine.forget(&h));
-        assert_eq!(engine.search("quokka", filters, 10)["results"].as_array().unwrap().len(), 0);
+        assert_eq!(
+            engine.search("quokka", filters, 10)["results"]
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
         // Settings persist across engine construction.
         engine.set_indexing_enabled(false).unwrap();
         let engine2 = SearchEngine::new(cfg, Arc::clone(&store));

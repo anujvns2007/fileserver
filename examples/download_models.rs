@@ -1,6 +1,6 @@
 //! Dev helper: download search models into a target models dir.
 //! Usage: cargo run --example download_models -- <dir> [embed|rerank|asr|all]
-use fileserver::search::models::{download, sources_base, spec, MODELS};
+use fileserver::search::models::{download, model_dir, sources_base, spec, MODELS};
 #[tokio::main]
 async fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -18,11 +18,19 @@ async fn main() {
         }
         let _ = spec(m.id);
         println!("downloading {} from {}", m.id, base);
-        let r = download(&base, &dir, m, |i, done, total| {
-            if done == total || done % (50 * 1024 * 1024) < 1024 * 1024 {
-                println!("  {} file {i}: {done}/{total}", m.id);
-            }
-        }, || false)
+        let r = download(
+            &base,
+            &model_dir(&dir, m.id),
+            m,
+            None,
+            None,
+            |i, done, total| {
+                if done == total || done % (50 * 1024 * 1024) < 1024 * 1024 {
+                    println!("  {} file {i}: {done}/{total}", m.id);
+                }
+            },
+            || false,
+        )
         .await;
         println!("{} -> {:?}", m.id, r);
     }

@@ -138,7 +138,9 @@ pub fn router(state: AppState) -> Router {
                 .push(Router::with_path("api/qr").get(qr_handler))
                 .push(Router::with_path("api/search").get(search_handler))
                 .push(Router::with_path("api/search/voice").post(search_voice_handler))
-                .push(Router::with_path("api/search/voice/stream").post(search_voice_stream_handler))
+                .push(
+                    Router::with_path("api/search/voice/stream").post(search_voice_stream_handler),
+                )
                 .push(Router::with_path("api/search/status").get(search_status_handler))
                 .push(Router::with_path("api/search/models").get(search_models_handler))
                 .push(
@@ -152,7 +154,15 @@ pub fn router(state: AppState) -> Router {
                 .push(
                     Router::with_path("api/search/models/{id}").delete(search_model_remove_handler),
                 )
-                .push(Router::with_path("api/search/settings").get(search_settings_get_handler).post(search_settings_post_handler))
+                .push(
+                    Router::with_path("api/search/settings")
+                        .get(search_settings_get_handler)
+                        .post(search_settings_post_handler),
+                )
+                .push(
+                    Router::with_path("api/search/external/test")
+                        .post(search_external_test_handler),
+                )
                 .push(Router::with_path("api/search/forget").post(search_forget_handler))
                 .push(Router::with_path("api/search/reindex").post(search_reindex_handler))
                 .push(
@@ -2334,63 +2344,196 @@ async fn search_reindex_handler(req: &mut Request, depot: &mut Depot, res: &mut 
 #[handler]
 async fn search_model_cancel_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     if !is_loopback(req) {
-        return json_resp(res, StatusCode::FORBIDDEN, json!({"ok": false, "error": "localhost only"}));
+        return json_resp(
+            res,
+            StatusCode::FORBIDDEN,
+            json!({"ok": false, "error": "localhost only"}),
+        );
     }
     let st = state(depot);
     let id = req.param::<String>("id").unwrap_or_default();
     let Some(e) = &st.search else {
-        return json_resp(res, StatusCode::SERVICE_UNAVAILABLE, json!({"ok": false, "error": "search disabled"}));
+        return json_resp(
+            res,
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({"ok": false, "error": "search disabled"}),
+        );
     };
-    json_resp(res, StatusCode::OK, json!({"ok": true, "cancelling": e.cancel_download(&id)}))
+    json_resp(
+        res,
+        StatusCode::OK,
+        json!({"ok": true, "cancelling": e.cancel_download(&id)}),
+    )
 }
 
 #[handler]
 async fn search_settings_get_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     if !is_loopback(req) {
-        return json_resp(res, StatusCode::FORBIDDEN, json!({"ok": false, "error": "localhost only"}));
+        return json_resp(
+            res,
+            StatusCode::FORBIDDEN,
+            json!({"ok": false, "error": "localhost only"}),
+        );
     }
     let st = state(depot);
-    let enabled = st.search.as_ref().map(|e| e.indexing_enabled()).unwrap_or(false);
-    let mirror = st.search.as_ref().and_then(|e| e.mirror_url());
-    json_resp(res, StatusCode::OK, json!({"ok": true, "indexing_enabled": enabled, "hf_base_url": mirror, "default_hf_base_url": "https://huggingface.co"}))
+    match &st.search {
+        Some(e) => json_resp(res, StatusCode::OK, e.settings_json()),
+        None => json_resp(
+            res,
+            StatusCode::OK,
+            json!({"ok": true, "indexing_enabled": false, "hf_base_url": null, "models": {}, "external": {}}),
+        ),
+    }
 }
 
 #[handler]
 async fn search_settings_post_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     if !is_loopback(req) {
-        return json_resp(res, StatusCode::FORBIDDEN, json!({"ok": false, "error": "localhost only"}));
+        return json_resp(
+            res,
+            StatusCode::FORBIDDEN,
+            json!({"ok": false, "error": "localhost only"}),
+        );
     }
     let body: Value = req.parse_json().await.unwrap_or(json!({}));
     let Some(e) = &state(depot).search else {
-        return json_resp(res, StatusCode::SERVICE_UNAVAILABLE, json!({"ok": false, "error": "search disabled"}));
+        return json_resp(
+            res,
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({"ok": false, "error": "search disabled"}),
+        );
+    };
+    let mut bad = |msg: String| {
+        json_resp(
+            res,
+            StatusCode::BAD_REQUEST,
+            json!({"ok": false, "error": msg}),
+        )
     };
     if let Some(on) = body.get("indexing_enabled").and_then(|v| v.as_bool()) {
         if let Err(msg) = e.set_indexing_enabled(on) {
-            return json_resp(res, StatusCode::INTERNAL_SERVER_ERROR, json!({"ok": false, "error": msg}));
+            return bad(msg);
         }
     }
     if body.get("hf_base_url").is_some() {
+        if e.mirror_locked_by_env() {
+            return bad("download host is set by --hf-base-url / FILESERVER_HF_BASE_URL".into());
+        }
         let url = body.get("hf_base_url").and_then(|v| v.as_str());
         if let Err(msg) = e.set_mirror_url(url) {
-            return json_resp(res, StatusCode::BAD_REQUEST, json!({"ok": false, "error": msg}));
+            return bad(msg);
         }
     }
-    json_resp(res, StatusCode::OK, json!({"ok": true, "indexing_enabled": e.indexing_enabled(), "hf_base_url": e.mirror_url()}))
+    // Per-model folder override: {"model_id": "embed-gguf", "dir": "/path" | null}
+    if let Some(id) = body.get("model_id").and_then(|v| v.as_str()) {
+        if body.get("dir").is_some() {
+            let dir = body.get("dir").and_then(|v| v.as_str());
+            if let Err(msg) = e.set_model_dir(id, dir) {
+                return bad(msg);
+            }
+        }
+        if body.get("repo_url").is_some() {
+            let repo = body.get("repo_url").and_then(|v| v.as_str());
+            if let Err(msg) = e.set_model_repo_url(id, repo) {
+                return bad(msg);
+            }
+        }
+    }
+    // External endpoint: {"role": "embed", "base_url": "..." | null, "ext_model": "..."}
+    if let Some(role) = body.get("role").and_then(|v| v.as_str()) {
+        let base = body.get("base_url").and_then(|v| v.as_str());
+        let model = body.get("ext_model").and_then(|v| v.as_str());
+        if let Err(msg) = e.set_external(role, base, model) {
+            return bad(msg);
+        }
+    }
+    json_resp(res, StatusCode::OK, e.settings_json())
+}
+
+/// Probe an external OpenAI-compatible endpoint (loopback-only): tries
+/// `{base}/models` and a 1-vector embeddings call for the embed role.
+#[handler]
+async fn search_external_test_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    if !is_loopback(req) {
+        return json_resp(
+            res,
+            StatusCode::FORBIDDEN,
+            json!({"ok": false, "error": "localhost only"}),
+        );
+    }
+    let body: Value = req.parse_json().await.unwrap_or(json!({}));
+    let base = body
+        .get("base_url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .trim_end_matches('/')
+        .to_string();
+    let model = body
+        .get("model")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if !(base.starts_with("http://") || base.starts_with("https://")) {
+        return json_resp(
+            res,
+            StatusCode::BAD_REQUEST,
+            json!({"ok": false, "error": "base_url must start with http:// or https://"}),
+        );
+    }
+    let _ = depot;
+    let r = tokio::task::spawn_blocking(move || -> Result<Value, String> {
+        let client = crate::search::external::ExternalClient::new(&base).map_err(|e| e.to_string())?;
+        let reachable = crate::search::external::ping(&base);
+        let m = if model.is_empty() { "default".to_string() } else { model };
+        let embed = client
+            .embed_texts(&m, &["ping".to_string()])
+            .map(|v| v.first().map(|x| x.len()).unwrap_or(0))
+            .map_err(|e| e.to_string());
+        Ok(json!({"reachable": reachable, "embed_ok": embed.is_ok(), "dim": embed.clone().unwrap_or(0), "embed_error": embed.err()}))
+    })
+    .await;
+    match r {
+        Ok(Ok(v)) => json_resp(res, StatusCode::OK, json!({"ok": true, "result": v})),
+        Ok(Err(msg)) => json_resp(
+            res,
+            StatusCode::BAD_REQUEST,
+            json!({"ok": false, "error": msg}),
+        ),
+        Err(e) => json_resp(
+            res,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({"ok": false, "error": e.to_string()}),
+        ),
+    }
 }
 
 #[handler]
 async fn search_forget_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     if !is_loopback(req) {
-        return json_resp(res, StatusCode::FORBIDDEN, json!({"ok": false, "error": "localhost only"}));
+        return json_resp(
+            res,
+            StatusCode::FORBIDDEN,
+            json!({"ok": false, "error": "localhost only"}),
+        );
     }
     let body: Value = req.parse_json().await.unwrap_or(json!({}));
     let hash = body.get("hash").and_then(|v| v.as_str()).unwrap_or("");
     if hash.is_empty() {
-        return json_resp(res, StatusCode::BAD_REQUEST, json!({"ok": false, "error": "hash required"}));
+        return json_resp(
+            res,
+            StatusCode::BAD_REQUEST,
+            json!({"ok": false, "error": "hash required"}),
+        );
     }
     let st = state(depot);
     let Some(e) = &st.search else {
-        return json_resp(res, StatusCode::SERVICE_UNAVAILABLE, json!({"ok": false, "error": "search disabled"}));
+        return json_resp(
+            res,
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({"ok": false, "error": "search disabled"}),
+        );
     };
     let removed = e.forget(hash);
     json_resp(res, StatusCode::OK, json!({"ok": true, "removed": removed}))

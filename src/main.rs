@@ -64,7 +64,7 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("fileserver {} — LAN photo/file sync server\n\nUsage: fileserver [--port N] [--dest DIR] [--cert-dir DIR] [--tls-cert F --tls-key F [--tls-chain F]] [--http] [--no-quic] [--index FILE] [--local-http PORT] [--models-dir DIR] [--no-search] [--version]", env!("CARGO_PKG_VERSION"));
+        println!("fileserver {} — LAN photo/file sync server\n\nUsage: fileserver [--port N] [--dest DIR] [--cert-dir DIR] [--tls-cert F --tls-key F [--tls-chain F]] [--http] [--no-quic] [--index FILE] [--local-http PORT] [--models-dir DIR] [--hf-base-url URL] [--no-search] [--version]", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
     // Default to 443 for HTTPS (short URL with no port); 8765 only in --http mode.
@@ -121,6 +121,15 @@ async fn main() -> anyhow::Result<()> {
     let search = if args.iter().any(|a| a == "--no-search") {
         None
     } else {
+        // --hf-base-url overrides the model download host (same as sources.json).
+        if let Some(u) = arg_value(&args, "--hf-base-url") {
+            if u.starts_with("http://") || u.starts_with("https://") {
+                std::env::set_var("FILESERVER_HF_BASE_URL", u);
+            } else {
+                eprintln!("--hf-base-url must start with http:// or https://");
+                std::process::exit(2);
+            }
+        }
         let explicit = arg_value(&args, "--models-dir");
         let models_dir = match &explicit {
             Some(d) => PathBuf::from(d),

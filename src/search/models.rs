@@ -134,7 +134,6 @@ pub const MODELS: &[ModelSpec] = &[
             ),
         ],
     },
-
     ModelSpec {
         id: "rerank",
         label: "MiniLM-L6 reranker",
@@ -195,17 +194,63 @@ pub const MODELS: &[ModelSpec] = &[
             ),
         ],
     },
-
 ];
 
 pub fn hf_url(base: &str, spec: &ModelSpec, file: &ManifestFile) -> String {
+    hf_url_parts(base, spec.repo, spec.revision, file)
+}
+
+pub fn hf_url_parts(base: &str, repo: &str, revision: &str, file: &ManifestFile) -> String {
     format!(
         "{}/{}/resolve/{}/{}",
         base.trim_end_matches('/'),
-        spec.repo,
-        spec.revision,
+        repo.trim_matches('/'),
+        revision,
         file.remote
     )
+}
+
+/// A download source parsed from a user-supplied Hugging Face repo URL:
+/// `https://huggingface.co/<org>/<repo>[/tree/<rev>|/resolve/<rev>/...]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoSource {
+    /// Scheme + host (+ port), e.g. `https://huggingface.co`.
+    pub base: String,
+    /// `org/repo`.
+    pub repo: String,
+    /// Revision from `/tree/<rev>` or `/resolve/<rev>` when present.
+    pub revision: Option<String>,
+}
+
+/// Parse a Hugging Face repo URL (any HF-compatible host) into base, repo and
+/// optional revision. Rejects anything that is not `http(s)://host/org/repo`.
+pub fn parse_repo_url(url: &str) -> Result<RepoSource, String> {
+    let u = url::Url::parse(url.trim()).map_err(|_| "not a valid URL".to_string())?;
+    let scheme = u.scheme();
+    if scheme != "http" && scheme != "https" {
+        return Err("URL must start with http:// or https://".into());
+    }
+    let host = u
+        .host_str()
+        .ok_or_else(|| "URL is missing a host".to_string())?;
+    let mut base = format!("{scheme}://{host}");
+    if let Some(port) = u.port() {
+        base.push_str(&format!(":{port}"));
+    }
+    let segs: Vec<&str> = u.path().split('/').filter(|s| !s.is_empty()).collect();
+    if segs.len() < 2 {
+        return Err("URL must look like https://huggingface.co/<org>/<repo>".into());
+    }
+    let repo = format!("{}/{}", segs[0], segs[1]);
+    let revision = match segs.get(2).copied() {
+        Some("tree") | Some("resolve") | Some("blob") => segs.get(3).map(|s| s.to_string()),
+        _ => None,
+    };
+    Ok(RepoSource {
+        base,
+        repo,
+        revision,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -220,16 +265,20 @@ pub fn spec(id: &str) -> Option<&'static ModelSpec> {
     MODELS.iter().find(|m| m.id == id)
 }
 
-/// Per-model subfolder under the models dir.
-pub fn model_dir(dir: &Path, id: &str) -> PathBuf {
-    let name = match id {
+/// Default per-model subfolder name under the models dir.
+pub fn model_dir_name(id: &str) -> &str {
+    match id {
         "embed" => "embeddinggemma-2",
         "embed-gguf" => "embeddinggemma-2-gguf",
         "rerank" => "rerank-minilm-l6",
         "asr" => "tinyasr",
         _ => id,
-    };
-    dir.join(name)
+    }
+}
+
+/// Per-model subfolder under the models dir.
+pub fn model_dir(dir: &Path, id: &str) -> PathBuf {
+    dir.join(model_dir_name(id))
 }
 
 pub fn model_files(dir: &Path, id: &str) -> Vec<PathBuf> {
@@ -243,9 +292,15 @@ pub fn model_files(dir: &Path, id: &str) -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
-/// Hugging Face base URL, overridable via `<models-dir>/sources.json`.
+/// Hugging Face base URL: `FILESERVER_HF_BASE_URL` env/`--hf-base-url` wins,
+/// else `<models-dir>/sources.json` `hf_base_url`, else huggingface.co.
 pub fn sources_base(dir: &Path) -> String {
     const DEFAULT: &str = "https://huggingface.co";
+    if let Ok(u) = std::env::var("FILESERVER_HF_BASE_URL") {
+        if u.starts_with("http://") || u.starts_with("https://") {
+            return u;
+        }
+    }
     let Ok(text) = std::fs::read_to_string(dir.join("sources.json")) else {
         return DEFAULT.to_string();
     };
@@ -267,10 +322,15 @@ pub fn sources_base(dir: &Path) -> String {
 }
 
 pub fn model_state(dir: &Path, id: &str) -> ModelState {
+    model_state_in(&model_dir(dir, id), id)
+}
+
+/// State of a model whose files live directly in `mdir` (a custom folder
+/// picked by the user, or the default `<models-dir>/<model>/` subfolder).
+pub fn model_state_in(mdir: &Path, id: &str) -> ModelState {
     let Some(spec) = spec(id) else {
         return ModelState::Invalid("unknown model".into());
     };
-    let mdir = model_dir(dir, id);
     let mut found = 0usize;
     for f in spec.files {
         let p = mdir.join(f.local);
@@ -306,17 +366,22 @@ pub fn default_models_dir() -> PathBuf {
     }
 }
 
-/// Download every missing/wrong-sized file of `spec` into `dir/<model>/`.
-/// Each file streams to `.part`, is sha256-verified, gunzipped if `gz`, then renamed.
+/// Download every missing/wrong-sized file of `spec` into `mdir` (the model's
+/// own folder). `repo`/`revision` override the manifest's source (user-supplied
+/// Hugging Face repo URL); `None` uses the manifest values. Each file streams
+/// to `.part`, is sha256-verified, gunzipped if `gz`, then renamed.
 pub async fn download<F: FnMut(usize, u64, u64) + Send>(
     base: &str,
-    dir: &Path,
+    mdir: &Path,
     spec: &ModelSpec,
+    repo: Option<&str>,
+    revision: Option<&str>,
     mut on_progress: F,
     should_cancel: impl Fn() -> bool,
 ) -> Result<(), Fail> {
-    let mdir = model_dir(dir, spec.id);
-    std::fs::create_dir_all(&mdir)?;
+    let repo = repo.unwrap_or(spec.repo);
+    let revision = revision.unwrap_or(spec.revision);
+    std::fs::create_dir_all(mdir)?;
     let total: u64 = spec.files.iter().map(|f| f.size).sum();
     let mut done_before: u64 = 0;
     let client = reqwest::Client::builder()
@@ -332,7 +397,7 @@ pub async fn download<F: FnMut(usize, u64, u64) + Send>(
                 continue;
             }
         }
-        let url = hf_url(base, spec, f);
+        let url = hf_url_parts(base, repo, revision, f);
         let part = mdir.join(format!("{}.part", f.local));
         // Resume a partial download when the server supports HTTP Range.
         let existing: u64 = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
@@ -461,6 +526,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn parse_repo_url_handles_repo_tree_and_resolve_urls() {
+        let r = parse_repo_url("https://huggingface.co/ggml-org/embeddinggemma-2-GGUF").unwrap();
+        assert_eq!(r.base, "https://huggingface.co");
+        assert_eq!(r.repo, "ggml-org/embeddinggemma-2-GGUF");
+        assert_eq!(r.revision, None);
+        let r = parse_repo_url("https://hf-mirror.com/org/repo/tree/main/").unwrap();
+        assert_eq!(r.base, "https://hf-mirror.com");
+        assert_eq!(r.repo, "org/repo");
+        assert_eq!(r.revision.as_deref(), Some("main"));
+        let r = parse_repo_url("http://127.0.0.1:8080/org/repo/resolve/abc/model.onnx").unwrap();
+        assert_eq!(r.base, "http://127.0.0.1:8080");
+        assert_eq!(r.repo, "org/repo");
+        assert_eq!(r.revision.as_deref(), Some("abc"));
+        let r = parse_repo_url("https://host:8443/o/r/resolve/abc/x").unwrap();
+        assert_eq!(r.base, "https://host:8443");
+        assert_eq!(r.repo, "o/r");
+        assert_eq!(r.revision.as_deref(), Some("abc"));
+        assert!(parse_repo_url("ftp://host/o/r").is_err());
+        assert!(parse_repo_url("https://huggingface.co/only-one").is_err());
+        assert!(parse_repo_url("not a url").is_err());
+    }
+
+    #[test]
+    fn model_state_in_checks_files_directly_and_honours_override_folder() {
+        let d = tempfile::tempdir().unwrap();
+        let custom = d.path().join("my-rerank");
+        std::fs::create_dir_all(&custom).unwrap();
+        let files = spec("rerank").unwrap().files;
+        assert_eq!(model_state_in(&custom, "rerank"), ModelState::Missing);
+        // one file present -> partial
+        std::fs::write(
+            custom.join(files[0].local),
+            vec![0u8; files[0].size as usize],
+        )
+        .unwrap();
+        assert_eq!(model_state_in(&custom, "rerank"), ModelState::Partial);
+        // all manifest files present in the custom folder -> ready
+        for f in &files[1..] {
+            std::fs::write(custom.join(f.local), vec![0u8; f.size as usize]).unwrap();
+        }
+        assert_eq!(model_state_in(&custom, "rerank"), ModelState::Ready);
+    }
+
+    #[test]
     fn default_embedding_model_is_the_gguf_llama_cpp_one() {
         assert_eq!(MODELS[0].id, "embed-gguf");
         assert_eq!(spec("embed").unwrap().id, "embed");
@@ -578,8 +687,10 @@ mod tests {
         let mut last = (0usize, 0u64, 0u64);
         download(
             &format!("http://127.0.0.1:{port}"),
-            d.path(),
+            &model_dir(d.path(), &spec.id),
             &spec,
+            None,
+            None,
             |i, done, total| last = (i, done, total),
             || false,
         )
@@ -599,8 +710,10 @@ mod tests {
         let mut seen = std::collections::HashSet::new();
         download(
             &format!("http://127.0.0.1:{port}"),
-            d.path(),
+            &model_dir(d.path(), &spec.id),
             &spec,
+            None,
+            None,
             |i, _, _| {
                 seen.insert(i);
             },
@@ -633,8 +746,10 @@ mod tests {
         // unreachable server -> error, and nothing written
         let r = rt.block_on(download(
             "http://127.0.0.1:1",
-            d.path(),
+            &model_dir(d.path(), &spec.id),
             &spec,
+            None,
+            None,
             |_, _, _| {},
             || false,
         ));
@@ -653,7 +768,13 @@ mod tests {
         }
         assert!(matches!(model_state(d.path(), "asr"), ModelState::Ready));
         // an empty gunzipped file is invalid
-        std::fs::write(d.path().join("tinyasr").join(spec("asr").unwrap().files[0].local), b"").unwrap();
+        std::fs::write(
+            d.path()
+                .join("tinyasr")
+                .join(spec("asr").unwrap().files[0].local),
+            b"",
+        )
+        .unwrap();
         assert!(matches!(
             model_state(d.path(), "asr"),
             ModelState::Invalid(_)
