@@ -160,12 +160,12 @@ sequenceDiagram
     loop per 2 MB chunk (3 parallel workers)
         P->>G: POST /fs.Files/UploadChunk (gRPC-Web frame)
         G->>S: upload_chunk(device, upload_id, offset, final)
-        S->>F: append to .tmp/<upload_id>
+        S->>F: append to .tmp/{upload_id}
         S-->>G: {received, done}
         G-->>P: reply frame + grpc-status trailer
     end
     G->>S: record() — hash, dedupe, move file
-    S->>F: devices/<slug>/files/<sha12>_<name>
+    S->>F: devices/{slug}/files/{sha12}_{name}
     S->>F: append received.jsonl
     S-->>G: {stored_as, duplicate}
     G-->>P: 200 OK
