@@ -55,6 +55,19 @@ to install on the phone, nothing goes through the cloud.
 - **Duplicates** — the same photo uploaded again from any device or account is
   detected by SHA-256 and reported instead of stored twice.
 - **Bin** — deleted files stay restorable for 30 days, then are removed.
+- **Daily memory reels** — each day the library is gathered into up to 3 themed
+  reels (photos + videos, captioned "Saturday · Beach trip") that play as a
+  fullscreen story on the phone: tap/swipe through items, mute or pick music
+  (uploaded audio or the suggested catalogue), save an item to the phone, or
+  remove it from this and future reels (Undo restores it). Music comes from
+  uploaded audio or `assets/reels-music.json` (downloaded once on the computer
+  when picked); MP4 export is an extra when `ffmpeg` is installed. Shared family
+  library across all accounts.
+
+  > **Reels music catalogue:** the bundled `assets/reels-music.json` ships with
+  > placeholder tracks whose `url` fields are empty, so nothing is suggested until
+  > the owner fills in verified CC0/public-domain audio URLs (each track has a
+  > `note` telling you what to put there). Uploaded audio works out of the box.
 - **Desktop app** — single-click shell for the computer: start/stop the server,
   pick the storage folder, QR code to open the phone page, import files by
   drag-drop, browse/duplicates/bin, certificate status and renewal.
@@ -100,6 +113,8 @@ Other ways to run:
 | `--models-dir DIR` | app data `PhotoSync/models` | AI search models folder (can point at an external folder) |
 | `--hf-base-url URL` | `https://huggingface.co` | Model download host/mirror (overrides `sources.json`; env `FILESERVER_HF_BASE_URL`) |
 | `--no-search` | off | Disable the AI search engine (filename-only search) |
+| `--no-reels` | off | Disable daily memory reels (`/api/reels*` answers `reels disabled`) |
+| `--reels-dir DIR` | `<dest>/reels` | Reels storage folder (index, memory, cached music) |
 
 AI search environment variables: `FILESERVER_EMBED_BACKEND=gguf|onnx` forces the
 embedding backend (default: llama.cpp GGUF when installed, else ONNX),
@@ -164,8 +179,10 @@ the model is installed.
    speed and per-file rows appear live with a **Cancel** button on active files.
    Pause stops after the current chunk and **Resume** continues without
    re-sending anything already uploaded; a dropped connection resumes the same way.
-5. Switch to **Files**, **Duplicates** or **Bin** below to browse what is on the
-   computer. Tap a file to open the viewer/editor.
+5. Switch to **Files**, **Duplicates**, **Bin** or **Reels** below to browse
+   what is on the computer. Tap a file to open the viewer/editor; in **Reels**
+   tap a reel to play it as a story, **♫ Music** to pick a track, **Save** to
+   keep an item, **Remove** to hide it from this and future reels.
 
 **Install and Share**: the page is a PWA — on Android Chrome use *Add to Home
 screen / Install app*; on Android you can also share photos from the Gallery to

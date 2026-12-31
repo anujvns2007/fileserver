@@ -1,7 +1,7 @@
 # Daily Memory Reels — Design & Requirements
 
 Date: 2026-12-31
-Status: Reviewed (builder check done) — awaiting approval
+Status: Approved — implemented 2026-12-31 (see the plan's Task 9 report; real-device checks pending)
 
 ## 1. Intent
 

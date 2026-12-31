@@ -1,0 +1,50 @@
+{
+  "note": "Bundled reels music catalogue. Replace each empty url with a verified CC0 / public-domain direct audio URL (mp3/m4a/wav/ogg), and update artist/license to match the chosen track. Entries with an empty url are skipped by the server, so nothing is ever downloaded until the owner fills them in.",
+  "tracks": [
+    {
+      "id": "sunny-steps",
+      "title": "Sunny Steps",
+      "artist": "Artist TBD",
+      "license": "CC0",
+      "url": "",
+      "duration": 45,
+      "tags": ["upbeat", "happy", "morning"]
+    },
+    {
+      "id": "slow-morning",
+      "title": "Slow Morning",
+      "artist": "Artist TBD",
+      "license": "CC0",
+      "url": "",
+      "duration": 60,
+      "tags": ["calm", "morning", "relaxed"]
+    },
+    {
+      "id": "playful-breeze",
+      "title": "Playful Breeze",
+      "artist": "Artist TBD",
+      "license": "CC0",
+      "url": "",
+      "duration": 50,
+      "tags": ["playful", "kids", "happy"]
+    },
+    {
+      "id": "golden-memories",
+      "title": "Golden Memories",
+      "artist": "Artist TBD",
+      "license": "CC0",
+      "url": "",
+      "duration": 70,
+      "tags": ["nostalgic", "calm", "evening"]
+    },
+    {
+      "id": "open-road",
+      "title": "Open Road",
+      "artist": "Artist TBD",
+      "license": "CC0",
+      "url": "",
+      "duration": 55,
+      "tags": ["travel", "upbeat", "adventure"]
+    }
+  ]
+}
