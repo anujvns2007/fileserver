@@ -26,6 +26,22 @@
     --shadow: 0 1px 2px rgba(20,27,45,.05), 0 8px 24px rgba(20,27,45,.06);
     --shadow-lg: 0 12px 40px rgba(20,27,45,.14);
   }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0e1322; --bg-2: #131a2e; --card: #18203a; --card-2: #1d2644;
+      --ink: #e8ecf8; --muted: #9aa6c4; --line: #2b3557;
+      --accent: #8b8cff; --accent-2: #a78bfa; --accent-soft: #232b52; --accent-ink: #0e1322;
+      --ok: #4ade80; --ok-soft: #12301f; --bad: #fca5a5; --bad-soft: #3a1a1a;
+      --shadow: 0 1px 2px rgba(0,0,0,.3), 0 8px 24px rgba(0,0,0,.35);
+      --shadow-lg: 0 12px 40px rgba(0,0,0,.55);
+    }
+    body { background: linear-gradient(180deg, var(--bg) 0%, var(--bg-2) 100%); }
+    .mchip, .iconbtn, .vbox, .vclose, .binrow .btn-del, .btn-ghost, .segbtn.on { background: var(--card); }
+    .vbody pre, .vbody iframe { background: #10162a; color: var(--ink); }
+    .toast { background: #e8ecf8; color: #0e1322; }
+    .bar { background: #26304f; }
+    .step { background: #e8ecf8; color: #0e1322; }
+  }
   * { box-sizing: border-box; }
   html, body { margin: 0; }
   body {
@@ -211,6 +227,16 @@
   .binrow .btn-ghost { flex: 1; min-height: 40px; font-size: 13px; }
   .binrow .btn-del { flex: 1; min-height: 40px; font-size: 13px; font-weight: 600; border: 1.5px solid #f3c4c4; background: #fff; border-radius: 12px; color: var(--bad, #b91c1c); }
 
+  .offbar { background: var(--bad-soft); color: var(--bad); border: 1.5px solid var(--bad); border-radius: 12px; padding: 10px 12px; font-size: 13px; font-weight: 600; margin-bottom: 10px; display: flex; align-items: center; gap: 8px; justify-content: space-between; }
+  .offbar button { border: 1.5px solid currentColor; border-radius: 9px; padding: 6px 12px; font-weight: 650; font-size: 12px; background: transparent; color: inherit; min-height: 36px; }
+  .bulkbar { display: none; align-items: center; gap: 8px; padding: 8px 10px; background: var(--accent-soft); border-radius: 12px; margin-bottom: 8px; flex-wrap: wrap; }
+  .bulkbar.on { display: flex; }
+  .bulkbar .btn-del { border: 1.5px solid #f3c4c4; background: #fff; border-radius: 10px; color: var(--bad, #b91c1c); padding: 7px 11px; font-weight: 650; font-size: 12px; min-height: 36px; }
+  .bulkbar .btn-ghost { padding: 7px 11px; font-size: 12px; min-height: 36px; }
+  .filehead .selchk { width: 22px; height: 22px; accent-color: var(--accent); flex: none; }
+  .librow { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
+  .librow input[type=search] { flex: 1; min-width: 0; padding: 9px 12px; border: 1.5px solid var(--line); border-radius: 10px; font: inherit; font-size: 13px; background: var(--card); color: var(--ink); min-height: 40px; }
+  .librow select { padding: 9px 8px; border: 1.5px solid var(--line); border-radius: 10px; font: inherit; font-size: 12px; background: var(--card); color: var(--ink); min-height: 40px; }
   .mfilters { display: flex; gap: 6px; overflow-x: auto; padding: 2px 0 6px; scrollbar-width: none; }
   .mfilters::-webkit-scrollbar { display: none; }
   .mchip { flex: none; border: 1.5px solid var(--line); background: #fff; border-radius: 999px; padding: 7px 11px; font-size: 12px; font-weight: 650; color: var(--muted); min-height: 34px; display: inline-flex; align-items: center; gap: 5px; }
@@ -263,6 +289,7 @@
     <h1><span class="brandmark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg></span> Photo Sync</h1>
     <span class="dev"><b id="devName">—</b><span id="transportBadge" class="badge">checking…</span></span>
   </header>
+  <div class="offbar" id="offlineBar" role="alert" style="display:none">Can’t reach the computer — same Wi‑Fi? <button id="offlineRetry">Retry</button></div>
 
   <div class="section-label">This device</div>
   <div class="grid" id="statGrid">
@@ -311,6 +338,21 @@
     </div>
     <div class="mfilters" id="mKindFilters"></div>
     <div class="mfilters" id="mUserFilters"></div>
+    <div class="librow" id="libTools">
+      <input type="search" id="mSearch" placeholder="Search files…" aria-label="Search files">
+      <select id="mSort" aria-label="Sort files">
+        <option value="newest">Newest</option>
+        <option value="oldest">Oldest</option>
+        <option value="name">Name</option>
+        <option value="largest">Largest</option>
+      </select>
+      <button class="iconbtn" id="mSelectBtn" aria-label="Select files" title="Select">☑</button>
+    </div>
+    <div class="bulkbar" id="bulkBar">
+      <span class="grow" id="bulkCount">0 selected</span>
+      <button class="btn-ghost" id="bulkCancel">Cancel</button>
+      <button class="btn-del" id="bulkDelete">Delete to Bin</button>
+    </div>
     <div class="files" id="files"><div class="empty">Loading…</div></div>
   </div>
 
@@ -547,8 +589,8 @@
       await walk(dir, src.exts, files, 0);
       if (!files.length) { toast(`No matching files in “${dir.name}”`); return; }
       addFiles(src.key, files, dir.name, src.exts);
-      log(`Scanned ${src.label}: ${files.length} file(s) from “${dir.name}”`);
-      toast(`Found ${files.length} file(s) in ${src.label}`);
+      log(`Scanned ${src.label}: ${files.length} file${files.length === 1 ? "" : "s"} from “${dir.name}”`);
+      toast(`Found ${files.length} file${files.length === 1 ? "" : "s"} in ${src.label}`);
     } catch (e) {
       if (e && e.name === "AbortError") return;
       log(`Scan failed for ${src.label}: ${e.name}: ${e.message}`, "bad");
@@ -584,8 +626,8 @@
       });
       if (!files.length) { toast("No matching files in that selection"); return; }
       addFiles(src.key, files, src.label, src.exts);
-      log(`Picked ${src.label}: ${files.length} file(s)`);
-      toast(`Found ${files.length} file(s) in ${src.label}`);
+      log(`Picked ${src.label}: ${files.length} file${files.length === 1 ? "" : "s"}`);
+      toast(`Found ${files.length} file${files.length === 1 ? "" : "s"} in ${src.label}`);
     });
     document.body.appendChild(inp);
     inp.click();
@@ -599,8 +641,8 @@
       await walk(dir, null, files, 0);
       if (!files.length) { toast(`No files in “${dir.name}”`); return; }
       addFiles("custom-" + dir.name, files, dir.name, null);
-      log(`Scanned folder “${dir.name}”: ${files.length} file(s)`);
-      toast(`Found ${files.length} file(s)`);
+      log(`Scanned folder “${dir.name}”: ${files.length} file${files.length === 1 ? "" : "s"}`);
+      toast(`Found ${files.length} file${files.length === 1 ? "" : "s"}`);
     } catch (e) {
       if (e && e.name === "AbortError") return;
       log(`Scan failed: ${e.name}: ${e.message}`, "bad");
@@ -694,7 +736,7 @@
       $("statSpeed").textContent = "—";
       $("barFill").style.width = "0%";
       renderQueueList();
-      $("nowText").textContent = q.length ? `${q.length} file(s) ready — ${fmtSize(state.totalBytes)}` : "Pick a source above to begin.";
+      $("nowText").textContent = q.length ? `${q.length} files ready — ${fmtSize(state.totalBytes)}` : "Pick a source above to begin.";
       $("startBtn").disabled = q.length === 0;
       $("startBtn").textContent = q.length ? `Start sync (${q.length})` : "Start sync";
     }
@@ -1008,7 +1050,7 @@
     $("stopBtn").style.display = "";
     $("stopBtn").textContent = "Pause";
     renderSources(); renderFilters();
-    log(`Sync started: ${queue.length} file(s), ${fmtSize(state.totalBytes)} via ${useGrpc ? "gRPC-Web" : "HTTP"}`);
+    log(`Sync started: ${queue.length} file${queue.length === 1 ? "" : "s"}, ${fmtSize(state.totalBytes)} via ${useGrpc ? "gRPC-Web" : "HTTP"}`);
 
     const existing = new Map();
     try {
@@ -1123,20 +1165,26 @@
     return fileUrl(it, it.device || state.device, inline);
   }
 
-  function closeViewer() {
+  let viewerFromHistory = false;
+  function closeViewer(fromPop) {
     const b = $("vBody");
     b.querySelectorAll("video").forEach((v) => { try { v.pause(); v.src = ""; } catch (e) {} });
     $("vOverlay").classList.remove("on");
     b.innerHTML = ""; $("vFoot").innerHTML = "";
+    if (!fromPop && viewerFromHistory && history.state && history.state.viewer) { viewerFromHistory = false; history.back(); }
+    viewerFromHistory = false;
   }
-  $("vClose").onclick = closeViewer;
-  $("vOverlay").onclick = (e) => { if (e.target === $("vOverlay")) closeViewer(); };
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeViewer(); });
+  window.addEventListener("popstate", () => { if ($("vOverlay").classList.contains("on")) closeViewer(true); });
+  $("vClose").onclick = () => closeViewer(false);
+  $("vOverlay").onclick = (e) => { if (e.target === $("vOverlay")) closeViewer(false); };
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeViewer(false); });
 
   async function openFileViewer(it) {
     $("vName").textContent = it.name;
     $("vMeta").textContent = `${fmtSize(it.size)} · ${it.category} · ${it.received || ""}`;
     $("vOverlay").classList.add("on");
+    try { history.pushState({ viewer: true }, ""); viewerFromHistory = true; } catch (e) {}
+    $("vClose").focus();
     const body = $("vBody"), foot = $("vFoot");
     body.innerHTML = ""; foot.innerHTML = "";
     const dl = `<a href="${viewUrl(it, false)}" download="${escapeHtml(it.name)}">Download</a>`;
@@ -1172,6 +1220,21 @@
   let filesTab = "files";
   let mKind = "all";
   let mUser = "all";
+  let mQuery = "";
+  let mSort = "newest";
+  let mShown = 100;
+  let selectMode = false;
+  const selected = new Set(); // stored_as|device
+  const selKey = (it) => (it.device || state.slug || state.device) + "|" + it.stored_as;
+  function updateBulkBar() {
+    const on = selectMode && filesTab === "files";
+    $("bulkBar").classList.toggle("on", on);
+    $("bulkCount").textContent = `${selected.size} selected`;
+    $("bulkDelete").disabled = !selected.size;
+    $("bulkDelete").textContent = `Delete to Bin (${selected.size})`;
+    $("mSelectBtn").classList.toggle("on", selectMode);
+  }
+  function exitSelect() { selectMode = false; selected.clear(); updateBulkBar(); }
   const M_KINDS = [
     { key: "all", label: "All", match: () => true },
     { key: "photos", label: "Photos", match: (n) => isViewImg(n) },
@@ -1187,6 +1250,7 @@
       el.classList.toggle("on", tab === key);
       el.setAttribute("aria-selected", String(tab === key));
     }
+    updateBulkBar();
     if (tab === "dupes") refreshDuplicates();
     else if (tab === "bin") refreshBin();
     else refreshFiles();
@@ -1324,17 +1388,27 @@
         uf.appendChild(b);
       }
       if (mUser !== "all") items = items.filter((it) => it.device === mUser);
+      const q = mQuery.trim().toLowerCase();
+      if (q) items = items.filter((it) => (it.name || "").toLowerCase().includes(q) || (it.device || "").toLowerCase().includes(q));
+      const rk = (it) => it.received || "";
+      items = items.slice().sort((a, b) => mSort === "name" ? (a.name || "").localeCompare(b.name || "") : mSort === "largest" ? (b.size || 0) - (a.size || 0) : mSort === "oldest" ? rk(a).localeCompare(rk(b)) : rk(b).localeCompare(rk(a)));
       if (!items.length) {
-        box.innerHTML = `<div class="empty">${allItems.length ? "No files match this filter." : "Nothing received yet. Pick a source above."}</div>`;
+        const filtered = !!(q || mKind !== "all" || mUser !== "all");
+        box.innerHTML = `<div class="empty">${allItems.length && filtered ? 'No files match. <button class="linkbtn" id="clearFilters">Clear filters</button>' : "Nothing received yet — pick a source above."}</div>`;
+        const cf = $("clearFilters");
+        if (cf) cf.onclick = () => { mQuery = ""; $("mSearch").value = ""; mKind = "all"; mUser = "all"; exitSelect(); refreshFiles(); };
+        updateBulkBar();
         return;
       }
+      const total = items.reduce((s, it) => s + (it.size || 0), 0);
+      const allCount = items.length;
+      const page = items.slice(0, mShown);
+      box.innerHTML = "";
       const head = document.createElement("div");
       head.className = "empty";
-      const total = items.reduce((s, it) => s + (it.size || 0), 0);
-      head.textContent = `${items.length} file(s) · ${fmtSize(total)} — tap to open`;
-      box.innerHTML = "";
+      head.textContent = `${allCount} file${allCount === 1 ? "" : "s"} · ${fmtSize(total)} — tap to open`;
       box.appendChild(head);
-      for (const it of items) {
+      for (const it of page) {
         const dev = it.device || state.slug || state.device;
         const row = document.createElement("div");
         row.className = "filehead";
@@ -1355,21 +1429,81 @@
         const meta = document.createElement("div");
         meta.className = "meta"; meta.textContent = `${fmtSize(it.size)} · ${it.category} · ${it.received} · ${dev}`;
         mid.append(nm, meta);
+        if (selectMode) {
+          const chk = document.createElement("input");
+          chk.type = "checkbox"; chk.className = "selchk"; chk.checked = selected.has(selKey(it));
+          chk.setAttribute("aria-label", "Select " + it.name);
+          chk.onclick = (ev) => ev.stopPropagation();
+          chk.onchange = () => { if (chk.checked) selected.add(selKey(it)); else selected.delete(selKey(it)); updateBulkBar(); };
+          row.prepend(chk);
+        }
         row.append(th, mid);
-        const a = document.createElement("a");
-        a.href = fileUrl(it, dev, false);
-        a.textContent = "Get";
-        a.setAttribute("download", it.name);
-        a.style.cssText = "color:var(--accent);font-weight:700;font-size:13px;padding:10px 8px;min-height:44px;display:inline-flex;align-items:center;text-decoration:none";
-        a.onclick = (ev) => ev.stopPropagation();
-        row.appendChild(a);
-        row.onclick = () => openFileViewer({ ...it, device: dev });
+        if (!selectMode) {
+          const a = document.createElement("a");
+          a.href = fileUrl(it, dev, false);
+          a.textContent = "Get";
+          a.setAttribute("download", it.name);
+          a.style.cssText = "color:var(--accent);font-weight:700;font-size:13px;padding:10px 8px;min-height:44px;display:inline-flex;align-items:center;text-decoration:none";
+          a.onclick = (ev) => ev.stopPropagation();
+          row.appendChild(a);
+        }
+        row.onclick = () => {
+          if (selectMode) {
+            const k = selKey(it);
+            if (selected.has(k)) selected.delete(k); else selected.add(k);
+            const chk = row.querySelector(".selchk"); if (chk) chk.checked = selected.has(k);
+            updateBulkBar();
+            return;
+          }
+          openFileViewer({ ...it, device: dev });
+        };
         box.appendChild(row);
       }
+      if (items.length > page.length) {
+        const more = document.createElement("button");
+        more.className = "btn-ghost";
+        more.style.cssText = "width:100%;margin-top:8px";
+        more.textContent = `Load more (${items.length - page.length} remaining)`;
+        more.onclick = () => { mShown += 100; refreshFiles(); };
+        box.appendChild(more);
+      }
+      updateBulkBar();
     } catch (e) {
+      setOffline(true);
       box.innerHTML = `<div class="empty">Could not load: ${escapeHtml(e.message)}</div>`;
     }
   }
+
+  // ---------- offline banner + bulk actions + paging ----------
+  let offline = false;
+  function setOffline(on) { if (offline === on) return; offline = on; $("offlineBar").style.display = on ? "" : "none"; }
+  $("offlineRetry").onclick = () => { checkHealth(); if (filesTab === "files") refreshFiles(); };
+  async function checkHealth() {
+    try {
+      const r = await fetch("/api/health?t=" + Date.now(), { cache: "no-store" });
+      setOffline(!r.ok);
+    } catch (e) { setOffline(true); }
+  }
+  setInterval(() => { if (document.visibilityState === "visible" && !$("login").offsetParent) checkHealth(); }, 15000);
+  $("mSearch").addEventListener("input", () => { mQuery = $("mSearch").value; mShown = 100; refreshFiles(); });
+  $("mSort").addEventListener("change", () => { mSort = $("mSort").value; mShown = 100; refreshFiles(); });
+  $("mSelectBtn").onclick = () => { if (filesTab !== "files") setFilesTab("files"); selectMode = !selectMode; if (!selectMode) selected.clear(); refreshFiles(); };
+  $("bulkCancel").onclick = () => { exitSelect(); refreshFiles(); };
+  $("bulkDelete").onclick = async () => {
+    if (!selected.size) return;
+    const btn = $("bulkDelete");
+    const names = [...selected].map((k) => k.split("|")[1]);
+    btn.disabled = true; btn.textContent = "Moving to Bin…";
+    try {
+      const r = await fetch("/api/bin", { method: "POST", headers: { "Content-Type": "application/json", "X-Device": encodeURIComponent(state.device) }, body: JSON.stringify({ names }) });
+      const j = await r.json();
+      const moved = (j.moved || []).length;
+      toast(moved ? `Moved ${moved} to Bin — restorable for 30 days` : "Nothing moved");
+      exitSelect();
+      refreshFiles();
+      refreshBinBadge();
+    } catch (e) { toast("Delete failed: " + e.message); btn.disabled = false; updateBulkBar(); }
+  };
 
   // ---------- wire up ----------
   function init() {

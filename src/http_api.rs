@@ -129,7 +129,7 @@ pub fn router(state: AppState) -> Router {
                 .push(Router::with_path("api/admin/save").post(admin_save_handler))
                 .push(Router::with_path("api/admin/import").post(admin_import_handler))
                 .push(Router::with_path("api/files/{name}").delete(delete_file_handler))
-                .push(Router::with_path("api/bin").get(bin_list_handler))
+                .push(Router::with_path("api/bin").get(bin_list_handler).post(bin_bulk_delete_handler))
                 .push(Router::with_path("api/bin/{id}/restore").post(bin_restore_handler))
                 .push(Router::with_path("api/bin/{id}").delete(bin_purge_handler))
                 .push(Router::with_path("api/bin/{id}/preview").get(bin_preview_handler))
@@ -749,6 +749,25 @@ async fn bin_purge_handler(req: &mut Request, depot: &mut Depot, res: &mut Respo
     } else {
         json_resp(res, StatusCode::NOT_FOUND, json!({"ok": false, "error": "not found in bin"}))
     }
+}
+
+#[handler]
+#[handler]
+async fn bin_bulk_delete_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let (slug, _store) = match device_from(req, depot) {
+        Some(x) => x,
+        None => return json_resp(res, StatusCode::BAD_REQUEST, json!({"ok": false, "error": "unknown device"})),
+    };
+    let body = req.payload_with_max_size(1024 * 1024).await.cloned().unwrap_or_default();
+    let v: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let names: Vec<String> = v["names"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
+    let st = state(depot);
+    let mut moved = Vec::new();
+    let mut failed = Vec::new();
+    for n in names {
+        if st.store().delete_file(&slug, &n) { moved.push(n); } else { failed.push(n); }
+    }
+    json_resp(res, StatusCode::OK, json!({"ok": true, "moved": moved, "failed": failed}))
 }
 
 #[handler]
