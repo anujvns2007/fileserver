@@ -16,6 +16,7 @@ use crate::store::{ChunkOutcome, LoginError, Store};
 pub struct AppState {
     pub store: Arc<Store>,
     pub index_path: PathBuf,
+    pub search: Option<Arc<crate::search::SearchEngine>>,
 }
 
 impl AppState {
@@ -134,6 +135,13 @@ pub fn router(state: AppState) -> Router {
                 .push(Router::with_path("api/server/info").get(server_info_handler))
                 .push(Router::with_path("api/admin/files").get(admin_files_handler))
                 .push(Router::with_path("api/qr").get(qr_handler))
+                .push(Router::with_path("api/search").get(search_handler))
+                .push(Router::with_path("api/search/voice").post(search_voice_handler))
+                .push(Router::with_path("api/search/status").get(search_status_handler))
+                .push(Router::with_path("api/search/models").get(search_models_handler))
+                .push(Router::with_path("api/search/models/{id}/download").post(search_model_download_handler))
+                .push(Router::with_path("api/search/models/{id}").delete(search_model_remove_handler))
+                .push(Router::with_path("api/search/reindex").post(search_reindex_handler))
                 .push(Router::with_path("api/admin/save").post(admin_save_handler))
                 .push(Router::with_path("api/admin/import").post(admin_import_handler))
                 .push(Router::with_path("api/files/{name}").delete(delete_file_handler))
@@ -355,14 +363,17 @@ async fn upload_handler(req: &mut Request, depot: &mut Depot, res: &mut Response
         file.size as i64,
         &file.content_type,
     ) {
-        Ok(r) => json_resp(
+        Ok(r) => {
+            notify_indexed(st, &slug, &r);
+            json_resp(
             res,
             StatusCode::OK,
             json!({
                 "ok": true, "hash": r.hash, "name": file.filename, "size": file.size,
                 "duplicate": r.duplicate, "stored_as": r.stored_as, "category": category, "source": source,
             }),
-        ),
+        )
+        },
         Err(e) => json_resp(
             res,
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -572,6 +583,15 @@ fn is_loopback(req: &Request) -> bool {
     req.remote_addr().ip().map(|ip| ip.is_loopback()).unwrap_or(false)
 }
 
+/// Queue a newly stored file for background indexing (no-op for duplicates).
+fn notify_indexed(st: &AppState, slug: &str, r: &crate::store::RecordResult) {
+    if !r.duplicate {
+        if let Some(e) = &st.search {
+            e.enqueue(slug, &r.stored_as, &r.hash);
+        }
+    }
+}
+
 #[handler]
 async fn duplicates_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let st = state(depot);
@@ -708,7 +728,7 @@ async fn admin_import_handler(req: &mut Request, depot: &mut Depot, res: &mut Re
     let name = file.filename.clone();
     let mime = mime_for_name(&name);
     match st.store().record(&slug, &file.tmp_path, file.sha256.clone(), &name, "imported", "desktop", file.size as i64, mime) {
-        Ok(r) => json_resp(res, StatusCode::OK, json!({"ok": true, "hash": r.hash, "duplicate": r.duplicate, "stored_as": r.stored_as, "size": file.size})),
+        Ok(r) => { notify_indexed(st, &slug, &r); json_resp(res, StatusCode::OK, json!({"ok": true, "hash": r.hash, "duplicate": r.duplicate, "stored_as": r.stored_as, "size": file.size})) }, 
         Err(e) => json_resp(res, StatusCode::INTERNAL_SERVER_ERROR, json!({"ok": false, "error": e.to_string()})),
     }
 }
@@ -740,7 +760,7 @@ async fn admin_save_handler(req: &mut Request, depot: &mut Depot, res: &mut Resp
     }
     let hash = crate::store::sha256_hex(&data);
     match st.store().record(&slug, &tmp, hash.clone(), name, category, "desktop-edit", data.len() as i64, mime) {
-        Ok(r) => json_resp(res, StatusCode::OK, json!({"ok": true, "hash": r.hash, "duplicate": r.duplicate, "stored_as": r.stored_as, "size": data.len()})),
+        Ok(r) => { notify_indexed(st, &slug, &r); json_resp(res, StatusCode::OK, json!({"ok": true, "hash": r.hash, "duplicate": r.duplicate, "stored_as": r.stored_as, "size": data.len()})) }, 
         Err(e) => json_resp(res, StatusCode::INTERNAL_SERVER_ERROR, json!({"ok": false, "error": e.to_string()})),
     }
 }
@@ -785,7 +805,14 @@ async fn bin_restore_handler(req: &mut Request, depot: &mut Depot, res: &mut Res
     let id = req.param::<String>("id").unwrap_or_default();
     let st = state(depot);
     match st.store().restore_bin(&id) {
-        Some(slug) => json_resp(res, StatusCode::OK, json!({"ok": true, "device": slug})),
+        Some(slug) => {
+            if let Some(e) = &st.search {
+                for entry in st.store().list(&slug) {
+                    e.enqueue(&slug, &entry.stored_as, &entry.hash);
+                }
+            }
+            json_resp(res, StatusCode::OK, json!({"ok": true, "device": slug}))
+        }
         None => json_resp(res, StatusCode::NOT_FOUND, json!({"ok": false, "error": "not found in bin"})),
     }
 }
@@ -1099,6 +1126,11 @@ async fn grpc_upload_chunk(req: &mut Request, depot: &mut Depot, res: &mut Respo
             hash,
             received,
         }) => {
+            if !duplicate {
+                if let Some(e) = &st.search {
+                    e.enqueue(&slug, &stored_as, &hash);
+                }
+            }
             let reply = pfs::UploadChunkReply {
                 ok: true,
                 done: true,
@@ -1200,4 +1232,158 @@ async fn grpc_unknown(req: &mut Request, res: &mut Response) {
     tokio::spawn(async move {
         let _ = tx.send_trailers(trailers).await;
     });
+}
+
+// ---------------------------------------------------------------------------
+// AI search endpoints
+// ---------------------------------------------------------------------------
+
+/// Resolve the caller's filters from query params (`device` or `all=1`, `kind`).
+fn search_filters(req: &Request, st: &AppState, device_from_header: bool) -> Result<crate::search::rank::Filters, (StatusCode, String)> {
+    let q = req.uri().query().map(urllib::parse_query).unwrap_or_default();
+    let want_all = q.get("all").map(|v| v == "1").unwrap_or(false);
+    let device = if device_from_header {
+        req.headers().get("x-device").and_then(|v| v.to_str().ok()).map(urlencoding_decode).unwrap_or_default()
+    } else {
+        q.get("device").cloned().unwrap_or_default()
+    };
+    let mut f = crate::search::rank::Filters { device: None, kind: q.get("kind").cloned(), visible: crate::search::visible_hashes(st.store()) };
+    if !want_all {
+        if device.is_empty() {
+            return Err((StatusCode::BAD_REQUEST, "missing device".into()));
+        }
+        match st.store().slug_for_device(&device) {
+            Some(slug) => f.device = Some(slug),
+            None => return Err((StatusCode::BAD_REQUEST, "unknown device".into())),
+        }
+    }
+    Ok(f)
+}
+
+#[handler]
+async fn search_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let st = state(depot);
+    let Some(engine) = &st.search else {
+        return json_resp(res, StatusCode::OK, json!({"ok": true, "mode": "disabled", "results": [], "models_missing": ["embed", "rerank", "asr"]}));
+    };
+    let q = req.uri().query().map(urllib::parse_query).unwrap_or_default();
+    let query = q.get("q").cloned().unwrap_or_default();
+    let limit = q.get("limit").and_then(|v| v.parse::<usize>().ok()).unwrap_or(30);
+    let filters = match search_filters(req, st, false) {
+        Ok(f) => f,
+        Err((code, msg)) => return json_resp(res, code, json!({"ok": false, "error": msg})),
+    };
+    let engine = Arc::clone(engine);
+    match tokio::task::spawn_blocking(move || engine.search(&query, filters, limit)).await {
+        Ok(v) => {
+            let status = if v["ok"] == false { StatusCode::INTERNAL_SERVER_ERROR } else { StatusCode::OK };
+            json_resp(res, status, v)
+        }
+        Err(e) => json_resp(res, StatusCode::INTERNAL_SERVER_ERROR, json!({"ok": false, "error": e.to_string()})),
+    }
+}
+
+#[handler]
+async fn search_voice_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let st = state(depot);
+    let ct = req.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    if !ct.starts_with("audio/wav") {
+        return json_resp(res, StatusCode::BAD_REQUEST, json!({"ok": false, "error": "expected audio/wav"}));
+    }
+    let body = req.payload_with_max_size(2 * 1024 * 1024).await.cloned().unwrap_or_default();
+    if body.len() > 2 * 1024 * 1024 {
+        return json_resp(res, StatusCode::PAYLOAD_TOO_LARGE, json!({"ok": false, "error": "audio clip too large (max 2 MB)"}));
+    }
+    let Some(engine) = &st.search else {
+        return json_resp(res, StatusCode::SERVICE_UNAVAILABLE, json!({"ok": false, "error": "search disabled"}));
+    };
+    let q = req.uri().query().map(urllib::parse_query).unwrap_or_default();
+    let limit = q.get("limit").and_then(|v| v.parse::<usize>().ok()).unwrap_or(30);
+    let filters = match search_filters(req, st, false) {
+        Ok(f) => f,
+        Err((code, msg)) => return json_resp(res, code, json!({"ok": false, "error": msg})),
+    };
+    let engine = Arc::clone(engine);
+    match tokio::task::spawn_blocking(move || engine.voice_search(&body, filters, limit)).await {
+        Ok(Ok(v)) => json_resp(res, StatusCode::OK, v),
+        Ok(Err((code, msg))) => {
+            let status = StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+            json_resp(res, status, json!({"ok": false, "error": msg}))
+        }
+        Err(e) => json_resp(res, StatusCode::INTERNAL_SERVER_ERROR, json!({"ok": false, "error": e.to_string()})),
+    }
+}
+
+#[handler]
+async fn search_status_handler(depot: &mut Depot, res: &mut Response) {
+    let st = state(depot);
+    match &st.search {
+        Some(e) => json_resp(res, StatusCode::OK, e.status()),
+        None => json_resp(res, StatusCode::OK, json!({"ready": false, "models": {"embed": "missing", "rerank": "missing", "asr": "missing"}, "indexed": 0, "skipped": 0, "failed": 0, "pending": 0, "dim": 256})),
+    }
+}
+
+#[handler]
+async fn search_models_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    if !is_loopback(req) {
+        return json_resp(res, StatusCode::FORBIDDEN, json!({"ok": false, "error": "localhost only"}));
+    }
+    let st = state(depot);
+    let Some(e) = &st.search else {
+        return json_resp(res, StatusCode::OK, json!({"ok": true, "models": [], "models_dir": "", "owned": false}));
+    };
+    let models: Vec<Value> = e.models_list().into_iter().map(|mut m| {
+        if let Some(id) = m["id"].as_str() {
+            m["progress"] = e.download_progress(id);
+        }
+        m
+    }).collect();
+    json_resp(res, StatusCode::OK, json!({
+        "ok": true, "models": models,
+        "models_dir": e.cfg.models_dir.to_string_lossy(), "owned": e.cfg.owned_models_dir,
+    }));
+}
+
+#[handler]
+async fn search_model_download_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    if !is_loopback(req) {
+        return json_resp(res, StatusCode::FORBIDDEN, json!({"ok": false, "error": "localhost only"}));
+    }
+    let st = state(depot);
+    let id = req.param::<String>("id").unwrap_or_default();
+    let Some(e) = &st.search else {
+        return json_resp(res, StatusCode::SERVICE_UNAVAILABLE, json!({"ok": false, "error": "search disabled"}));
+    };
+    match e.download_model(&id) {
+        Ok(()) => json_resp(res, StatusCode::OK, json!({"ok": true, "id": id})),
+        Err(msg) => json_resp(res, StatusCode::BAD_REQUEST, json!({"ok": false, "error": msg})),
+    }
+}
+
+#[handler]
+async fn search_model_remove_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    if !is_loopback(req) {
+        return json_resp(res, StatusCode::FORBIDDEN, json!({"ok": false, "error": "localhost only"}));
+    }
+    let st = state(depot);
+    let id = req.param::<String>("id").unwrap_or_default();
+    let Some(e) = &st.search else {
+        return json_resp(res, StatusCode::SERVICE_UNAVAILABLE, json!({"ok": false, "error": "search disabled"}));
+    };
+    match e.remove_model(&id) {
+        Ok(()) => json_resp(res, StatusCode::OK, json!({"ok": true, "id": id})),
+        Err(msg) => json_resp(res, StatusCode::BAD_REQUEST, json!({"ok": false, "error": msg})),
+    }
+}
+
+#[handler]
+async fn search_reindex_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    if !is_loopback(req) {
+        return json_resp(res, StatusCode::FORBIDDEN, json!({"ok": false, "error": "localhost only"}));
+    }
+    let st = state(depot);
+    if let Some(e) = &st.search {
+        e.reindex();
+    }
+    json_resp(res, StatusCode::OK, json!({"ok": true}))
 }

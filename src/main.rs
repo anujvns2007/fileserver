@@ -84,6 +84,18 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let store = Arc::new(Store::open(dest.clone())?);
+    let search = if args.iter().any(|a| a == "--no-search") {
+        None
+    } else {
+        let explicit = arg_value(&args, "--models-dir");
+        let models_dir = match &explicit {
+            Some(d) => PathBuf::from(d),
+            None => fileserver::search::models::default_models_dir(),
+        };
+        let owned = explicit.is_none() || fileserver::search::models::is_owned_default(&models_dir);
+        let cfg = fileserver::search::SearchConfig { dest: dest.clone(), models_dir, owned_models_dir: owned };
+        Some(fileserver::search::SearchEngine::new(cfg, store.clone()))
+    };
     let ips = quic::lan_addresses();
     let quic_only = args.iter().any(|a| a == "--no-quic");
 
@@ -122,6 +134,7 @@ async fn main() -> anyhow::Result<()> {
     let state = AppState {
         store: store.clone(),
         index_path: index_path.clone(),
+        search: search.clone(),
     };
     let app = router(state);
 
@@ -143,7 +156,7 @@ async fn main() -> anyhow::Result<()> {
     // tags can't do self-signed certs from a file:// webview).
     if let Some(lp) = arg_value(&args, "--local-http") {
         let lp_addr = format!("127.0.0.1:{}", lp);
-        let state2 = AppState { store: store.clone(), index_path: index_path.clone() };
+        let state2 = AppState { store: store.clone(), index_path: index_path.clone(), search: search.clone() };
         let app2 = router(state2);
         let l = TcpListener::new(lp_addr.clone()).bind().await;
         tokio::spawn(async move {

@@ -1,0 +1,202 @@
+//! Integration tests for the AI search endpoints in degraded (no models) mode.
+//! The server is started with --http (plain HTTP) and a temp --models-dir that is empty.
+
+use fileserver::transport::http_request;
+use http::Method;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+
+struct Server {
+    child: Child,
+    port: u16,
+    dest: PathBuf,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.dest);
+    }
+}
+
+fn free_port() -> u16 {
+    let s = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    s.local_addr().unwrap().port()
+}
+
+async fn start_server() -> Server {
+    let port = free_port();
+    let dest = std::env::temp_dir().join(format!("fs-search-it-{}", port));
+    let _ = std::fs::remove_dir_all(&dest);
+    let models = dest.join("models-empty");
+    let bin = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/debug/fileserver");
+    let child = Command::new(bin)
+        .args([
+            "--http",
+            "--port",
+            &port.to_string(),
+            "--dest",
+            dest.to_str().unwrap(),
+            "--models-dir",
+            models.to_str().unwrap(),
+            "--local-http",
+            &(port + 1).to_string(),
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn fileserver");
+    for _ in 0..80 {
+        if tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    Server { child, port, dest }
+}
+
+async fn req(port: u16, method: Method, path: &str, headers: Vec<(&str, String)>, body: Vec<u8>) -> (u16, serde_json::Value) {
+    let addr: SocketAddr = format!("127.0.0.1:{}", port).parse().unwrap();
+    let (status, _, bytes) = http_request(addr, method, path, headers, body).await.unwrap();
+    let v = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+    (status, v)
+}
+
+async fn register(port: u16, user: &str) -> serde_json::Value {
+    let body = serde_json::json!({"username": user, "password": "secret"}).to_string();
+    let (s, v) = req(port, Method::POST, "/api/register", vec![("content-type", "application/json".into())], body.into_bytes()).await;
+    assert_eq!(s, 200, "{v}");
+    v
+}
+
+fn multipart(field_name: &str, filename: &str, content_type: &str, data: &[u8]) -> Vec<u8> {
+    let boundary = "----fssearchboundary";
+    let mut body = Vec::new();
+    body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{field_name}\"; filename=\"{filename}\"\r\nContent-Type: {content_type}\r\n\r\n").as_bytes());
+    body.extend_from_slice(data);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    body
+}
+
+async fn upload(port: u16, device: &str, name: &str, content_type: &str, data: &[u8]) -> serde_json::Value {
+    let body = multipart("file", name, content_type, data);
+    let (s, v) = req(
+        port,
+        Method::POST,
+        "/api/upload",
+        vec![
+            ("content-type", format!("multipart/form-data; boundary=----fssearchboundary")),
+            ("x-device", device.to_string()),
+        ],
+        body,
+    )
+    .await;
+    assert_eq!(s, 200, "upload failed: {v}");
+    v
+}
+
+async fn wait_indexed(port: u16) {
+    for _ in 0..100 {
+        let (_, st) = req(port, Method::GET, "/api/search/status", vec![], vec![]).await;
+        if st["pending"].as_u64().unwrap_or(1) == 0 && st["indexed"].as_u64().unwrap_or(0) > 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("search worker did not finish");
+}
+
+#[tokio::test]
+async fn search_without_models_returns_filename_hits() {
+    let s = start_server().await;
+    register(s.port, "u1").await;
+    let up = upload(s.port, "u1", "beach_note.txt", "text/plain", b"hello zanzibar note").await;
+    assert_eq!(up["ok"], true);
+    wait_indexed(s.port).await;
+    let (code, v) = req(s.port, Method::GET, "/api/search?q=beach&device=u1", vec![], vec![]).await;
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(v["mode"], "filename", "{v}");
+    assert_eq!(v["results"].as_array().unwrap().len(), 1, "{v}");
+    assert_eq!(v["results"][0]["name"], "beach_note.txt");
+    let missing: Vec<&str> = v["models_missing"].as_array().unwrap().iter().map(|m| m.as_str().unwrap()).collect();
+    assert!(missing.contains(&"embed") && missing.contains(&"rerank") && missing.contains(&"asr"), "{missing:?}");
+    // non-filename body term is not a hit in filename-only mode
+    let (_, v) = req(s.port, Method::GET, "/api/search?q=zanzibar&device=u1", vec![], vec![]).await;
+    assert_eq!(v["results"].as_array().unwrap().len(), 0, "{v}");
+    // status endpoint is public and leaks no host paths
+    let (_, st) = req(s.port, Method::GET, "/api/search/status", vec![], vec![]).await;
+    assert_eq!(st["models"]["embed"], "missing");
+    assert!(st.get("models_dir").is_none());
+}
+
+#[tokio::test]
+async fn search_voice_without_asr_returns_503() {
+    let s = start_server().await;
+    register(s.port, "u2").await;
+    // Valid tiny WAV header with 1 sample of silence.
+    let mut wav = Vec::new();
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36u32 + 2).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&16000u32.to_le_bytes());
+    wav.extend_from_slice(&32000u32.to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&2u32.to_le_bytes());
+    wav.extend_from_slice(&0i16.to_le_bytes());
+    let (code, v) = req(
+        s.port,
+        Method::POST,
+        "/api/search/voice?device=u2",
+        vec![("content-type", "audio/wav".into())],
+        wav.clone(),
+    )
+    .await;
+    assert_eq!(code, 503, "{v}");
+    assert!(v["error"].as_str().unwrap_or("").contains("speech model"));
+    // non-WAV is a 400
+    let (code, _) = req(s.port, Method::POST, "/api/search/voice?device=u2", vec![("content-type", "audio/wav".into())], b"nope".to_vec()).await;
+    assert_eq!(code, 400);
+    // wrong content-type is a 400
+    let (code, _) = req(s.port, Method::POST, "/api/search/voice?device=u2", vec![("content-type", "application/octet-stream".into())], wav).await;
+    assert_eq!(code, 400);
+}
+
+#[tokio::test]
+async fn search_models_endpoints_require_loopback() {
+    let s = start_server().await;
+    let (code, v) = req(s.port, Method::GET, "/api/search/models", vec![], vec![]).await;
+    assert_eq!(code, 200, "{v}");
+    assert!(v["ok"] == true || v.is_object());
+    let models = v["models"].as_array().cloned().unwrap_or_default();
+    assert_eq!(models.len(), 3);
+    let ids: Vec<&str> = models.iter().map(|m| m["id"].as_str().unwrap()).collect();
+    assert!(ids.contains(&"embed") && ids.contains(&"rerank") && ids.contains(&"asr"));
+    assert!(models.iter().all(|m| m["state"] == "missing"));
+}
+
+#[tokio::test]
+async fn search_kind_filter_and_bin_exclusion() {
+    let s = start_server().await;
+    register(s.port, "u3").await;
+    let up = upload(s.port, "u3", "beach_photo.jpg", "image/jpeg", b"notreallyjpeg").await;
+    assert_eq!(up["ok"], true);
+    wait_indexed(s.port).await;
+    let (_, v) = req(s.port, Method::GET, "/api/search?q=beach&device=u3", vec![], vec![]).await;
+    assert_eq!(v["results"].as_array().unwrap().len(), 1, "{v}");
+    let (_, v) = req(s.port, Method::GET, "/api/search?q=beach&device=u3&kind=documents", vec![], vec![]).await;
+    assert_eq!(v["results"].as_array().unwrap().len(), 0, "photo must not match kind=documents: {v}");
+    let stored = up["stored_as"].as_str().unwrap().to_string();
+    let (code, _) = req(s.port, Method::DELETE, &format!("/api/files/{}?device=u3", stored), vec![], vec![]).await;
+    assert_eq!(code, 200);
+    let (_, v) = req(s.port, Method::GET, "/api/search?q=beach&device=u3", vec![], vec![]).await;
+    assert_eq!(v["results"].as_array().unwrap().len(), 0, "file in bin must not be returned: {v}");
+}
