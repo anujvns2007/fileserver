@@ -15,10 +15,7 @@ pub struct Reranker {
 
 impl Reranker {
     pub fn load(dir: &Path) -> Result<Self, Fail> {
-        let env = ort::environment::init()
-            .with_name("fileserver-rerank")
-            .build()
-            .map_err(|e| Fail::Decode(format!("ort env: {e}")))?;
+        let env = super::ort_env()?;
         let p = dir.join("model_quantized.onnx");
         if !p.exists() {
             return Err(Fail::MissingModel("rerank"));
@@ -27,7 +24,7 @@ impl Reranker {
             .map(|n| n.get().saturating_sub(1))
             .unwrap_or(1)
             .clamp(1, 4);
-        let mut b = ort::session::Session::builder(&env).map_err(|e| Fail::Decode(e.to_string()))?;
+        let mut b = ort::session::Session::builder(env).map_err(|e| Fail::Decode(e.to_string()))?;
         b = b
             .with_auto_device(ort::session::builder::AutoDevicePolicy::PreferCPU)
             .map_err(|e| Fail::Decode(e.to_string()))?

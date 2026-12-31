@@ -124,6 +124,20 @@ mod opt_f32_base64 {
 
 use models::ModelState;
 
+/// One ONNX Runtime environment per process (ort panics/errors on a second `init`).
+static ORT_ENV: std::sync::OnceLock<ort::environment::Environment> = std::sync::OnceLock::new();
+
+pub fn ort_env() -> Result<&'static ort::environment::Environment, Fail> {
+    if let Some(e) = ORT_ENV.get() {
+        return Ok(e);
+    }
+    let env = ort::environment::init()
+        .with_name("fileserver-search")
+        .build()
+        .map_err(|e| Fail::Decode(format!("ort env: {e}")))?;
+    Ok(ORT_ENV.get_or_init(|| env))
+}
+
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
 pub struct Job {
     pub slug: String,
@@ -885,5 +899,23 @@ mod engine_tests {
         let st = engine.status();
         assert_eq!(st["models"]["embed"], "missing");
         assert!(st.get("models_dir").is_none(), "public status must not expose host paths");
+    }
+}
+
+#[cfg(test)]
+mod ort_env_tests {
+    use super::*;
+
+    #[test]
+    #[ignore]
+    fn all_three_models_load_in_one_process() {
+        let dir = std::env::var("FILESERVER_TEST_MODELS").expect("FILESERVER_TEST_MODELS");
+        let root = std::path::Path::new(&dir);
+        let e = embed::Embedder::load(&models::model_dir(root, "embed")).map(|_| ()).map_err(|x| x.to_string());
+        let r = rerank::Reranker::load(&models::model_dir(root, "rerank")).map(|_| ()).map_err(|x| x.to_string());
+        let a = asr::Asr::load(&models::model_dir(root, "asr")).map(|_| ()).map_err(|x| x.to_string());
+        assert!(e.is_ok(), "embed: {e:?}");
+        assert!(r.is_ok(), "rerank: {r:?}");
+        assert!(a.is_ok(), "asr: {a:?}");
     }
 }

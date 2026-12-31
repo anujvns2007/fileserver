@@ -111,7 +111,12 @@ pub fn html_to_text(html: &str) -> String {
         }
         // Copy text up to the next '<' or entity.
         if c == '&' {
-            if let Some(semi) = html[i..i.saturating_add(10).min(html.len())].find(';') {
+            // Entity window must end on a char boundary (non-ASCII after '&' used to panic).
+            let mut win_end = (i + 10).min(html.len());
+            while win_end > i && !html.is_char_boundary(win_end) {
+                win_end -= 1;
+            }
+            if let Some(semi) = html[i..win_end].find(';') {
                 let ent = &html[i + 1..i + semi];
                 let decoded = match ent {
                     "amp" => Some("&"),
@@ -272,6 +277,22 @@ mod tests {
     fn html_strips_tags_and_script() {
         assert_eq!(html_to_text("<p>Hi <b>there</b><script>x()</script></p>").trim(), "Hi there");
         assert_eq!(html_to_text("a &amp; b<br>c").trim(), "a & b\nc");
+    }
+
+    #[test]
+    fn html_to_text_is_utf8_safe() {
+        // '&' followed by multibyte chars: slicing a fixed byte window used to panic mid-char.
+        let s = "<p>R&amp;D café & éééééé 日本語</p>";
+        let out = html_to_text(s);
+        assert!(out.contains("café"), "{out}");
+        assert!(out.contains("日本語"), "{out}");
+        assert_eq!(html_to_text("&nbsp;x").trim(), "x");
+        assert!(html_to_text("&é").contains("é"));
+        // '&' at an index where i+10 lands inside a multibyte char
+        let s2 = "&ééééééééééééé";
+        let _ = html_to_text(s2);
+        let s3 = "x&🎉🎉🎉🎉hello";
+        let _ = html_to_text(s3);
     }
 
     #[test]

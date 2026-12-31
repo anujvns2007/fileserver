@@ -52,10 +52,7 @@ const MAX_SEQ_TOKENS: usize = 2048;
 
 impl Embedder {
     pub fn load(dir: &Path) -> Result<Self, Fail> {
-        let env = ort::environment::init()
-            .with_name("fileserver-search")
-            .build()
-            .map_err(|e| Fail::Decode(format!("ort env: {e}")))?;
+        let env = super::ort_env()?;
         let intra = std::thread::available_parallelism()
             .map(|n| n.get().saturating_sub(1))
             .unwrap_or(1)
@@ -65,7 +62,7 @@ impl Embedder {
             if !p.exists() {
                 return Err(Fail::MissingModel("embed"));
             }
-            let mut b = ort::session::Session::builder(&env).map_err(|e| Fail::Decode(e.to_string()))?;
+            let mut b = ort::session::Session::builder(env).map_err(|e| Fail::Decode(e.to_string()))?;
             b = b
                 .with_auto_device(ort::session::builder::AutoDevicePolicy::PreferCPU)
                 .map_err(|e| Fail::Decode(e.to_string()))?
