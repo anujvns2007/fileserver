@@ -21,6 +21,12 @@ phone page (`assets/index.html`) and the desktop app (`desktop/index.html`).
   touch or scrollbars — to reach every part of it.
 - **⛶ Fullscreen** toggles the Fullscreen API on the viewer overlay.
 - **⟳ Rotate** 90°, **⇆ / ⇅ Flip** horizontal / vertical.
+- **Faces**: when the face model (buffalo_l) is installed, a photo shows a
+  box over each detected face (green with a name chip once labelled) and a
+  row of face chips — 160 px crop + name field — under the photo. Type a name
+  and press Enter (or blur) to tag the face; the same face in other photos is
+  then recognized and labelled automatically. Tap a face box to focus its
+  name field. Clearing the field removes the tag.
 
 ## Editing
 

@@ -234,6 +234,10 @@ Example monthly cron:
   Without models, search matches file names only. Models are never bundled —
   download them in Settings → Search & AI, or copy a models folder and point
   `--models-dir` at it.
+- **Faces**: the buffalo_l face model (~190 MB) carries the InsightFace
+  non-commercial research license and is optional; without it photos show no
+  face boxes. Face backfill scans photos in the background after startup;
+  video frames and HEIC photos are not scanned.
 - **Voice search**: English only (TinyASR English pack). Desktop microphone
   capture inside the macOS webview should be checked by hand after a launch; the
   phone browser is the primary voice surface.
@@ -267,6 +271,8 @@ Example monthly cron:
 - [Desktop app design](docs/superpowers/specs/2026-12-31-desktop-app-design.md)
 - [Photo editor &amp; viewer guide](docs/photo-editor.md) — filters, presets, collage, save-at-size
 - [Viewers &amp; editing design](docs/superpowers/specs/2026-12-31-viewers-editing-design.md)
+- [Face tagging &amp; recognition design](docs/superpowers/specs/2026-12-31-face-tagging-design.md)
+- [AI search design](docs/superpowers/specs/2026-12-31-ai-search-design.md)
 - [Requirements progress record](docs/superpowers/specs/2026-12-31-requirements-progress.md)
 - [Plans](docs/superpowers/plans/)
 - [Product truth](PRODUCT.md) · [UI design system](DESIGN.md) · [Project rules](CLAUDE.md)

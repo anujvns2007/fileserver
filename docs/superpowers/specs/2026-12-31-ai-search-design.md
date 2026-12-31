@@ -92,6 +92,9 @@ All from Hugging Face, pinned by revision (`?revision=<sha>`) and SHA-256 in
 | `embed` | `onnx-community/embeddinggemma-2-ONNX` @ `daa72c51243991dfcaf9f9137d2c573d8f7790c0` | `onnx/model_q4.onnx` + `model_q4.onnx_data` (text, 174.5 MB), `onnx/vision_encoder_q4.onnx` + `vision_encoder_q4.onnx_data` (109.1 MB), `tokenizer.json` (30.7 MB), `config.json`, `tokenizer_config.json`, `preprocessor_config.json`, `processor_config.json` | Apache-2.0 | 317 MB |
 | `rerank` | `Xenova/ms-marco-MiniLM-L-6-v2` @ `a09144355adeed5f58c8ed011d209bf8ee5a1fec` | `onnx/model_quantized.onnx` (23.1 MB), `tokenizer.json`, `tokenizer_config.json`, `config.json` | Apache-2.0 (base `cross-encoder/ms-marco-MiniLM-L-6-v2`) | 24 MB |
 | `asr` | `TelegramMessenger/TinyASR` @ `0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239` | `models/en-es-it-pt.tzf.gz` (32.2 MB → gunzipped `en-es-it-pt.tzf`), `models/silero_vad.onnx.gz` (1.9 MB → `silero_vad.onnx`) | GPL-3.0-or-later (tinyasr 0.1.0 crate + model files; Silero VAD MIT) | 34 MB |
+| `faces` | `immich-app/buffalo_l` @ `d09715916a0778919a770c343533641e250b8699` | `detection/model.onnx` (16.9 MB → `det.onnx`), `recognition/model.onnx` (174.4 MB → `rec.onnx`) | InsightFace non-commercial research license | 191 MB |
+
+(`embed-gguf` — the llama.cpp GGUF embedder — is the default text/vision embedder when a GGUF is configured; see README.)
 
 File SHA-256 values (LFS oid) for the manifest:
 `model_q4.onnx` `f9eeba97…a477a9`, `model_q4.onnx_data` `c3975f2d…3df49`,
@@ -146,6 +149,10 @@ voice queries), `flate2` (gunzip TinyASR files), `zip` (DOCX/ODT container),
 | `asr.rs` | TinyASR wrapper: transcribe waveform → segments `{text, start, end}`; voice clip decode (WAV) |
 | `audio.rs` | Symphonia decode of uploaded media to 16 kHz mono f32 stream; duration/chunking |
 | `rank.rs` | Hybrid fusion: lexical score + cosine, dedupe by file, top-K, optional rerank |
+| `embed_llama.rs` | llama.cpp GGUF text+vision embedder (default text embedder when a GGUF is configured) |
+| `settings.rs` | Per-model source overrides: existing folder, HF repo URL, external endpoint config, `sources.json` |
+| `external.rs` | OpenAI-compatible external inference client for embed/rerank/asr |
+| `faces.rs` | buffalo_l SCRFD detection + ArcFace 512-d embeddings, `FaceStore` (`faces.jsonl`/`people.json`), tagging/matching — see [face tagging design](2026-12-31-face-tagging-design.md) |
 
 `AppState` (`src/http_api.rs`) gains `search: Option<Arc<SearchEngine>>`. `main`
 constructs it unless `--no-search`; `router` handlers reach it via the existing
@@ -308,11 +315,16 @@ Endpoints (all JSON envelope `{ok,…}` like existing handlers):
 |---|---|---|---|
 | GET | `/api/search?q=&device=&all=1&kind=&limit=` | same as `/api/files` (device or `all=1`) | semantic + lexical search |
 | POST | `/api/search/voice?device=&all=1&kind=` | same | WAV body → transcript + results |
-| GET | `/api/search/status` | public (same as `/api/health`) | `{ready, models:{embed,rerank,asr: ready/downloading/missing/invalid}, indexed, pending, skipped, failed, queue, dim}` — no host paths on the public endpoint |
+| GET | `/api/search/status` | public (same as `/api/health`) | `{ready, models:{embed,rerank,asr,faces: ready/downloading/missing/invalid}, indexed, pending, skipped, failed, queue, dim}` — no host paths on the public endpoint |
 | GET | `/api/search/models` | loopback-only | manifest list + installed state + download progress + `models_dir`, `owned` |
 | POST | `/api/search/models/{id}/download` | loopback-only | start download |
 | DELETE | `/api/search/models/{id}` | loopback-only | remove (default folder only, see §2) |
 | POST | `/api/search/reindex` | loopback-only | truncate index, re-enqueue all |
+| GET | `/api/faces?hash=` | auth | faces of a photo: bbox, label, recognized, tagged |
+| POST | `/api/faces/tag` | auth | `{hash, index, name}` tag/clear a face (embedding joins the person's references) |
+| GET | `/api/faces/crop?hash=&index=` | auth | 160 px JPEG face thumbnail |
+| GET | `/api/faces/people` | auth | named people with refs/tagged/recognized counts |
+| DELETE | `/api/faces/people/{id}` | auth | remove a person and clear its tags |
 
 `kind` takes the existing UI keys `all|photos|videos|documents|audio` (audio
 files get their own `audio` key; `documents` keeps today's behaviour and includes
@@ -399,6 +411,21 @@ management and reindex are loopback-only (`is_loopback`).
   GPL-3.0-or-later (the `tinyasr 0.1.0` crate and its model files — a GitHub later relicensed to Apache-2.0, crates.io 0.1.0 is GPL). Because the crate
   is statically linked into `fileserver`, shipping binaries that include it carries the GPL distribution obligation; the Settings row shows the real license.
   Document the source/license in Settings model rows.
+
+### 10. Face tagging & recognition
+
+Photos get an extra pass with buffalo_l: SCRFD detects faces (score ≥ 0.5,
+NMS 0.4) and ArcFace produces 512-d normalized embeddings per face, persisted
+per hash in `<dest>/search/faces.jsonl`. Named people live in
+`<dest>/search/people.json`; tagging a face appends its embedding to the
+person's references, and every face is labelled by the best cosine match above
+0.40 unless it carries an explicit tag (tags win). The worker indexes faces
+for images as they are processed and a startup/after-model-change backfill
+scans all visible images missing a buffalo-l record. Search prepends
+person-name hits (`face match` / `tagged face` badges) and adds a
+`faces: Name1, Name2` badge to other labelled photos; both viewers show face
+boxes and crop chips with a name field. Full design, storage and UI details:
+[face tagging design](2026-12-31-face-tagging-design.md).
 
 ## Verification
 

@@ -26,14 +26,17 @@ flowchart LR
         R["Router (src/http_api.rs)<br/>REST · gRPC-Web · static · QR"]
         G["gRPC services (src/grpc.rs)<br/>fs.Files: UploadChunk ·<br/>CancelUpload · ListFiles"]
         S["Store (src/store.rs)<br/>accounts · index · sessions<br/>bin · duplicate detection"]
+        SR["AI search (src/search/<br/>mod.rs · faces.rs · models.rs ·<br/>embed · rerank · asr · index)<br/>worker thread · face backfill"]
         B["Background tasks<br/>hourly bin purge ·<br/>cert hot-reload (10 s)"]
         L1 --> R
         L2 --> R
         L3 --> R
         R --> G
         R --> S
+        R --> SR
         G --> S
         S --> B
+        SR -.->|"search/index.jsonl<br/>faces.jsonl · people.json"| Disk
     end
 
     subgraph Disk["Disk (dest)/"]
@@ -152,6 +155,10 @@ connection or proxy mid-flight resumes rather than restarting from zero.
 │       ├── files/<sha256[:12]>_<name>
 │       └── received.jsonl            # append-only FileEntry index (hash, name, category, source,
 │                                     #   size, mime, received, stored_as, duplicate_of, duplicate_owner)
+├── search/
+│   ├── index.jsonl                   # append-only search index (chunks + vectors)
+│   ├── faces.jsonl                   # per-hash face boxes + embeddings + explicit tags
+│   └── people.json                   # named people and their face references
 ├── duplicates.json                   # cross-account duplicate sightings
 ├── .bin/
 │   ├── index.json                    # BinRecord[] — deleted_at, expires_at (30 days)
@@ -162,6 +169,10 @@ connection or proxy mid-flight resumes rather than restarting from zero.
 - **Duplicate detection** — every recorded upload is keyed by SHA-256 across all
   accounts. A repeat upload stores **no extra bytes**; it is recorded as a
   sighting (`duplicate_of`, `duplicate_owner`) and grouped under **Duplicates**.
+- **AI search & faces** — `src/search/` indexes uploads in a background worker
+  (text/vision embeddings, transcript, rerank) and detects/labels faces with
+  buffalo_l; a backfill scans existing photos for faces on startup. Models are
+  downloaded on demand into `<models-dir>` (not bundled).
 - **Soft delete / Bin** — `delete_file` moves bytes to `.bin/` and removes the
   index line; items restore for **30 days**, then the hourly task (and startup)
   purges them permanently.
