@@ -142,7 +142,19 @@
   .bulkbar span { flex: 1; }
   .rowsel { width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer; }
   .binchk { width: 16px; height: 16px; accent-color: var(--accent); flex: none; margin-right: 4px; }
+  .toolbar .searchwrap { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 200px; }
   .toolbar input[type=search] { min-width: 140px; flex: 1; }
+  .micbtn { min-width: 38px; height: 38px; padding: 0 10px; font-size: 15px; }
+  .micbtn.listening { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+  .micbtn[disabled] { opacity: .5; }
+  .badge { display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 11px; font-weight: 650; white-space: nowrap; }
+  .snippet { font-size: 12px; color: var(--muted); margin-top: 2px; overflow-wrap: anywhere; }
+  .modelrow { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  .modelrow:last-child { border-bottom: 0; }
+  .modelrow .grow { flex: 1; min-width: 180px; }
+  .modelrow .bar { width: 120px; height: 6px; border-radius: 3px; background: var(--track); overflow: hidden; }
+  .modelrow .bar i { display: block; height: 100%; background: var(--accent); width: 0; }
+  .pill.ok { background: var(--ok-soft); color: var(--ok); }
   .dropzone { border: 2px dashed var(--line); border-radius: var(--radius); padding: 22px; text-align: center; color: var(--muted); margin-bottom: 12px; display: none; }
   body.dragging .dropzone { display: block; border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
   .vfoot input[type=number] { width: 78px; }
@@ -358,7 +370,11 @@
         <div class="toolbar">
           <div class="tabs" id="kindTabs" style="margin:0"></div>
           <select id="accountSelect" aria-label="Filter by user"></select>
-          <input type="search" id="fileSearch" placeholder="Search files…" aria-label="Search files">
+          <span class="searchwrap">
+            <input type="search" id="fileSearch" placeholder="Search by meaning or voice…" aria-label="Search files">
+            <button class="btn sm micbtn" id="micBtn" type="button" aria-label="Voice search" title="Voice search">🎤</button>
+          </span>
+          <span class="meta" id="searchHint" role="status" aria-live="polite"></span>
           <select id="importAccount" aria-label="Import into account" title="Import into account"></select>
           <button class="btn sm" id="importBtn" title="Add files from this computer to the selected account">＋ Add files</button>
           <select id="fileSort" aria-label="Sort files">
@@ -424,6 +440,21 @@
         <div class="meta" id="certStatus">—</div>
         <div class="row" style="margin-top:10px"><button class="btn" id="renewCertBtn">Renew certificate</button><span class="meta" id="renewMsg"></span></div>
       </div>
+      <div class="panel" id="searchPanel">
+        <h2>Search &amp; AI</h2>
+        <div class="meta" style="margin-bottom:8px">Local semantic search over your photos, videos and documents. Models download on demand and are stored in the models folder — nothing leaves this computer.</div>
+        <div id="modelsBox"></div>
+        <div class="row" style="margin-top:10px">
+          <label class="meta">Models folder</label>
+          <div class="path grow" id="modelsDirPath">—</div>
+          <button class="btn sm" id="chooseModelsBtn">Change folder…</button>
+        </div>
+        <div class="row" style="margin-top:8px">
+          <span class="meta" id="searchIndexLine">—</span>
+          <button class="btn sm" id="reindexBtn">Rebuild index</button>
+        </div>
+        <div class="meta" id="searchRuntimeLine" style="margin-top:6px"></div>
+      </div>
       <div class="panel">
         <h2>About</h2>
         <div class="meta">Photo Sync Desktop <span id="verText"></span> · server binary ships next to this app · files are stored under <code>&lt;folder&gt;/devices/&lt;account&gt;/files/</code> and deduplicated by SHA-256. Same photo uploaded from another device is reported under Duplicates instead of copied again.</div>
@@ -476,6 +507,20 @@
       if (cmd === "import_files") return { ok: true, results: [] };
       if (cmd === "delete_file" || cmd === "bin_restore" || cmd === "bin_purge") return { ok: true };
       if (cmd === "renew_cert") return { ok: true };
+      if (cmd === "search_models") return { ok: true, owned: true, models_dir: "/Users/preview/Library/Application Support/PhotoSync/models", models: [
+        { id: "embed", label: "EmbeddingGemma-2 (text + vision)", license: "Apache-2.0", bytes: 315816126, state: "ready", progress: null },
+        { id: "rerank", label: "MiniLM-L6 reranker", license: "Apache-2.0", bytes: 23861961, state: "missing", progress: null },
+        { id: "asr", label: "TinyASR English pack + Silero VAD", license: "Apache-2.0", bytes: 34138702, state: "missing", progress: null },
+      ] };
+      if (cmd === "search_status") return { ready: true, models: { embed: "ready", rerank: "missing", asr: "missing" }, indexed: 6, skipped: 1, failed: 0, pending: 0, dim: 256 };
+      if (cmd === "search") {
+        const q = (msg.q || "").toLowerCase();
+        const hits = fxFiles.filter((f) => !q || f.name.toLowerCase().includes(q) || (q === "beach" && f.name.includes("sample-1"))).map((f) => ({ ...f, score: 0.9, snippet: "a warm beach at sunset with waves", badges: ["in photo"], chunk_ts: null }));
+        return { ok: true, mode: "hybrid", results: hits, models_missing: ["rerank", "asr"], query: msg.q };
+      }
+      if (cmd === "search_voice") return { ok: true, transcript: "beach sunset", mode: "hybrid", results: [], models_missing: ["asr"] };
+      if (cmd === "search_model_download" || cmd === "search_model_remove" || cmd === "search_reindex") return { ok: true };
+      if (cmd === "choose_models_folder") return { ok: true, path: "/Users/preview/models" };
       if (cmd === "copy" || cmd === "open_url") return { ok: true };
       return { ok: false, error: "preview" };
     };
@@ -501,7 +546,7 @@
   applyDeskTheme((() => { const q = new URLSearchParams(location.search).get("theme"); if (q) return q; try { return localStorage.getItem("ps_theme") || "indigo"; } catch (e) { return "indigo"; } })());
   if ($("deskTheme")) $("deskTheme").addEventListener("change", () => applyDeskTheme($("deskTheme").value));
 
-  let state = { running: false, url: "", localUrl: "", dest: "", port: 443, certDir: "", https: false, version: "", autostart: true, freeBytes: null, certNotAfter: "", accounts: [], files: [], dupes: [], binItems: [] };
+  let state = { running: false, url: "", localUrl: "", dest: "", port: 443, certDir: "", https: false, version: "", autostart: true, freeBytes: null, certNotAfter: "", modelsDir: "", accounts: [], files: [], dupes: [], binItems: [] };
   const fileSel = new Set();   // "device|stored_as"
   const binSel = new Set();    // bin item ids
   let binPurgeArmed = false;
@@ -519,6 +564,11 @@
   }
   let accountFilter = "all";
   let kindFilter = "all";
+  let searchResults = null;   // null = normal list; array = semantic results
+  let searchMode = "";
+  let searchMissing = [];
+  let searchSeq = 0;
+  let searchTimer = null;
   const KINDS = [
     { key: "all", label: "All", ico: "▦", match: () => true },
     { key: "photos", label: "Photos", ico: "🖼", match: (f) => isImg(f.name) },
@@ -595,7 +645,36 @@
       : "No accounts yet — create one on the phone page.";
   }
 
+  function searchActive() { return searchResults !== null; }
+
+  function renderSearchRows(rows) {
+    const body = $("filesBody");
+    body._sig = "";
+    body.innerHTML = rows.map((r) => {
+      const k = fileKeyOf(r);
+      const thumb = isImg(r.name) ? `<img src="${state.localUrl}/api/download/${encodeURIComponent(r.stored_as)}?device=${encodeURIComponent(r.device)}" alt="" loading="lazy">` : (isVid(r.name) ? "▶" : "▤");
+      const badges = (r.badges || []).map((b) => `<span class="badge">${esc(b)}</span>`).join("");
+      const ts = r.chunk_ts ? `<span class="meta"> · spoken ${fmtClock(r.chunk_ts[0])}–${fmtClock(r.chunk_ts[1])}</span>` : "";
+      return `<tr style="cursor:pointer" data-open="${esc(k)}"><td></td><td><div class="thumb">${thumb}</div></td><td><div class="nm">${esc(r.name)}${badges}</div><div class="snippet">${esc(r.snippet || "")}${ts}</div></td><td><span class="pill">${esc(r.device)}</span></td><td>${fmtSize(r.size)}</td><td class="meta">${esc(r.received || "")}</td><td></td></tr>`;
+    }).join("");
+    $("filesEmpty").style.display = rows.length ? "none" : "";
+    $("filesEmpty").textContent = rows.length ? "" : (searchMissing.length ? "No matches. Search is limited to file names until AI models are installed in Settings → Search & AI." : "No matches.");
+    return body;
+  }
+
+  function fmtClock(sec) { const s = Math.max(0, sec || 0); const m = Math.floor(s / 60); const ss = Math.floor(s % 60); return m + ":" + String(ss).padStart(2, "0"); }
+
   function renderFiles() {
+    if (searchActive()) {
+      const body = renderSearchRows(searchResults);
+      body.querySelectorAll("[data-open]").forEach((tr) => tr.onclick = (ev) => {
+        const [dev, stored] = tr.dataset.open.split("|");
+        const f = searchResults.find((x) => x.device === dev && x.stored_as === stored) || state.files.find((x) => x.device === dev && x.stored_as === stored);
+        if (f) openViewer(f);
+      });
+      $("filesBulkBar").hidden = true;
+      return;
+    }
     const kt = $("kindTabs");
     kt.innerHTML = "";
     const byKind = (k) => state.files.filter((f) => k.match(f));
@@ -603,7 +682,7 @@
       const b = document.createElement("button");
       b.className = "kindtab" + (kindFilter === k.key ? " on" : "");
       b.innerHTML = `<span class="ico">${k.ico}</span>${k.label} <span class="cnt">${byKind(k).length}</span>`;
-      b.onclick = () => { kindFilter = k.key; renderFiles(); };
+      b.onclick = () => { kindFilter = k.key; if (searchIsOn()) emitSearch(); else renderFiles(); };
       kt.appendChild(b);
     }
     const curKind = KINDS.find((k) => k.key === kindFilter) || KINDS[0];
@@ -680,7 +759,32 @@
     });
   }
   $("accountSelect").onchange = () => { accountFilter = $("accountSelect").value; renderFiles(); };
-  $("fileSearch").oninput = () => renderFiles();
+  function searchIsOn() { return ($("fileSearch").value || "").trim().length > 0; }
+  function emitSearch() {
+    const q = ($("fileSearch").value || "").trim();
+    const seq = ++searchSeq;
+    if (!q) { searchResults = null; searchMode = ""; searchMissing = []; $("searchHint").textContent = ""; renderFiles(); return; }
+    if (!state.running) { $("searchHint").textContent = "Start the server to search"; return; }
+    $("searchHint").textContent = "Searching…";
+    ipc({ cmd: "search", q, kind: kindFilter }).then((res) => {
+      if (seq !== searchSeq) return;   // a newer query won
+      if (!res || res.ok === false) { $("searchHint").textContent = (res && res.error) || "Search failed"; return; }
+      if (res.mode === "disabled") { $("searchHint").textContent = "Search is disabled"; return; }
+      searchResults = res.results || [];
+      searchMode = res.mode || "";
+      searchMissing = res.models_missing || [];
+      const n = searchResults.length;
+      $("searchHint").textContent = n + (n === 1 ? " result" : " results")
+        + (searchMode === "filename" ? " · file name only" : searchMode === "hybrid" ? " · meaning + name" : "")
+        + (searchMissing.length && searchMode !== "hybrid" ? " · install models in Settings for meaning search" : "");
+      renderFiles();
+    }).catch(() => { if (seq === searchSeq) $("searchHint").textContent = "Search failed"; });
+  }
+  $("fileSearch").oninput = () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(emitSearch, 300);
+  };
+  $("fileSearch").addEventListener("keydown", (e) => { if (e.key === "Enter") { clearTimeout(searchTimer); emitSearch(); } });
   $("fileSort").onchange = () => renderFiles();
   $("filesBulkClear").onclick = () => { fileSel.clear(); $("filesBody")._sig = ""; renderFiles(); };
   $("filesBulkBin").onclick = async () => {
@@ -735,7 +839,7 @@
       if (st) {
         state.running = !!st.running; state.url = st.url || ""; state.localUrl = st.local_url || ""; state.dest = st.dest || "";
         state.port = st.port || state.port; state.certDir = st.cert_dir || state.certDir || ""; state.https = !!st.https; state.version = st.version || ""; state.autostart = st.autostart;
-        state.freeBytes = st.free_bytes != null ? st.free_bytes : null; state.certNotAfter = st.cert_not_after || "";
+        state.freeBytes = st.free_bytes != null ? st.free_bytes : null; state.certNotAfter = st.cert_not_after || ""; state.modelsDir = st.models_dir || state.modelsDir || "";
         state.accounts = st.accounts || [];
       }
       setStatus();
@@ -746,8 +850,8 @@
           if (dupesRes && dupesRes.ok) state.dupes = dupesRes.groups || [];
           if (binRes && binRes.ok) state.binItems = binRes.items || [];
         } catch (e) { /* server not reachable yet */ }
-      } else { state.files = []; state.dupes = []; state.binItems = []; }
-      await renderOverview(); renderFiles(); renderDupes(); renderBin();
+      } else { state.files = []; state.dupes = []; state.binItems = []; if (searchActive()) { searchResults = null; $("fileSearch").value = ""; $("searchHint").textContent = ""; } }
+      await renderOverview(); renderFiles(); renderDupes(); renderBin(); if ($("view-settings").classList.contains("on")) await refreshSearchPanel();
     } finally { refreshing = false; }
   }
 
@@ -820,6 +924,7 @@
     document.querySelectorAll(".view").forEach((s) => s.classList.toggle("on", s.id === "view-" + v));
     const titles = { overview: ["Overview", "Start the server and sync from your phone"], files: ["Files", "Everything received on this computer"], dupes: ["Duplicates", "Same photo or video uploaded more than once"], bin: ["Bin", "Deleted files — kept for 30 days, restorable"], settings: ["Settings", "Storage folder, port and certificates"] };
     $("pageTitle").textContent = titles[v][0]; $("pageSub").textContent = titles[v][1];
+    if (v === "settings") refreshSearchPanel();
   }
 
   $("nav").addEventListener("click", (e) => { const b = e.target.closest("button[data-view]"); if (b) showView(b.dataset.view); });
@@ -1086,6 +1191,174 @@
       || (pendingDest && pendingDest !== state.dest)
       || $("autostartChk").checked !== (state.autostart !== false);
   }
+  // ---------- voice search (WebAudio -> 16 kHz mono WAV -> IPC) ----------
+  function encodeWav16k(samples) {
+    const len = samples.length;
+    const buf = new ArrayBuffer(44 + len * 2);
+    const dv = new DataView(buf);
+    const w = (o, str) => { for (let i = 0; i < str.length; i++) dv.setUint8(o + i, str.charCodeAt(i)); };
+    w(0, "RIFF"); dv.setUint32(4, 36 + len * 2, true); w(8, "WAVE");
+    w(12, "fmt "); dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
+    dv.setUint32(24, 16000, true); dv.setUint32(28, 32000, true); dv.setUint16(32, 2, true); dv.setUint16(34, 16, true);
+    w(36, "data"); dv.setUint32(40, len * 2, true);
+    for (let i = 0; i < len; i++) dv.setInt16(44 + i * 2, Math.max(-1, Math.min(1, samples[i])) * 32767, true);
+    return new Uint8Array(buf);
+  }
+  function bytesToBase64(bytes) {
+    let bin = "";
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+    return btoa(bin);
+  }
+  // Downmix to mono and resample from ctxRate to 16 kHz with linear interpolation.
+  function to16kMono(input, ctxRate) {
+    const ratio = ctxRate / 16000;
+    const outLen = Math.floor(input.length / ratio);
+    const out = new Float32Array(outLen);
+    for (let i = 0; i < outLen; i++) {
+      const pos = i * ratio; const p0 = Math.floor(pos); const frac = pos - p0;
+      const a = input[p0] || 0; const b = input[p0 + 1] || a;
+      out[i] = a + (b - a) * frac;
+    }
+    return out;
+  }
+  const mic = { stream: null, ctx: null, src: null, proc: null, chunks: [], state: "idle", timer: null, startedAt: 0 };
+  function micSupported() { return !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && (window.AudioContext || window.webkitAudioContext)); }
+  function renderMic() {
+    const b = $("micBtn");
+    if (!micSupported()) { b.style.display = "none"; return; }
+    b.classList.toggle("listening", mic.state === "listening");
+    b.disabled = mic.state === "transcribing";
+    b.textContent = mic.state === "listening" ? "⏹" : "🎤";
+    b.setAttribute("aria-label", mic.state === "listening" ? "Stop voice search" : "Voice search");
+    b.title = mic.state === "listening" ? "Stop — sending to speech recognition" : "Voice search";
+  }
+  async function startMic() {
+    try {
+      mic.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+    } catch (e) { toast("Microphone unavailable"); return; }
+    const AC = window.AudioContext || window.webkitAudioContext;
+    mic.ctx = new AC();
+    mic.src = mic.ctx.createMediaStreamSource(mic.stream);
+    mic.proc = mic.ctx.createScriptProcessor(4096, 1, 1);
+    mic.chunks = [];
+    mic.proc.onaudioprocess = (ev) => {
+      if (mic.state !== "listening") return;
+      const inp = ev.inputBuffer.getChannelData(0);
+      mic.chunks.push(new Float32Array(inp));
+    };
+    mic.src.connect(mic.proc);
+    mic.proc.connect(mic.ctx.destination);
+    mic.state = "listening";
+    mic.startedAt = Date.now();
+    renderMic();
+    $("searchHint").textContent = "Listening… 0:00";
+    mic.timer = setInterval(() => {
+      const s = Math.floor((Date.now() - mic.startedAt) / 1000);
+      $("searchHint").textContent = "Listening… " + Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+      if (s >= 30) stopMic(true);
+    }, 250);
+  }
+  async function stopMic(send) {
+    if (mic.state !== "listening") return;
+    mic.state = "transcribing";
+    clearInterval(mic.timer);
+    renderMic();
+    try { mic.proc.disconnect(); mic.src.disconnect(); } catch (e) {}
+    const rate = mic.ctx.sampleRate;
+    try { mic.stream.getTracks().forEach((t) => t.stop()); } catch (e) {}
+    try { mic.ctx.close(); } catch (e) {}
+    const chunks = mic.chunks; mic.chunks = [];
+    if (!send) { mic.state = "idle"; renderMic(); $("searchHint").textContent = ""; return; }
+    // Concatenate and downmix (single channel already), then resample.
+    const total = chunks.reduce((n, c) => n + c.length, 0);
+    const merged = new Float32Array(total);
+    let off = 0; for (const c of chunks) { merged.set(c, off); off += c.length; }
+    const pcm = to16kMono(merged, rate);
+    if (pcm.length < 1600) { mic.state = "idle"; renderMic(); toast("Didn't catch that — try again."); $("searchHint").textContent = ""; return; }
+    const wav = encodeWav16k(pcm);
+    if (wav.length > 2 * 1024 * 1024) { mic.state = "idle"; renderMic(); toast("Recording too long — keep it under 30 seconds"); return; }
+    $("searchHint").textContent = "Transcribing…";
+    const res = await ipc({ cmd: "search_voice", wav_base64: bytesToBase64(wav), kind: kindFilter });
+    mic.state = "idle";
+    renderMic();
+    if (!res || res.ok === false) {
+      $("searchHint").textContent = "";
+      toast((res && res.error) || "Voice search failed");
+      return;
+    }
+    const tr = (res.transcript || "").trim();
+    if (!tr) { $("searchHint").textContent = ""; toast("Didn't catch that — try again."); return; }
+    $("fileSearch").value = tr;
+    searchResults = res.results || [];
+    searchMode = res.mode || "";
+    searchMissing = res.models_missing || [];
+    $("searchHint").textContent = "“" + tr + "” · " + searchResults.length + (searchResults.length === 1 ? " result" : " results");
+    renderFiles();
+  }
+  $("micBtn").onclick = () => { if (mic.state === "listening") stopMic(true); else if (mic.state === "idle") startMic(); };
+
+  // ---------- Settings: Search & AI card ----------
+  const MODEL_STATE_LABEL = { ready: "Installed", missing: "Not installed", partial: "Incomplete — download again", downloading: "Downloading…" };
+  async function refreshSearchPanel() {
+    const box = $("modelsBox");
+    if (!state.running) {
+      box.innerHTML = `<div class="meta">Start the server to manage AI models.</div>`;
+      $("modelsDirPath").textContent = state.modelsDir || "—";
+      $("searchIndexLine").textContent = "—";
+      $("searchRuntimeLine").textContent = "";
+      return;
+    }
+    const [ml, st] = await Promise.all([ipc({ cmd: "search_models" }), ipc({ cmd: "search_status" })]);
+    const models = (ml && ml.models) || [];
+    const owned = ml && ml.owned;
+    $("modelsDirPath").textContent = (ml && ml.models_dir) || state.modelsDir || "—";
+    $("chooseModelsBtn").style.display = owned === false ? "" : "";
+    box.innerHTML = models.map((m) => {
+      const stateLabel = m.state && m.state.startsWith("invalid") ? "Damaged file — download again" : (MODEL_STATE_LABEL[m.state] || m.state);
+      const pct = m.state === "downloading" && m.progress && m.progress.total ? Math.round(100 * m.progress.done / m.progress.total) : 0;
+      const prog = m.state === "downloading" ? `<span class="meta">${fmtSize(m.progress ? m.progress.done : 0)} / ${fmtSize(m.bytes)}</span><span class="bar" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><i style="width:${pct}%"></i></span>` : "";
+      const action = m.state === "ready"
+        ? (owned ? `<button class="btn sm danger" data-remove="${esc(m.id)}">Remove</button>` : ``)
+        : (m.state === "downloading" ? `` : `<button class="btn sm primary" data-download="${esc(m.id)}">Download</button>`);
+      return `<div class="modelrow"><div class="grow"><div class="nm">${esc(m.label)} <span class="pill ${m.state === "ready" ? "ok" : ""}">${esc(stateLabel)}</span></div><div class="meta">${fmtSize(m.bytes)} · ${esc(m.license || "")} · ${esc(m.id)}</div></div>${prog}${action}</div>`;
+    }).join("") || `<div class="meta">No model definitions available.</div>`;
+    box.querySelectorAll("[data-download]").forEach((b) => b.onclick = async () => {
+      b.disabled = true; b.textContent = "Starting…";
+      const r = await ipc({ cmd: "search_model_download", id: b.dataset.download });
+      if (!r || !r.ok) toast((r && r.error) || "Download failed");
+      await refreshSearchPanel();
+    });
+    box.querySelectorAll("[data-remove]").forEach((b) => b.onclick = async () => {
+      b.disabled = true; b.textContent = "Removing…";
+      const r = await ipc({ cmd: "search_model_remove", id: b.dataset.remove });
+      if (!r || !r.ok) toast((r && r.error) || "Remove failed");
+      await refreshSearchPanel();
+    });
+    const s = st || {};
+    $("searchIndexLine").textContent = `Index: ${s.indexed || 0} indexed · ${s.pending || 0} pending · ${s.skipped || 0} skipped` + (s.failed ? ` · ${s.failed} failed` : "");
+    const mm = s.models || {};
+    const ready = Object.entries(mm).filter(([, v]) => v === "ready").map(([k]) => k);
+    $("searchRuntimeLine").textContent = ready.length
+      ? `Search models ready: ${ready.join(", ")} · vectors ${s.dim || 256}-d`
+      : "No AI models installed — search works on file names only. Download EmbeddingGemma-2 for meaning search, TinyASR for voice search.";
+  }
+  $("chooseModelsBtn").onclick = async () => {
+    const r = await ipc({ cmd: "choose_models_folder" });
+    if (r && r.ok) { state.modelsDir = r.path; toast("Models folder changed"); await refresh(); await refreshSearchPanel(); }
+  };
+  $("reindexBtn").onclick = async () => {
+    const b = $("reindexBtn"); b.disabled = true; b.textContent = "Rebuilding…";
+    const r = await ipc({ cmd: "search_reindex" });
+    b.disabled = false; b.textContent = "Rebuild index";
+    toast(r && r.ok ? "Index cleared — files are being re-indexed" : "Rebuild failed");
+    await refreshSearchPanel();
+  };
+  // poll model status briefly while the Search & AI card is visible (progress bars)
+  setInterval(() => { if (state.running && $("view-settings").classList.contains("on")) refreshSearchPanel(); }, 4000);
+  renderMic();
+  if (!micSupported()) $("micBtn").style.display = "none";
+
   document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
   setInterval(refresh, 4000);
 })();

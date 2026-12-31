@@ -19,6 +19,17 @@ struct Ctx {
     port: Mutex<u16>,
     lan_url: Mutex<String>,
     autostart: Mutex<bool>,
+    models_dir: Mutex<String>,
+}
+
+/// Default models folder: macOS Application Support / PhotoSync / models.
+fn default_models_dir() -> String {
+    let base = if cfg!(target_os = "macos") {
+        std::env::var("HOME").ok().map(|h| PathBuf::from(h).join("Library").join("Application Support"))
+    } else {
+        std::env::var("XDG_DATA_HOME").ok().map(PathBuf::from).or_else(|| std::env::var("HOME").ok().map(|h| PathBuf::from(h).join(".local").join("share")))
+    };
+    base.map(|b| b.join("PhotoSync").join("models").to_string_lossy().to_string()).unwrap_or_default()
 }
 
 /// Candidates: next to the executable, ../Resources (macOS .app), or the cwd/workspace.
@@ -183,6 +194,11 @@ fn cmd_start(ctx: &Ctx, port: u16, dest: &str, cert_dir: &str) -> Result<(), Str
     let cert_path = std::fs::canonicalize(&cert_dir).unwrap_or_else(|_| PathBuf::from(&cert_dir));
     let mut cmd = Command::new(&bin);
     cmd.args(["--port", &port.to_string(), "--dest", &dest, "--cert-dir", &cert_path.to_string_lossy(), "--local-http", "44790"]);
+    let mdir = ctx.models_dir.lock().unwrap().clone();
+    if !mdir.is_empty() {
+        let _ = std::fs::create_dir_all(&mdir);
+        cmd.args(["--models-dir", &mdir]);
+    }
     if let Some(assets) = resolve_bundled("assets") {
         cmd.args(["--index", &assets.join("index.html").to_string_lossy()]);
     }
@@ -252,7 +268,8 @@ fn handle_ipc(ctx: &Ctx, body: &str) -> (String, String) {
                 "dest": dest.clone(), "port": port, "cert_dir": cert_dir.clone(),
                 "https": https, "version": env!("CARGO_PKG_VERSION"), "accounts": accounts,
                 "free_bytes": free_bytes(&dest), "autostart": *ctx.autostart.lock().unwrap(),
-                "cert_not_after": cert_not_after(&cert_dir)
+                "cert_not_after": cert_not_after(&cert_dir),
+                "models_dir": ctx.models_dir.lock().unwrap().clone()
             })
         }
         "start_server" => {
@@ -265,7 +282,8 @@ fn handle_ipc(ctx: &Ctx, body: &str) -> (String, String) {
                     save_config(&serde_json::json!({
                         "dest": ctx.dest.lock().unwrap().clone(), "port": port,
                         "cert_dir": ctx.cert_dir.lock().unwrap().clone(),
-                        "autostart": *ctx.autostart.lock().unwrap()
+                        "autostart": *ctx.autostart.lock().unwrap(),
+                        "models_dir": ctx.models_dir.lock().unwrap().clone()
                     }));
                     serde_json::json!({"ok": true})
                 }
@@ -357,6 +375,83 @@ fn handle_ipc(ctx: &Ctx, body: &str) -> (String, String) {
             let body = out.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
             serde_json::from_str(&body).unwrap_or_else(|_| serde_json::json!({"ok": false, "error": "save failed"}))
         }
+        "search_models" => {
+            let body = http_get(ctx, "/api/search/models");
+            serde_json::from_str(&body).unwrap_or_else(|_| serde_json::json!({"ok": false, "models": []}))
+        }
+        "search_status" => {
+            let body = http_get(ctx, "/api/search/status");
+            serde_json::from_str(&body).unwrap_or_else(|_| serde_json::json!({"ok": false}))
+        }
+        "search" => {
+            let q = v["q"].as_str().unwrap_or("");
+            let kind = v["kind"].as_str().unwrap_or("all");
+            let enc: String = q.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{:02X}", b) }).collect();
+            let path = format!("/api/search?q={}&all=1&kind={}&limit=50", enc, kind);
+            let body = http_get(ctx, &path);
+            serde_json::from_str(&body).unwrap_or_else(|_| serde_json::json!({"ok": false, "mode": "error", "results": []}))
+        }
+        "search_voice" => {
+            let b64 = v["wav_base64"].as_str().unwrap_or("");
+            let kind = v["kind"].as_str().unwrap_or("all");
+            let tmp = std::env::temp_dir().join(format!("ps-voice-{}.wav", uuid_like()));
+            let ok = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64.as_bytes())
+                .map(|bytes| std::fs::write(&tmp, bytes).is_ok())
+                .unwrap_or(false);
+            if !ok {
+                serde_json::json!({"ok": false, "error": "bad audio"})
+            } else {
+                let out = Command::new("curl")
+                    .args(["-s", "-m", "60", "-X", "POST", "-H", "content-type: audio/wav", "--data-binary", &format!("@{}", tmp.display()), &format!("http://127.0.0.1:44790/api/search/voice?all=1&kind={}", kind)])
+                    .output();
+                let _ = std::fs::remove_file(&tmp);
+                let body = out.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+                serde_json::from_str(&body).unwrap_or_else(|_| serde_json::json!({"ok": false, "error": "voice search failed"}))
+            }
+        }
+        "search_model_download" => {
+            let id = v["id"].as_str().unwrap_or("");
+            let out = Command::new("curl")
+                .args(["-s", "-m", "15", "-X", "POST", &format!("http://127.0.0.1:44790/api/search/models/{}/download", id)])
+                .output();
+            let body = out.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+            serde_json::from_str(&body).unwrap_or_else(|_| serde_json::json!({"ok": false, "error": "download failed"}))
+        }
+        "search_model_remove" => {
+            let id = v["id"].as_str().unwrap_or("");
+            let out = Command::new("curl")
+                .args(["-s", "-m", "15", "-X", "DELETE", &format!("http://127.0.0.1:44790/api/search/models/{}", id)])
+                .output();
+            let body = out.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+            serde_json::from_str(&body).unwrap_or_else(|_| serde_json::json!({"ok": false, "error": "remove failed"}))
+        }
+        "search_reindex" => {
+            let out = Command::new("curl")
+                .args(["-s", "-m", "15", "-X", "POST", "http://127.0.0.1:44790/api/search/reindex"])
+                .output();
+            let body = out.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+            serde_json::from_str(&body).unwrap_or_else(|_| serde_json::json!({"ok": false}))
+        }
+        "choose_models_folder" => {
+            if let Some(dir) = cmd_pick_folder() {
+                *ctx.models_dir.lock().unwrap() = dir.clone();
+                let port = *ctx.port.lock().unwrap();
+                let dest = ctx.dest.lock().unwrap().clone();
+                let cert = ctx.cert_dir.lock().unwrap().clone();
+                let autostart = *ctx.autostart.lock().unwrap();
+                let running = ctx.child.lock().unwrap().is_some();
+                if running {
+                    let _ = cmd_start(ctx, port, &dest, &cert);
+                }
+                save_config(&serde_json::json!({
+                    "dest": dest, "port": port, "cert_dir": cert, "autostart": autostart,
+                    "models_dir": dir
+                }));
+                serde_json::json!({"ok": true, "path": dir})
+            } else {
+                serde_json::json!({"ok": false})
+            }
+        }
         "delete_file" => {
             let dev = v["device"].as_str().unwrap_or("");
             let stored = v["stored"].as_str().unwrap_or("");
@@ -377,6 +472,7 @@ fn main() -> wry::Result<()> {
     let dest = cfg["dest"].as_str().filter(|d| !d.is_empty()).map(|d| d.to_string()).unwrap_or_else(|| default_dest().to_string_lossy().to_string());
     let port = cfg["port"].as_u64().unwrap_or(443) as u16;
     let autostart = cfg["autostart"].as_bool().unwrap_or(true);
+    let models_dir = cfg["models_dir"].as_str().filter(|d| !d.is_empty()).map(|d| d.to_string()).unwrap_or_else(default_models_dir);
     let ctx = Arc::new(Ctx {
         child: Mutex::new(None),
         dest: Mutex::new(dest),
@@ -384,6 +480,7 @@ fn main() -> wry::Result<()> {
         port: Mutex::new(port),
         lan_url: Mutex::new(String::new()),
         autostart: Mutex::new(autostart),
+        models_dir: Mutex::new(models_dir),
     });
 
     // Resolve desktop/index.html and certs/ from the .app bundle (Resources) or workspace.
