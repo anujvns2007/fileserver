@@ -1288,7 +1288,7 @@
     }).catch(() => {});
     try {
       // all users' files? default to this user's; ?all=1 for everyone
-      const r = await fetch("/api/files?all=1");
+      const r = await fetch("/api/files?all=1&_=" + Date.now(), { cache: "no-store" });
       const j = await r.json();
       if (!j.ok) throw new Error(j.error || "error");
       let items = j.items || [];
@@ -1307,7 +1307,7 @@
         const b = document.createElement("button");
         b.className = "mchip" + (mKind === k.key ? " on" : "");
         b.innerHTML = `${k.label} <span class="cnt">${n}</span>`;
-        b.onclick = () => { mKind = k.key; mUser = "all"; refreshFiles(); };
+        b.onclick = () => { mKind = k.key; refreshFiles(); };
         kf.appendChild(b);
       }
       const uf = $("mUserFilters");

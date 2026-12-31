@@ -18,6 +18,7 @@ struct Ctx {
     cert_dir: Mutex<String>,
     port: Mutex<u16>,
     lan_url: Mutex<String>,
+    autostart: Mutex<bool>,
 }
 
 /// Candidates: next to the executable, ../Resources (macOS .app), or the cwd/workspace.
@@ -43,6 +44,45 @@ fn read_bundled(rel: &str) -> Option<String> {
 
 fn resolve_bundled(rel: &str) -> Option<PathBuf> {
     bundled_candidates(rel).into_iter().find(|p| p.exists())
+}
+
+fn config_path() -> Option<PathBuf> {
+    let base = if cfg!(target_os = "macos") {
+        std::env::var("HOME").ok().map(|h| PathBuf::from(h).join("Library").join("Application Support"))
+    } else {
+        std::env::var("XDG_CONFIG_HOME").ok().map(PathBuf::from).or_else(|| std::env::var("HOME").ok().map(|h| PathBuf::from(h).join(".config")))
+    }?;
+    Some(base.join("PhotoSync").join("config.json"))
+}
+
+fn load_config() -> serde_json::Value {
+    config_path().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+fn save_config(v: &serde_json::Value) {
+    if let Some(p) = config_path() {
+        if let Some(dir) = p.parent() { let _ = std::fs::create_dir_all(dir); }
+        let _ = std::fs::write(p, v.to_string());
+    }
+}
+
+fn free_bytes(dest: &str) -> Option<u64> {
+    let dir = if dest.is_empty() { "." } else { dest };
+    let dir = if Path::new(dir).exists() { dir.to_string() } else { std::env::var("HOME").unwrap_or_else(|_| ".".into()) };
+    let out = Command::new("df").args(["-k", &dir]).output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let line = text.lines().nth(1)?;
+    let avail: u64 = line.split_whitespace().nth(3)?.parse().ok()?;
+    Some(avail * 1024)
+}
+
+fn cert_not_after(cert_dir: &str) -> Option<String> {
+    let pem = Path::new(cert_dir).join("server.pem");
+    if !pem.exists() { return None; }
+    let out = Command::new("openssl").args(["x509", "-enddate", "-noout", "-in"]).arg(&pem).output().ok()?;
+    let s = String::from_utf8_lossy(&out.stdout);
+    let v = s.trim().strip_prefix("notAfter=")?;
+    Some(v.to_string())
 }
 
 fn server_binary() -> PathBuf {
@@ -191,23 +231,61 @@ fn handle_ipc(ctx: &Ctx, body: &str) -> (String, String) {
     let data = match cmd {
         "status" => {
             let running = ctx.child.lock().unwrap().as_mut().map(|c| matches!(c.try_wait(), Ok(None))).unwrap_or(false);
-            let helpers: String = http_get(ctx, "/api/server/info");
-            let hv: serde_json::Value = serde_json::from_str(&helpers).unwrap_or_default();
-            let accounts = if running { hv["accounts"].clone() } else { serde_json::json!([]) };
             let port = *ctx.port.lock().unwrap();
+            let cert_dir = ctx.cert_dir.lock().unwrap().clone();
+            let https = std::path::Path::new(&cert_dir).join("server.pem").exists();
+            let mut url = ctx.lan_url.lock().unwrap().clone();
+            if running && !https {
+                url = format!("http://{}:{}", lan_ip(), port);
+            }
+            let accounts = if running {
+                let helpers: String = http_get(ctx, "/api/server/info");
+                let hv: serde_json::Value = serde_json::from_str(&helpers).unwrap_or_default();
+                hv["accounts"].clone()
+            } else {
+                serde_json::json!([])
+            };
+            let dest = ctx.dest.lock().unwrap().clone();
             serde_json::json!({
-                "running": running, "url": ctx.lan_url.lock().unwrap().clone(),
+                "running": running, "url": url,
                 "local_url": if running { "http://127.0.0.1:44790".to_string() } else { String::new() },
-                "dest": ctx.dest.lock().unwrap().clone(), "port": port, "accounts": accounts
+                "dest": dest.clone(), "port": port, "cert_dir": cert_dir.clone(),
+                "https": https, "version": env!("CARGO_PKG_VERSION"), "accounts": accounts,
+                "free_bytes": free_bytes(&dest), "autostart": *ctx.autostart.lock().unwrap(),
+                "cert_not_after": cert_not_after(&cert_dir)
             })
         }
         "start_server" => {
             let port = v["port"].as_u64().unwrap_or(443) as u16;
             let dest = v["dest"].as_str().unwrap_or("");
             let cert = v["cert_dir"].as_str().unwrap_or("");
+            if let Some(a) = v["autostart"].as_bool() { *ctx.autostart.lock().unwrap() = a; }
             match cmd_start(ctx, port, dest, cert) {
-                Ok(()) => serde_json::json!({"ok": true}),
+                Ok(()) => {
+                    save_config(&serde_json::json!({
+                        "dest": ctx.dest.lock().unwrap().clone(), "port": port,
+                        "cert_dir": ctx.cert_dir.lock().unwrap().clone(),
+                        "autostart": *ctx.autostart.lock().unwrap()
+                    }));
+                    serde_json::json!({"ok": true})
+                }
                 Err(e) => serde_json::json!({"ok": false, "error": e}),
+            }
+        }
+        "cert_info" => {
+            let dir = ctx.cert_dir.lock().unwrap().clone();
+            serde_json::json!({"present": Path::new(&dir).join("server.pem").exists(), "not_after": cert_not_after(&dir)})
+        }
+        "renew_cert" => {
+            let dir = ctx.cert_dir.lock().unwrap().clone();
+            match resolve_bundled("scripts/renew-cert.sh") {
+                Some(script) => {
+                    match Command::new("bash").arg(&script).arg(&dir).output() {
+                        Ok(o) => serde_json::json!({"ok": o.status.success(), "not_after": cert_not_after(&dir), "log": String::from_utf8_lossy(&o.stdout).trim().to_string()}),
+                        Err(e) => serde_json::json!({"ok": false, "error": e.to_string()}),
+                    }
+                }
+                None => serde_json::json!({"ok": false, "error": "renew-cert.sh not found"}),
             }
         }
         "stop_server" => { stop_locked(ctx); serde_json::json!({"ok": true}) }
@@ -246,6 +324,25 @@ fn handle_ipc(ctx: &Ctx, body: &str) -> (String, String) {
             serde_json::from_str(&body).unwrap_or_else(|_| serde_json::json!({"ok": false}))
         }
         "pick_folder" => serde_json::json!({"path": cmd_pick_folder()}),
+        "pick_files" => {
+            let picked: Vec<String> = rfd::FileDialog::new().set_title("Add files to library").pick_files().unwrap_or_default().into_iter().map(|p| p.to_string_lossy().to_string()).collect();
+            serde_json::json!({"paths": picked})
+        }
+        "import_files" => {
+            let device = v["device"].as_str().unwrap_or("");
+            let paths: Vec<String> = v["paths"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
+            let mut results = Vec::new();
+            for p in paths {
+                let out = Command::new("curl")
+                    .args(["-s", "-m", "300", "-F", &format!("device={}", device), "-F", &format!("file=@{}", p), "http://127.0.0.1:44790/api/admin/import"])
+                    .output();
+                let body = out.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+                let mut r: serde_json::Value = serde_json::from_str(&body).unwrap_or_else(|_| serde_json::json!({"ok": false, "error": "import failed"}));
+                if let Some(o) = r.as_object_mut() { o.insert("path".into(), serde_json::json!(p)); }
+                results.push(r);
+            }
+            serde_json::json!({"ok": true, "results": results})
+        }
         "copy" => { cmd_copy(v["text"].as_str().unwrap_or("")); serde_json::json!({"ok": true}) }
         "open_url" => { cmd_open_url(v["url"].as_str().unwrap_or("")); serde_json::json!({"ok": true}) }
         "save_file" => {
@@ -276,19 +373,26 @@ fn handle_ipc(ctx: &Ctx, body: &str) -> (String, String) {
 }
 
 fn main() -> wry::Result<()> {
-    let dest = default_dest().to_string_lossy().to_string();
+    let cfg = load_config();
+    let dest = cfg["dest"].as_str().filter(|d| !d.is_empty()).map(|d| d.to_string()).unwrap_or_else(|| default_dest().to_string_lossy().to_string());
+    let port = cfg["port"].as_u64().unwrap_or(443) as u16;
+    let autostart = cfg["autostart"].as_bool().unwrap_or(true);
     let ctx = Arc::new(Ctx {
         child: Mutex::new(None),
         dest: Mutex::new(dest),
         cert_dir: Mutex::new("certs".into()),
-        port: Mutex::new(443),
+        port: Mutex::new(port),
         lan_url: Mutex::new(String::new()),
+        autostart: Mutex::new(autostart),
     });
 
     // Resolve desktop/index.html and certs/ from the .app bundle (Resources) or workspace.
     let html = read_bundled("desktop/index.html")
         .unwrap_or_else(|| "<h1>desktop/index.html missing</h1>".into());
-    if let Some(certs) = resolve_bundled("certs") {
+    let cfg_cert = cfg["cert_dir"].as_str().filter(|c| !c.is_empty()).map(|c| c.to_string());
+    if let Some(certs) = cfg_cert {
+        *ctx.cert_dir.lock().unwrap() = certs;
+    } else if let Some(certs) = resolve_bundled("certs") {
         *ctx.cert_dir.lock().unwrap() = certs.to_string_lossy().to_string();
     }
 
@@ -304,22 +408,35 @@ fn main() -> wry::Result<()> {
     let builder = WebViewBuilder::new()
         .with_html(&html)
         .with_devtools(true)
+        .with_drag_drop_handler(|ev: wry::DragDropEvent| {
+            if let wry::DragDropEvent::Drop { paths, .. } = ev {
+                let ps: Vec<String> = paths.into_iter().map(|p| p.to_string_lossy().to_string()).collect();
+                let js = format!("window.__onDrop && window.__onDrop({});", serde_json::to_string(&ps).unwrap_or_default());
+                PENDING.lock().unwrap().push(js);
+            }
+            true
+        })
         .with_ipc_handler(move |req: Request<String>| {
-            let (id, data) = handle_ipc(&ipc_ctx, req.body());
-            let js = format!("window.__ipcResult({}, {});", serde_json::to_string(&id).unwrap_or_default(), data);
-            // The webview handle is not available in this closure; the script is queued
-            // through a global and executed by the polling timer injected in the page.
-            PENDING.lock().unwrap().push(js);
+            let ctx = ipc_ctx.clone();
+            let body = req.body().to_string();
+            // Handle off the UI thread: start/restart polls for health up to 12 s and
+            // status shells out to curl; blocking here froze the webview.
+            std::thread::spawn(move || {
+                let (id, data) = handle_ipc(&ctx, &body);
+                let js = format!("window.__ipcResult({}, {});", serde_json::to_string(&id).unwrap_or_default(), data);
+                PENDING.lock().unwrap().push(js);
+            });
         });
     let webview = build_webview(builder, &window).expect("webview");
 
     // Single-click: bring the server up automatically unless --no-autostart.
-    if !std::env::args().any(|a| a == "--no-autostart") {
+    if autostart && !std::env::args().any(|a| a == "--no-autostart") {
         let start_ctx = ctx.clone();
         std::thread::spawn(move || {
             let certs = start_ctx.cert_dir.lock().unwrap().clone();
             let dest = start_ctx.dest.lock().unwrap().clone();
-            if let Err(e) = cmd_start(&start_ctx, 443, &dest, &certs) {
+            let port = *start_ctx.port.lock().unwrap();
+            if let Err(e) = cmd_start(&start_ctx, port, &dest, &certs) {
                 eprintln!("autostart failed: {}", e);
             }
         });

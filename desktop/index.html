@@ -19,19 +19,20 @@
   button:focus-visible, input:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
   ::selection { background: var(--accent); color: #fff; }
 
-  .app { display: grid; grid-template-columns: 224px 1fr; height: 100vh; }
+  .app { display: grid; grid-template-columns: 224px minmax(0, 1fr); height: 100vh; }
   .side { background: #141b2d; color: #cfd6e6; display: flex; flex-direction: column; padding: 18px 12px; gap: 4px; }
   .brand { display: flex; align-items: center; gap: 10px; padding: 4px 10px 18px; color: #fff; font-size: 16px; font-weight: 750; letter-spacing: -0.02em; }
   .brand svg { color: #8b83ff; }
   .nav { display: flex; flex-direction: column; gap: 2px; }
   .nav button { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 10px; font-size: 14px; font-weight: 600; color: #b9c2d8; text-align: left; }
   .nav button:hover { background: rgba(255,255,255,.06); color: #fff; }
-  .nav button.on { background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #fff; }
+  .nav button.on { background: rgba(124,131,255,.18); color: #fff; box-shadow: inset 3px 0 0 #8b83ff; }
   .nav .ico { width: 18px; height: 18px; display: inline-grid; place-items: center; }
   .side .spacer { flex: 1; }
   .side .note { font-size: 11px; color: #7f8aa3; padding: 10px 12px; }
+  .kbd { font: 11px ui-monospace, Menlo, monospace; background: #f2f4fa; border: 1px solid var(--line); border-radius: 5px; padding: 1px 5px; }
 
-  .main { overflow: auto; padding: 22px 26px 40px; }
+  .main { overflow: auto; padding: 22px 26px 40px; min-width: 0; }
   .top { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 20px; }
   .top h1 { font-size: 22px; margin: 0; letter-spacing: -0.03em; }
   .top .sub { color: var(--muted); font-size: 13px; margin-top: 2px; }
@@ -49,8 +50,7 @@
   .card .k { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); font-weight: 700; }
   .card .v { font-size: 22px; font-weight: 750; letter-spacing: -0.03em; margin-top: 6px; font-variant-numeric: tabular-nums; }
   .card .s { font-size: 12px; color: var(--muted); margin-top: 2px; }
-  .card.accent { background: linear-gradient(135deg, #eef0ff, #f5f0ff); border-color: #d5d4ff; }
-  .card.accent .v { color: var(--accent); }
+  .card.accent { background: var(--card); }
 
   .panel { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); padding: 16px; margin-bottom: 16px; }
   .panel h2 { font-size: 14px; margin: 0 0 12px; letter-spacing: -0.01em; }
@@ -69,7 +69,19 @@
   .btn:disabled { opacity: .45; cursor: default; }
   .btn.sm { padding: 6px 10px; font-size: 12px; }
 
-  table { width: 100%; border-collapse: collapse; }
+  .tablewrap { overflow-x: auto; max-width: 100%; }
+  table { width: 100%; border-collapse: collapse; min-width: 600px; }
+  .split { display: grid; grid-template-columns: 1fr auto; gap: 18px; align-items: start; }
+  @media (max-width: 760px) { .app { grid-template-columns: 1fr; height: auto; } .nav { position: static; flex-direction: row; flex-wrap: wrap; } .main { padding: 16px; } .split { grid-template-columns: 1fr; } .cards { grid-template-columns: 1fr; } }
+  input, select, textarea { font: inherit; }
+  select { padding: 8px 10px; border: 1.5px solid var(--line); border-radius: 10px; background: #fff; color: var(--ink); font-size: 13px; }
+  select:focus { outline: none; border-color: var(--accent); }
+  select:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
+  .toolbar input[type=search] { min-width: 140px; flex: 1; }
+  .dropzone { border: 2px dashed var(--line); border-radius: var(--radius); padding: 22px; text-align: center; color: var(--muted); margin-bottom: 12px; display: none; }
+  body.dragging .dropzone { display: block; border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+  .vfoot input[type=number] { width: 78px; }
   th { text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: .07em; color: var(--muted); padding: 8px 8px; border-bottom: 1px solid var(--line); }
   td { padding: 9px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; font-size: 13px; }
   tr:last-child td { border-bottom: 0; }
@@ -98,6 +110,7 @@
   input:focus { outline: none; border-color: var(--accent); }
   .inline-between { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
   .inline-between h2 { margin: 0; }
+  .warnrow { margin-top: 10px; padding: 9px 12px; border-radius: 10px; background: #fef3c7; color: #92400e; font-size: 12px; font-weight: 600; }
   .qr { width: 150px; height: 150px; border: 1px solid var(--line); border-radius: 12px; background: #fff; padding: 8px; display: grid; place-items: center; flex: none; }
   .qr svg { width: 100%; height: 100%; display: block; }
   /* ---------- viewer overlay ---------- */
@@ -168,7 +181,7 @@
           <button class="btn" id="copyBtn">Copy link</button>
           <button class="btn" id="openBtn">Open in browser</button>
         </div>
-        <div class="row" style="margin-top:14px;align-items:flex-start;gap:18px">
+        <div class="split" style="margin-top:14px">
           <div id="qrBox" class="qr"><div class="empty" style="padding:0">Start the server to show a QR code</div></div>
           <div class="grow">
             <div style="font-weight:700;margin-bottom:4px">Scan with your phone camera</div>
@@ -177,35 +190,48 @@
           </div>
         </div>
         <div class="path" style="margin-top:8px" id="destPath">Storage: —</div>
+        <div id="httpWarn" class="warnrow" style="display:none">No HTTPS certificate found — the server is running plain HTTP. Phone features like HTTP/3 and folder picking need HTTPS.</div>
       </div>
       <div class="panel">
-        <div class="inline-between"><h2>Accounts</h2><button class="btn sm" id="refreshAccounts">Refresh</button></div>
-        <div id="accountsBox" class="empty">No accounts yet — create one on the phone page.</div>
+        <div class="inline-between"><h2>Accounts</h2><button class="btn sm" id="refreshAccounts" title="Refresh now">↻</button></div>
+        <div class="tablewrap" id="accountsWrap"><div id="accountsBox" class="empty">No accounts yet — create one on the phone page.</div></div>
       </div>
     </section>
 
     <section class="view" id="view-files">
+      <div class="dropzone" id="dropzone">Drop files here to import them into the selected account</div>
       <div class="panel">
-        <div class="tabs" id="kindTabs"></div>
-        <div class="tabs" id="accountTabs"></div>
-        <table>
+        <div class="toolbar">
+          <div class="tabs" id="kindTabs" style="margin:0"></div>
+          <select id="accountSelect" aria-label="Filter by user"></select>
+          <input type="search" id="fileSearch" placeholder="Search files…" aria-label="Search files">
+          <select id="importAccount" aria-label="Import into account" title="Import into account"></select>
+          <button class="btn sm" id="importBtn" title="Add files from this computer to the selected account">＋ Add files</button>
+          <select id="fileSort" aria-label="Sort files">
+            <option value="newest">Newest</option>
+            <option value="oldest">Oldest</option>
+            <option value="name">Name A–Z</option>
+            <option value="largest">Largest</option>
+          </select>
+        </div>
+        <div class="tablewrap"><table>
           <thead><tr><th style="width:52px"></th><th>File</th><th>Account</th><th>Size</th><th>Received</th><th></th></tr></thead>
           <tbody id="filesBody"></tbody>
-        </table>
+        </table></div>
         <div id="filesEmpty" class="empty">Nothing received yet.</div>
       </div>
     </section>
 
     <section class="view" id="view-dupes">
       <div class="panel">
-        <div class="inline-between"><h2>Duplicate photos &amp; videos</h2><button class="btn sm" id="refreshDupes">Refresh</button></div>
+        <div class="inline-between"><h2>Duplicate photos &amp; videos</h2><button class="btn sm" id="refreshDupes" title="Refresh now">↻</button></div>
         <div id="dupesBox"></div>
       </div>
     </section>
 
     <section class="view" id="view-bin">
       <div class="panel">
-        <div class="inline-between"><h2>Bin</h2><button class="btn sm" id="refreshBin">Refresh</button></div>
+        <div class="inline-between"><h2>Bin</h2><button class="btn sm" id="refreshBin" title="Refresh now">↻</button></div>
         <div class="meta" style="margin-bottom:10px">Deleted files stay in the bin for <b>30 days</b>. Restore them any time until then — after that they are deleted permanently.</div>
         <div id="binBox"></div>
       </div>
@@ -225,19 +251,29 @@
           <input type="text" id="certDirInput" value="certs" style="width:200px">
         </div>
         <div class="row">
+          <label class="meta"><input type="checkbox" id="autostartChk" checked> Start server automatically on launch</label>
+        </div>
+        <div class="row">
           <button class="btn primary" id="saveSettingsBtn">Save &amp; restart server</button>
+          <span class="meta" id="settingsDirty" style="display:none">Unsaved changes</span>
         </div>
       </div>
       <div class="panel">
+        <h2>Certificate</h2>
+        <div class="meta" id="certStatus">—</div>
+        <div class="row" style="margin-top:10px"><button class="btn" id="renewCertBtn">Renew certificate</button><span class="meta" id="renewMsg"></span></div>
+      </div>
+      <div class="panel">
         <h2>About</h2>
-        <div class="meta">Photo Sync Desktop · server binary ships next to this app · files are stored under <code>&lt;folder&gt;/devices/&lt;account&gt;/files/</code> and deduplicated by SHA-256. Same photo uploaded from another device is reported under Duplicates instead of copied again.</div>
+        <div class="meta">Photo Sync Desktop <span id="verText"></span> · server binary ships next to this app · files are stored under <code>&lt;folder&gt;/devices/&lt;account&gt;/files/</code> and deduplicated by SHA-256. Same photo uploaded from another device is reported under Duplicates instead of copied again.</div>
+        <div class="meta" style="margin-top:8px">Shortcuts: <span class="kbd">⌘1</span>–<span class="kbd">⌘5</span> switch views · <span class="kbd">⌘F</span> search files · <span class="kbd">Esc</span> close viewer</div>
       </div>
     </section>
   </main>
 </div>
 
 <div class="overlay" id="overlay">
-  <div class="viewer" role="dialog" aria-modal="true">
+  <div class="viewer" role="dialog" aria-modal="true" aria-label="File viewer">
     <div class="vhead">
       <span class="nm" id="vName">—</span>
       <span class="meta" id="vMeta"></span>
@@ -260,7 +296,7 @@
   window.__lastIpc = {};
   window.__ipcResult = (id, payload) => { const f = window.__lastIpc[id]; if (f) { delete window.__lastIpc[id]; f(payload); } };
 
-  let state = { running: false, url: "", localUrl: "", dest: "", port: 443, accounts: [], files: [], dupes: [], binItems: [] };
+  let state = { running: false, url: "", localUrl: "", dest: "", port: 443, certDir: "", https: false, version: "", autostart: true, freeBytes: null, certNotAfter: "", accounts: [], files: [], dupes: [], binItems: [] };
   let accountFilter = "all";
   let kindFilter = "all";
   const KINDS = [
@@ -276,13 +312,19 @@
   function isImg(name) { return /\.(jpe?g|png|gif|webp|heic|bmp|tiff?)$/i.test(name); }
   function isVid(name) { return /\.(mp4|mov|m4v|mkv|webm|avi|3gp)$/i.test(name); }
 
+  let pending = false;
   function setStatus() {
     const el = $("serverState");
-    el.className = "state " + (state.running ? "on" : "off");
-    $("serverStateText").textContent = state.running ? "Running" : "Stopped";
+    el.className = "state " + (pending ? "busy" : state.running ? "on" : "off");
+    $("serverStateText").textContent = pending ? "Starting…" : state.running ? "Running" : "Stopped";
     $("startBtn").style.display = state.running ? "none" : "";
     $("stopBtn").style.display = state.running ? "" : "none";
-    $("startBtn").disabled = false;
+    $("startBtn").disabled = pending;
+  }
+  function syncSettingsInputs() {
+    const ci = $("certDirInput"), pi = $("portInput");
+    if (document.activeElement !== ci && state.certDir) ci.value = state.certDir;
+    if (document.activeElement !== pi && state.port) pi.value = state.port;
   }
 
   async function renderOverview() {
@@ -290,19 +332,34 @@
     try { $("urlShort").textContent = state.url ? new URL(state.url).host.split(".")[0].replace(/-/g, ".").slice(0, 15) : "—"; } catch (e) { $("urlShort").textContent = "—"; }
     $("urlHint").textContent = state.running ? "Open on your phone (same Wi-Fi)" : "Start the server to get a URL";
     $("urlType").textContent = state.url || "—";
+    $("httpWarn").style.display = state.running && !state.https ? "" : "none";
+    syncSettingsInputs();
     const qr = $("qrBox");
     if (state.running && state.url) {
-      const q = await ipc({ cmd: "qr", url: state.url });
-      qr.innerHTML = q && q.svg ? q.svg : `<div class="empty" style="padding:0">QR unavailable</div>`;
+      if (renderOverview._qrFor !== state.url) {
+        const q = await ipc({ cmd: "qr", url: state.url });
+        renderOverview._qr = q && q.svg ? q.svg : `<div class="empty" style="padding:0">QR unavailable</div>`;
+        renderOverview._qrFor = state.url;
+      }
+      if (qr.innerHTML !== renderOverview._qr) qr.innerHTML = renderOverview._qr;
     } else {
+      renderOverview._qrFor = "";
       qr.innerHTML = `<div class="empty" style="padding:0">Start the server to show a QR code</div>`;
     }
     $("destPath").textContent = "Storage: " + (state.dest || "—");
     $("settingsDest").textContent = state.dest || "—";
+    $("verText").textContent = state.version ? "v" + state.version : "";
+    const ne = state.certNotAfter ? new Date(state.certNotAfter) : null;
+    const expDays = ne && !isNaN(ne) ? Math.ceil((ne - Date.now()) / 86400000) : null;
+    $("certStatus").innerHTML = state.https
+      ? `Certificate present — HTTPS and HTTP/3 active.${ne ? ` Expires <b>${esc(ne.toLocaleDateString())}</b>${expDays != null && expDays < 14 ? ` <span class="pill warn">renew soon (${expDays}d)</span>` : ""}` : ""}`
+      : "No certificate found — server runs plain HTTP.";
+    if (state.autostart != null && document.activeElement !== $("autostartChk")) $("autostartChk").checked = !!state.autostart;
+    dirtyCheck();
     const total = state.files.length;
     const bytes = state.files.reduce((s, f) => s + (f.size || 0), 0);
     $("fileCount").textContent = total;
-    $("fileBytes").textContent = fmtSize(bytes);
+    $("fileBytes").textContent = fmtSize(bytes) + (state.freeBytes != null ? " · " + fmtSize(state.freeBytes) + " free" : "");
     $("dupeCount").textContent = state.dupes.reduce((s, g) => s + Math.max(0, (g.count || 1) - 1), 0);
     $("accountsBox").innerHTML = state.accounts.length
       ? `<table><thead><tr><th>Account</th><th>Files</th><th>Size</th><th>Folder</th></tr></thead><tbody>` +
@@ -311,7 +368,6 @@
   }
 
   function renderFiles() {
-    // Kind tabs (All / Photos / Videos / Documents)
     const kt = $("kindTabs");
     kt.innerHTML = "";
     const byKind = (k) => state.files.filter((f) => k.match(f));
@@ -322,30 +378,44 @@
       b.onclick = () => { kindFilter = k.key; renderFiles(); };
       kt.appendChild(b);
     }
-    // User tabs for the current kind
     const curKind = KINDS.find((k) => k.key === kindFilter) || KINDS[0];
     const kindFiles = byKind(curKind);
     const accounts = [...new Set(kindFiles.map((f) => f.device))];
     if (accountFilter !== "all" && !accounts.includes(accountFilter)) accountFilter = "all";
-    const tabs = $("accountTabs");
-    tabs.innerHTML = "";
-    for (const acc of ["all", ...accounts]) {
-      const b = document.createElement("button");
-      b.className = "tab" + (accountFilter === acc ? " on" : "");
-      b.textContent = acc === "all" ? `All users (${kindFiles.length})` : `${acc} (${kindFiles.filter((f) => f.device === acc).length})`;
-      b.onclick = () => { accountFilter = acc; renderFiles(); };
-      tabs.appendChild(b);
+    const sel = $("accountSelect");
+    const wanted = ["all", ...accounts].map((a) => a === "all" ? `all|All users (${kindFiles.length})` : `${a}|${a} (${kindFiles.filter((f) => f.device === a).length})`);
+    if (sel._sig !== wanted.join("\n")) {
+      sel._sig = wanted.join("\n");
+      sel.innerHTML = wanted.map((w) => { const [v, l] = w.split("|"); return `<option value="${esc(v)}">${esc(l)}</option>`; }).join("");
     }
-    const rows = kindFiles.filter((f) => accountFilter === "all" || f.device === accountFilter);
+    sel.value = accountFilter;
+    const ia = $("importAccount");
+    const accNames = [...new Set(state.files.map((f) => f.device))].sort();
+    const fallback = state.accounts.map((a) => a.device).sort();
+    const sigA = accNames.length ? accNames.join("\n") : fallback.join("\n");
+    if (ia._sig !== sigA) {
+      ia._sig = sigA;
+      const list = accNames.length ? accNames : fallback;
+      ia.innerHTML = list.map((a) => `<option value="${esc(a)}">Import to: ${esc(a)}</option>`).join("") || `<option value="">Import to: sign up first</option>`;
+    }
+    const q = ($("fileSearch").value || "").trim().toLowerCase();
+    const sort = $("fileSort").value || "newest";
+    let rows = kindFiles.filter((f) => accountFilter === "all" || f.device === accountFilter)
+      .filter((f) => !q || f.name.toLowerCase().includes(q) || (f.device || "").toLowerCase().includes(q));
+    const key = (f) => f.received || "";
+    rows.sort((a, b) => sort === "name" ? a.name.localeCompare(b.name) : sort === "largest" ? (b.size || 0) - (a.size || 0) : sort === "oldest" ? key(a).localeCompare(key(b)) : key(b).localeCompare(key(a)));
+    const sig = JSON.stringify(rows.map((f) => [f.device, f.stored_as, f.name, f.received, f.size, f.category]));
+    if ($("filesBody")._sig === sig) return;
+    $("filesBody")._sig = sig;
     $("filesBody").innerHTML = rows.map((f) => {
       const thumb = isImg(f.name) ? `<img src="${state.localUrl}/api/download/${encodeURIComponent(f.stored_as)}?device=${encodeURIComponent(f.device)}" alt="" loading="lazy">` : (isVid(f.name) ? "▶" : "▤");
-      return `<tr style="cursor:pointer" data-open="${esc(f.device)}|${esc(f.stored_as)}"><td><div class="thumb">${thumb}</div></td><td><div class="nm">${esc(f.name)}</div><div class="meta">${esc(f.category || "")}</div></td><td><span class="pill">${esc(f.device)}</span></td><td>${fmtSize(f.size)}</td><td class="meta">${esc(f.received || "")}</td><td><button class="btn sm danger" data-del="${esc(f.stored_as)}" data-dev="${esc(f.device)}">Delete</button></td></tr>`;
+      return `<tr style="cursor:pointer" data-open="${esc(f.device)}|${esc(f.stored_as)}"><td><div class="thumb">${thumb}</div></td><td><div class="nm">${esc(f.name)}</div><div class="meta">${esc(f.category || "")}</div></td><td><span class="pill">${esc(f.device)}</span></td><td>${fmtSize(f.size)}</td><td class="meta">${esc(f.received || "")}</td><td><button class="btn sm danger" aria-label="Move ${esc(f.name)} to Bin" data-del="${esc(f.stored_as)}" data-dev="${esc(f.device)}">Delete</button></td></tr>`;
     }).join("");
     $("filesEmpty").style.display = rows.length ? "none" : "";
     $("filesBody").querySelectorAll("[data-del]").forEach((b) => b.onclick = async (ev) => {
       ev.stopPropagation();
       const r = await ipc({ cmd: "delete_file", device: b.dataset.dev, stored: b.dataset.del });
-      if (r && r.ok) { toast("Deleted"); await refresh(); } else toast("Delete failed");
+      if (r && r.ok) { toast("Moved to Bin — restorable for 30 days"); await refresh(); } else toast("Delete failed");
     });
     $("filesBody").querySelectorAll("[data-open]").forEach((tr) => tr.onclick = () => {
       const [dev, stored] = tr.dataset.open.split("|");
@@ -353,36 +423,59 @@
       if (f) openViewer(f);
     });
   }
+  $("accountSelect").onchange = () => { accountFilter = $("accountSelect").value; renderFiles(); };
+  $("fileSearch").oninput = () => renderFiles();
+  $("fileSort").onchange = () => renderFiles();
 
   function renderDupes() {
     const box = $("dupesBox");
     if (!state.dupes.length) { box.innerHTML = `<div class="empty">No duplicates found yet. When the same photo is uploaded from another device or account, it will show up here.</div>`; return; }
-    box.innerHTML = state.dupes.map((g) => `
+    box.innerHTML = state.dupes.map((g, gi) => {
+      const f = g.first || {};
+      const thumb = isImg(f.name || "") ? `<img src="${state.localUrl}/api/download/${encodeURIComponent(f.stored_as)}?device=${encodeURIComponent(f.device)}&inline=1" alt="" loading="lazy">` : (isVid(f.name || "") ? "▶" : "▤");
+      return `
       <div class="group">
         <div class="ghead">
+          <div class="thumb">${thumb}</div>
           <span class="pill warn">×${g.count}</span>
-          <div class="grow"><div class="nm">${esc(g.first.name)}</div><div class="meta">first from <b>${esc(g.first.device)}</b> · ${fmtSize(g.size)} · ${esc(g.first.received)}</div></div>
+          <div class="grow"><div class="nm">${esc(f.name)}</div><div class="meta">first from <b>${esc(f.device)}</b> · ${fmtSize(g.size)} · ${esc(f.received)}</div></div>
+          <button class="btn sm" data-dupe-open="${gi}">Open</button>
         </div>
         <div class="copies">${g.copies.map((c) => `<div>also uploaded as <b>${esc(c.name)}</b> from <b>${esc(c.device)}</b>${c.source ? " · " + esc(c.source) : ""} · ${esc(c.received)}</div>`).join("")}</div>
-      </div>`).join("");
+      </div>`;
+    }).join("");
+    box.querySelectorAll("[data-dupe-open]").forEach((b) => b.onclick = () => {
+      const g = state.dupes[Number(b.dataset.dupeOpen)];
+      const f = g && g.first;
+      const hit = f && state.files.find((x) => x.device === f.device && x.stored_as === f.stored_as);
+      if (hit) openViewer(hit); else toast("File not found");
+    });
   }
 
+  let refreshing = false;
   async function refresh() {
-    const st = await ipc({ cmd: "status" });
-    if (st) {
-      state.running = !!st.running; state.url = st.url || ""; state.localUrl = st.local_url || ""; state.dest = st.dest || ""; state.port = st.port || state.port;
-      state.accounts = st.accounts || [];
-    }
-    setStatus();
-    if (state.running) {
-      try {
-        const [filesRes, dupesRes, binRes] = await Promise.all([ipc({ cmd: "admin_files" }), ipc({ cmd: "duplicates" }), ipc({ cmd: "bin_list" })]);
-        if (filesRes && filesRes.ok) state.files = filesRes.items || [];
-        if (dupesRes && dupesRes.ok) state.dupes = dupesRes.groups || [];
-        if (binRes && binRes.ok) state.binItems = binRes.items || [];
-      } catch (e) { /* server not reachable yet */ }
-    } else { state.files = []; state.dupes = []; }
-    await renderOverview(); renderFiles(); renderDupes(); renderBin();
+    if (refreshing) return;
+    if (document.hidden || $("overlay").classList.contains("on")) return;
+    refreshing = true;
+    try {
+      const st = await ipc({ cmd: "status" });
+      if (st) {
+        state.running = !!st.running; state.url = st.url || ""; state.localUrl = st.local_url || ""; state.dest = st.dest || "";
+        state.port = st.port || state.port; state.certDir = st.cert_dir || state.certDir || ""; state.https = !!st.https; state.version = st.version || ""; state.autostart = st.autostart;
+        state.freeBytes = st.free_bytes != null ? st.free_bytes : null; state.certNotAfter = st.cert_not_after || "";
+        state.accounts = st.accounts || [];
+      }
+      setStatus();
+      if (state.running) {
+        try {
+          const [filesRes, dupesRes, binRes] = await Promise.all([ipc({ cmd: "admin_files" }), ipc({ cmd: "duplicates" }), ipc({ cmd: "bin_list" })]);
+          if (filesRes && filesRes.ok) state.files = filesRes.items || [];
+          if (dupesRes && dupesRes.ok) state.dupes = dupesRes.groups || [];
+          if (binRes && binRes.ok) state.binItems = binRes.items || [];
+        } catch (e) { /* server not reachable yet */ }
+      } else { state.files = []; state.dupes = []; state.binItems = []; }
+      await renderOverview(); renderFiles(); renderDupes(); renderBin();
+    } finally { refreshing = false; }
   }
 
   function renderBin() {
@@ -393,9 +486,9 @@
     if (!n) { box.innerHTML = `<div class="empty">Bin is empty. Deleted files show up here for 30 days and can be restored.</div>`; return; }
     box.innerHTML = state.binItems.map((it) => {
       const thumb = isImg(it.name)
-        ? `<img src="http://127.0.0.1:44790/api/bin/${encodeURIComponent(it.id)}/preview" alt="" loading="lazy">`
+        ? `<img src="${state.localUrl}/api/bin/${encodeURIComponent(it.id)}/preview" alt="" loading="lazy">`
         : (isVid(it.name) ? "▶" : "▤");
-      return `<div class="group"><div class="ghead"><div class="thumb">${thumb}</div><div class="grow"><div class="nm">${esc(it.name)}</div><div class="meta">${fmtSize(it.size)} · from <b>${esc(it.device)}</b> · deleted ${esc(it.deleted_at)} · <b>${it.days_left} day(s) left</b></div></div>
+      return `<div class="group"><div class="ghead"><div class="thumb">${thumb}</div><div class="grow"><div class="nm">${esc(it.name)}</div><div class="meta">${fmtSize(it.size)} · from <b>${esc(it.device)}</b> · deleted ${esc(it.deleted_at)} · <span class="${it.days_left <= 3 ? "pill warn" : ""}" style="${it.days_left <= 3 ? "" : "font-weight:700"}">${it.days_left} day(s) left</span></div></div>
         <button class="btn sm" data-restore="${esc(it.id)}">Restore</button>
         <button class="btn sm danger" data-purge="${esc(it.id)}">Delete permanently</button></div></div>`;
     }).join("");
@@ -404,26 +497,65 @@
       if (r && r.ok) { toast("Restored"); await refresh(); } else toast("Restore failed");
     });
     box.querySelectorAll("[data-purge]").forEach((b) => b.onclick = async () => {
-      if (!confirm("Delete permanently? This cannot be undone.")) return;
+      if (!b.dataset.armed) { b.dataset.armed = "1"; b.textContent = "Confirm delete?"; setTimeout(() => { delete b.dataset.armed; b.textContent = "Delete permanently"; }, 4000); return; }
+      b.disabled = true;
       const r = await ipc({ cmd: "bin_purge", id: b.dataset.purge });
-      if (r && r.ok) { toast("Deleted permanently"); await refresh(); } else toast("Delete failed");
+      if (r && r.ok) { toast("Deleted permanently"); await refresh(); } else { b.disabled = false; toast("Delete failed"); }
     });
   }
 
   function showView(v) {
-    document.querySelectorAll(".nav button").forEach((b) => b.classList.toggle("on", b.dataset.view === v));
+    document.querySelectorAll(".nav button").forEach((b) => { b.classList.toggle("on", b.dataset.view === v); if (b.dataset.view === v) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current"); });
     document.querySelectorAll(".view").forEach((s) => s.classList.toggle("on", s.id === "view-" + v));
     const titles = { overview: ["Overview", "Start the server and sync from your phone"], files: ["Files", "Everything received on this computer"], dupes: ["Duplicates", "Same photo or video uploaded more than once"], bin: ["Bin", "Deleted files — kept for 30 days, restorable"], settings: ["Settings", "Storage folder, port and certificates"] };
     $("pageTitle").textContent = titles[v][0]; $("pageSub").textContent = titles[v][1];
   }
 
   $("nav").addEventListener("click", (e) => { const b = e.target.closest("button[data-view]"); if (b) showView(b.dataset.view); });
-  $("startBtn").onclick = async () => { $("startBtn").disabled = true; const r = await ipc({ cmd: "start_server", port: Number($("portInput").value) || 443, dest: state.dest || "" }); if (r && r.ok) { toast("Server started"); } else { toast("Could not start: " + ((r && r.error) || "unknown")); } await refresh(); };
+  $("startBtn").onclick = async () => { pending = true; setStatus(); const r = await ipc({ cmd: "start_server", port: Number($("portInput").value) || 443, dest: state.dest || "", cert_dir: $("certDirInput").value }); pending = false; if (r && r.ok) toast("Server started"); else toast("Could not start: " + ((r && r.error) || "unknown")); await refresh(); };
   $("stopBtn").onclick = async () => { await ipc({ cmd: "stop_server" }); toast("Server stopped"); await refresh(); };
   $("copyBtn").onclick = async () => { if (!state.url) return toast("Start the server first"); await ipc({ cmd: "copy", text: state.url }); toast("Link copied"); };
   $("openBtn").onclick = async () => { if (!state.url) return toast("Start the server first"); await ipc({ cmd: "open_url", url: state.url }); };
   $("pickFolderBtn").onclick = async () => { const r = await ipc({ cmd: "pick_folder" }); if (r && r.path) { state.dest = r.path; $("settingsDest").textContent = r.path; $("destPath").textContent = "Storage: " + r.path; } };
-  $("saveSettingsBtn").onclick = async () => { await ipc({ cmd: "stop_server" }); const r = await ipc({ cmd: "start_server", port: Number($("portInput").value) || 443, dest: state.dest || "", cert_dir: $("certDirInput").value }); toast(r && r.ok ? "Restarted" : "Restart failed"); await refresh(); };
+  $("saveSettingsBtn").onclick = async () => {
+    const btn = $("saveSettingsBtn");
+    btn.disabled = true; btn.textContent = state.running ? "Restarting…" : "Saving…";
+    const r = await ipc({ cmd: "start_server", port: Number($("portInput").value) || 443, dest: state.dest || "", cert_dir: $("certDirInput").value, autostart: $("autostartChk").checked });
+    btn.disabled = false; btn.textContent = "Save & restart server";
+    toast(r && r.ok ? "Saved" : "Could not save: " + ((r && r.error) || "unknown"));
+    await refresh();
+  };
+  const dirtyCheck = () => { $("settingsDirty").style.display = settingsDirty() ? "" : "none"; };
+  $("portInput").addEventListener("input", dirtyCheck);
+  $("certDirInput").addEventListener("input", dirtyCheck);
+  $("renewCertBtn").onclick = async () => {
+    const b = $("renewCertBtn"); b.disabled = true; $("renewMsg").textContent = "Renewing…";
+    const r = await ipc({ cmd: "renew_cert" });
+    b.disabled = false;
+    $("renewMsg").textContent = r && r.ok ? "Renewed" : "Failed: " + ((r && r.error) || (r && r.log) || "unknown");
+    await refresh();
+  };
+  async function importPaths(paths) {
+    const device = $("importAccount").value;
+    if (!device) return toast("Create an account on the phone page first");
+    if (!paths || !paths.length) return;
+    toast(`Importing ${paths.length} file(s)…`, 4000);
+    const r = await ipc({ cmd: "import_files", device, paths });
+    const res = (r && r.results) || [];
+    const ok = res.filter((x) => x.ok).length;
+    const dup = res.filter((x) => x.ok && x.duplicate).length;
+    toast(ok === paths.length ? `Imported ${ok} file(s)` + (dup ? ` (${dup} duplicate)` : "") : `Imported ${ok} of ${paths.length} — check files`, 3500);
+    await refresh();
+  }
+  window.__onDrop = (paths) => importPaths(paths);
+  $("importBtn").onclick = async () => {
+    const r = await ipc({ cmd: "pick_files" });
+    await importPaths((r && r.paths) || []);
+  };
+  ["dragenter", "dragover"].forEach((ev) => document.addEventListener(ev, () => document.body.classList.add("dragging")));
+  ["dragleave", "drop"].forEach((ev) => document.addEventListener(ev, (e) => { if (ev === "drop" || e.target === document.documentElement) document.body.classList.remove("dragging"); }));
+  document.addEventListener("drop", (e) => { e.preventDefault(); });
+  document.addEventListener("dragover", (e) => e.preventDefault());
   $("refreshAccounts").onclick = refresh;
   $("refreshDupes").onclick = refresh;
   $("refreshBin").onclick = refresh;
@@ -613,6 +745,19 @@
   }
 
   refresh();
+  const VIEWS = ["overview", "files", "dupes", "bin", "settings"];
+  document.addEventListener("keydown", (e) => {
+    const tag = (e.target && e.target.tagName) || "";
+    if ((e.metaKey || e.ctrlKey) && !e.altKey) {
+      if (e.key >= "1" && e.key <= "5") { e.preventDefault(); showView(VIEWS[Number(e.key) - 1]); return; }
+      if (e.key.toLowerCase() === "f") { if (tag === "INPUT" || tag === "TEXTAREA") return; e.preventDefault(); showView("files"); $("fileSearch").focus(); return; }
+      if (e.key === "Enter" && $("view-settings").classList.contains("on") && settingsDirty()) { e.preventDefault(); $("saveSettingsBtn").click(); return; }
+    }
+  });
+  function settingsDirty() {
+    return String(Number($("portInput").value) || 443) !== String(state.port) || $("certDirInput").value !== (state.certDir || "");
+  }
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
   setInterval(refresh, 4000);
 })();
 </script>

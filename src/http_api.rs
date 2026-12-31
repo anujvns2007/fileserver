@@ -127,6 +127,7 @@ pub fn router(state: AppState) -> Router {
                 .push(Router::with_path("api/admin/files").get(admin_files_handler))
                 .push(Router::with_path("api/qr").get(qr_handler))
                 .push(Router::with_path("api/admin/save").post(admin_save_handler))
+                .push(Router::with_path("api/admin/import").post(admin_import_handler))
                 .push(Router::with_path("api/files/{name}").delete(delete_file_handler))
                 .push(Router::with_path("api/bin").get(bin_list_handler))
                 .push(Router::with_path("api/bin/{id}/restore").post(bin_restore_handler))
@@ -632,6 +633,34 @@ async fn admin_files_handler(req: &mut Request, depot: &mut Depot, res: &mut Res
     items.sort_by(|a, b| b["received"].as_str().cmp(&a["received"].as_str()));
     let total: i64 = items.iter().map(|i| i["size"].as_i64().unwrap_or(0)).sum();
     json_resp(res, StatusCode::OK, json!({"ok": true, "count": items.len(), "total_bytes": total, "items": items}));
+}
+
+#[handler]
+async fn admin_import_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    if !is_loopback(req) {
+        return json_resp(res, StatusCode::FORBIDDEN, json!({"ok": false, "error": "localhost only"}));
+    }
+    let st = state(depot);
+    let store = st.store().clone();
+    let make_tmp = move || store.temp_path();
+    let parsed = match crate::multipart::parse_streaming(req, make_tmp).await {
+        Ok(p) => p,
+        Err(e) => return json_resp(res, StatusCode::BAD_REQUEST, json!({"ok": false, "error": e.to_string()})),
+    };
+    let device = parsed.fields.get("device").cloned().unwrap_or_default();
+    let slug = match st.store().slug_for_device(&device) {
+        Some(s) => s,
+        None => return json_resp(res, StatusCode::BAD_REQUEST, json!({"ok": false, "error": "unknown account"})),
+    };
+    let Some(file) = parsed.file else {
+        return json_resp(res, StatusCode::BAD_REQUEST, json!({"ok": false, "error": "no file part"}));
+    };
+    let name = file.filename.clone();
+    let mime = mime_for_name(&name);
+    match st.store().record(&slug, &file.tmp_path, file.sha256.clone(), &name, "imported", "desktop", file.size as i64, mime) {
+        Ok(r) => json_resp(res, StatusCode::OK, json!({"ok": true, "hash": r.hash, "duplicate": r.duplicate, "stored_as": r.stored_as, "size": file.size})),
+        Err(e) => json_resp(res, StatusCode::INTERNAL_SERVER_ERROR, json!({"ok": false, "error": e.to_string()})),
+    }
 }
 
 #[handler]
