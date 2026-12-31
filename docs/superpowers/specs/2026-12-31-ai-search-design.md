@@ -91,7 +91,7 @@ All from Hugging Face, pinned by revision (`?revision=<sha>`) and SHA-256 in
 |---|---|---|---|---|
 | `embed` | `onnx-community/embeddinggemma-2-ONNX` @ `daa72c51243991dfcaf9f9137d2c573d8f7790c0` | `onnx/model_q4.onnx` + `model_q4.onnx_data` (text, 174.5 MB), `onnx/vision_encoder_q4.onnx` + `vision_encoder_q4.onnx_data` (109.1 MB), `tokenizer.json` (30.7 MB), `config.json`, `tokenizer_config.json`, `preprocessor_config.json`, `processor_config.json` | Apache-2.0 | 317 MB |
 | `rerank` | `Xenova/ms-marco-MiniLM-L-6-v2` @ `a09144355adeed5f58c8ed011d209bf8ee5a1fec` | `onnx/model_quantized.onnx` (23.1 MB), `tokenizer.json`, `tokenizer_config.json`, `config.json` | Apache-2.0 (base `cross-encoder/ms-marco-MiniLM-L-6-v2`) | 24 MB |
-| `asr` | `TelegramMessenger/TinyASR` @ `0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239` | `models/en-es-it-pt.tzf.gz` (32.2 MB → gunzipped `en-es-it-pt.tzf`), `models/silero_vad.onnx.gz` (1.9 MB → `silero_vad.onnx`) | Apache-2.0 | 34 MB |
+| `asr` | `TelegramMessenger/TinyASR` @ `0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239` | `models/en-es-it-pt.tzf.gz` (32.2 MB → gunzipped `en-es-it-pt.tzf`), `models/silero_vad.onnx.gz` (1.9 MB → `silero_vad.onnx`) | GPL-3.0-or-later (tinyasr 0.1.0 crate + model files; Silero VAD MIT) | 34 MB |
 
 File SHA-256 values (LFS oid) for the manifest:
 `model_q4.onnx` `f9eeba97…a477a9`, `model_q4.onnx_data` `c3975f2d…3df49`,
@@ -395,8 +395,10 @@ management and reindex are loopback-only (`is_loopback`).
 - **Desktop microphone in WKWebView** is unverified; phone voice is primary.
 - **Brute-force vector scan** in RAM is fine to ~100k chunks (shortcut comment in
   code); revisit with an ANN index beyond that.
-- Model licenses: EmbeddingGemma-2 and MiniLM/MiniLM-MiniLM are Apache-2.0 (redistribution allowed with attribution notices in the model folder); TinyASR
-  Apache-2.0; document the source/license in Settings model rows.
+- Model licenses: EmbeddingGemma-2 and MiniLM are Apache-2.0 (redistribution allowed with attribution notices in the model folder); TinyASR is
+  GPL-3.0-or-later (the `tinyasr 0.1.0` crate and its model files — a GitHub later relicensed to Apache-2.0, crates.io 0.1.0 is GPL). Because the crate
+  is statically linked into `fileserver`, shipping binaries that include it carries the GPL distribution obligation; the Settings row shows the real license.
+  Document the source/license in Settings model rows.
 
 ## Verification
 

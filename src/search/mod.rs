@@ -120,7 +120,9 @@ mod opt_f32_base64 {
         }
         Ok(Some(
             bytes
-                .as_chunks::<4>().0.iter()
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
                 .collect(),
         ))
@@ -140,11 +142,19 @@ pub fn ort_env() -> Result<&'static ort::environment::Environment, Fail> {
     if let Some(e) = ORT_ENV.get() {
         return Ok(e);
     }
-    let env = ort::environment::init()
+    match ort::environment::init()
         .with_name("fileserver-search")
         .build()
-        .map_err(|e| Fail::Decode(format!("ort env: {e}")))?;
-    Ok(ORT_ENV.get_or_init(|| env))
+    {
+        Ok(env) => Ok(ORT_ENV.get_or_init(|| env)),
+        Err(e) => {
+            // Another thread won the init race — reuse its environment.
+            if let Some(existing) = ORT_ENV.get() {
+                return Ok(existing);
+            }
+            Err(Fail::Decode(format!("ort env: {e}")))
+        }
+    }
 }
 
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
@@ -304,7 +314,28 @@ impl SearchEngine {
             .spawn(move || {
                 while let Ok(job) = rx.recv() {
                     let hash = job.hash.clone();
-                    worker.process(job);
+                    let title = job.name.clone();
+                    // Untrusted files go through third-party parsers: a panic must not kill the
+                    // worker (which would stop indexing for the rest of the process lifetime).
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        worker.process(job)
+                    }));
+                    if result.is_err() {
+                        tracing::warn!(
+                            "search: worker panicked while indexing {hash}; recording as skipped"
+                        );
+                        if let Ok(mut idx) = worker.index.lock() {
+                            let _ = idx.append(&chunks_to_record(
+                                &hash,
+                                &title,
+                                "filename",
+                                &[],
+                                "skipped",
+                                Some("decode_failed".into()),
+                                false,
+                            ));
+                        }
+                    }
                     worker.in_flight.lock().unwrap().remove(&hash);
                     worker.pending.fetch_sub(1, Ordering::SeqCst);
                 }
@@ -473,6 +504,53 @@ impl SearchEngine {
 
     /// Process one job: extract, transcribe if needed, embed if a model is ready, append record.
     fn process(&self, job: Job) {
+        // Two-stage: a record that already has chunks but no vectors (or a different model id)
+        // only needs embedding from the stored text — no second TinyASR pass on long video.
+        let existing = self
+            .index
+            .lock()
+            .unwrap()
+            .last_by_hash()
+            .get(&job.hash)
+            .cloned();
+        if let Some(prev) = existing {
+            let needs_vectors = prev.status == "indexed"
+                && !prev.chunks.is_empty()
+                && (!prev.vectors || prev.model != embed::EMBED_MODEL_ID);
+            if needs_vectors {
+                // Model not ready yet: leave the stored chunks as they are (no re-extraction);
+                // backfill re-queues once the model is installed.
+                let Some(emb) = self.ensure_embed() else {
+                    return;
+                };
+                {
+                    let mut rec = prev;
+                    rec.model = embed::EMBED_MODEL_ID.to_string();
+                    rec.vectors = false;
+                    let mut ok = true;
+                    for c in rec.chunks.iter_mut() {
+                        let res = if c.kind == "image" {
+                            emb.embed_image(&job.path, &c.text)
+                        } else {
+                            emb.embed_text(&embed::doc_prefix(&job.name, &c.text), false)
+                        };
+                        match res {
+                            Ok(v) => c.vec = Some(v),
+                            Err(_) => {
+                                ok = false;
+                                break;
+                            }
+                        }
+                    }
+                    if ok {
+                        rec.vectors = true;
+                    }
+                    let mut idx = self.index.lock().unwrap();
+                    let _ = idx.append(&rec);
+                    return;
+                }
+            }
+        }
         let ext = extract::extract(&job.path, &job.name, &job.mime, &job.category);
         let mut rec = match ext {
             Ok(mut e) => {
@@ -492,21 +570,22 @@ impl SearchEngine {
                             let mut segs: Vec<asr::Segment> = Vec::new();
                             let mut failed: Option<(String, Option<String>)> = None;
                             let max_secs = 4.0 * 3600.0;
-                            let r = audio::decode_to_16k_mono(
-                                &job.path,
-                                max_secs,
-                                |win, _start| match a.transcribe(win) {
+                            let r = audio::decode_to_16k_mono(&job.path, max_secs, |win, start| {
+                                match a.transcribe(win) {
+                                    // Segments are relative to the window; offset by the window start.
+                                    // shortcut: each 10 s window is decoded independently (tinyasr's
+                                    // Transcription takes the whole recording); a word split across a
+                                    // window boundary can be lost — upgrade to a streaming Session if needed.
                                     Ok(mut s) => {
-                                        let off = segs.last().map(|x| x.ts[1]).unwrap_or(0.0);
                                         for mut seg in s.drain(..) {
-                                            seg.ts = [seg.ts[0] + off, seg.ts[1] + off];
+                                            seg.ts = [seg.ts[0] + start, seg.ts[1] + start];
                                             segs.push(seg);
                                         }
                                         Ok(())
                                     }
                                     Err(e) => Err(e),
-                                },
-                            );
+                                }
+                            });
                             if let Err(e) = r {
                                 let reason = match e {
                                     Fail::TooLarge => "too_large".to_string(),
@@ -583,6 +662,7 @@ impl SearchEngine {
             Err(e) => {
                 let reason = match &e {
                     Fail::Decode(m) if m == "no_text" => "no_text".to_string(),
+                    Fail::TooLarge => "too_large".to_string(),
                     _ => "decode_failed".to_string(),
                 };
                 chunks_to_record(
@@ -643,36 +723,23 @@ impl SearchEngine {
         let embed = self.ensure_embed();
         let rerank = self.ensure_rerank();
 
-        let embed = match embed {
-            Some(e) => e,
-            None => {
-                // Degraded: filename-only literal substring.
-                let visible = visible_hashes(&self.store);
-                let titles = visible_titles(&self.store);
-                let hits = rank::filename_only(q, &visible, &titles, &filters, limit);
-                let results: Vec<serde_json::Value> = hits
-                .into_iter()
-                .map(|h| {
-                    let (name, stored_as, device, category, mime, size, received) = self.lookup(&h.hash);
-                    serde_json::json!({"name": name, "stored_as": stored_as, "device": device, "category": category, "mime": mime, "size": size, "received": received, "score": h.score, "snippet": h.snippet, "badges": h.badges, "chunk_ts": null})
-                })
-                .collect();
-                return serde_json::json!({"ok": true, "mode": "filename", "results": results, "models_missing": missing, "query": q});
-            }
+        // Without the embed model, search the text the worker already extracted
+        // (chunk text + filenames) lexically — no vectors, no model needed.
+        let qvec = match embed.as_ref() {
+            Some(e) => match e.embed_text(q, true) {
+                Ok(v) => Some(v),
+                Err(err) => {
+                    return serde_json::json!({"ok": false, "error": err.to_string(), "models_missing": missing})
+                }
+            },
+            None => None,
         };
 
-        let qvec = match embed.as_ref().embed_text(q, true) {
-            Ok(v) => v,
-            Err(e) => {
-                return serde_json::json!({"ok": false, "error": e.to_string(), "models_missing": missing})
-            }
-        };
-
-        let (candidates, titles) = self.gather_candidates(&filters);
+        let (candidates, _titles) = self.gather_candidates(&filters);
         let (mut rows, mode) = rank::rank_candidates(
             q,
             &candidates,
-            Some(&qvec),
+            qvec.as_deref(),
             &filters,
             rank::TOP_CANDIDATES.max(limit),
         );
@@ -684,12 +751,8 @@ impl SearchEngine {
                     .iter()
                     .map(|r| {
                         if r.kind == "spoken" || r.kind == "text" {
-                            let base = candidates
-                                .iter()
-                                .find(|c| c.hash == r.hash)
-                                .map(|c| c.chunk_text.clone())
-                                .unwrap_or_default();
-                            format!("{}: {}", r.title, base)
+                            // Passage is the winning chunk, not the first chunk of the file.
+                            format!("{}: {}", r.title, r.chunk_text)
                         } else {
                             r.title.clone()
                         }
@@ -721,7 +784,7 @@ impl SearchEngine {
                 })
             })
             .collect();
-        let _ = titles;
+
         serde_json::json!({"ok": true, "mode": mode, "results": results, "models_missing": missing, "query": q})
     }
 
@@ -1220,20 +1283,26 @@ mod engine_tests {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         assert!(ok, "worker did not index text file within 5s");
-        let res = engine.search("zanzibar", rank::Filters::default(), 10);
-        assert_eq!(res["mode"], "filename");
+        let filters = rank::Filters {
+            visible: visible_hashes(&store),
+            ..Default::default()
+        };
+        // Without the embed model, body text extracted by the worker is still searchable.
+        let res = engine.search("zanzibar", filters.clone(), 10);
         assert_eq!(
             res["results"].as_array().unwrap().len(),
-            0,
-            "filename-only mode matches filenames, not body text: {res}"
+            1,
+            "lexical body match: {res}"
         );
         assert!(res["models_missing"]
             .as_array()
             .unwrap()
             .iter()
             .any(|m| m == "embed"));
-        let res = engine.search("note", rank::Filters::default(), 10);
+        let res = engine.search("note", filters.clone(), 10);
         assert_eq!(res["results"].as_array().unwrap().len(), 1, "{res}");
+        let res = engine.search("zzqqqq", filters, 10);
+        assert_eq!(res["results"].as_array().unwrap().len(), 0, "{res}");
         let st = engine.status();
         assert_eq!(st["models"]["embed"], "missing");
         assert!(

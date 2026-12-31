@@ -289,7 +289,15 @@ fn extract_zip_xml(path: &Path, entry: &str) -> Result<Extracted, Fail> {
     })
 }
 
+const MAX_PDF_BYTES: u64 = 40 * 1024 * 1024;
+
 fn extract_pdf(path: &Path) -> Result<Extracted, Fail> {
+    if std::fs::metadata(path)
+        .map(|m| m.len() > MAX_PDF_BYTES)
+        .unwrap_or(false)
+    {
+        return Err(Fail::TooLarge);
+    }
     let bytes = std::fs::read(path)?;
     let text =
         pdf_extract::extract_text_from_mem(&bytes).map_err(|e| Fail::Decode(e.to_string()))?;

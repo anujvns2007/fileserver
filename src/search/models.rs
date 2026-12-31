@@ -153,7 +153,7 @@ pub const MODELS: &[ModelSpec] = &[
         label: "TinyASR English pack + Silero VAD",
         repo: "TelegramMessenger/TinyASR",
         revision: "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
-        license: "Apache-2.0",
+        license: "GPL-3.0-or-later (tinyasr 0.1.0 crate + model files)",
         files: &[
             f(
                 "models/en-es-it-pt.tzf.gz",
@@ -348,9 +348,14 @@ pub async fn download<F: FnMut(usize, u64, u64) + Send>(
             }
         }
         if f.gz {
+            // Gunzip to a .part next to the target, then rename: a failed/partial decode
+            // must never leave a non-empty file that reports Ready.
+            let out_part = mdir.join(format!("{}.gunzip.part", f.local));
             let mut gz = flate2::read::GzDecoder::new(std::fs::File::open(&part)?);
-            let mut dst = std::fs::File::create(&final_path)?;
+            let mut dst = std::fs::File::create(&out_part)?;
             std::io::copy(&mut gz, &mut dst)?;
+            dst.sync_all().ok();
+            std::fs::rename(&out_part, &final_path)?;
             let _ = std::fs::remove_file(&part);
         } else {
             std::fs::rename(&part, &final_path)?;

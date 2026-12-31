@@ -126,6 +126,17 @@ async fn upload(
     v
 }
 
+async fn wait_idle(port: u16) {
+    for _ in 0..100 {
+        let (_, st) = req(port, Method::GET, "/api/search/status", vec![], vec![]).await;
+        if st["pending"].as_u64().unwrap_or(1) == 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("search worker did not finish");
+}
+
 async fn wait_indexed(port: u16) {
     for _ in 0..100 {
         let (_, st) = req(port, Method::GET, "/api/search/status", vec![], vec![]).await;
@@ -138,7 +149,7 @@ async fn wait_indexed(port: u16) {
 }
 
 #[tokio::test]
-async fn search_without_models_returns_filename_hits() {
+async fn search_without_models_returns_lexical_hits() {
     let s = start_server().await;
     register(s.port, "u1").await;
     let up = upload(
@@ -173,11 +184,26 @@ async fn search_without_models_returns_filename_hits() {
         missing.contains(&"embed") && missing.contains(&"rerank") && missing.contains(&"asr"),
         "{missing:?}"
     );
-    // non-filename body term is not a hit in filename-only mode
+    // Without the embed model the worker's extracted text is still searchable lexically.
     let (_, v) = req(
         s.port,
         Method::GET,
         "/api/search?q=zanzibar&device=u1",
+        vec![],
+        vec![],
+    )
+    .await;
+    assert_eq!(
+        v["results"].as_array().unwrap().len(),
+        1,
+        "lexical body match: {v}"
+    );
+    assert_eq!(v["results"][0]["name"], "beach_note.txt");
+    // A term that matches nothing returns nothing.
+    let (_, v) = req(
+        s.port,
+        Method::GET,
+        "/api/search?q=qqqqzzzz&device=u1",
         vec![],
         vec![],
     )
@@ -368,4 +394,99 @@ async fn voice_silence_returns_empty_transcript_without_asr_installed() {
     )
     .await;
     assert_eq!(code, 503, "{v}");
+}
+
+#[tokio::test]
+async fn search_skipped_heic_is_filename_searchable_and_restore_requeues() {
+    let s = start_server().await;
+    register(s.port, "u6").await;
+    // A HEIC image is extracted as filename-only (skipped) — still searchable by name.
+    let up = upload(s.port, "u6", "holiday.heic", "image/heic", b"heicbytes").await;
+    assert_eq!(up["ok"], true);
+    wait_idle(s.port).await;
+    let (_, v) = req(
+        s.port,
+        Method::GET,
+        "/api/search?q=holiday&device=u6",
+        vec![],
+        vec![],
+    )
+    .await;
+    assert_eq!(
+        v["results"].as_array().unwrap().len(),
+        1,
+        "skipped heic must match by filename: {v}"
+    );
+    // Delete to bin -> gone from search.
+    let stored = up["stored_as"].as_str().unwrap().to_string();
+    let (code, _) = req(
+        s.port,
+        Method::DELETE,
+        &format!("/api/files/{}?device=u6", stored),
+        vec![],
+        vec![],
+    )
+    .await;
+    assert_eq!(code, 200);
+    let (_, v) = req(
+        s.port,
+        Method::GET,
+        "/api/search?q=holiday&device=u6",
+        vec![],
+        vec![],
+    )
+    .await;
+    assert_eq!(v["results"].as_array().unwrap().len(), 0, "{v}");
+    // Restore from bin -> searchable again.
+    let (_, list) = req(s.port, Method::GET, "/api/bin?device=u6", vec![], vec![]).await;
+    let id = list["items"][0]["id"].as_str().unwrap().to_string();
+    let (code, _) = req(
+        s.port,
+        Method::POST,
+        &format!("/api/bin/{}/restore", id),
+        vec![],
+        vec![],
+    )
+    .await;
+    assert_eq!(code, 200);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let (_, v) = req(
+        s.port,
+        Method::GET,
+        "/api/search?q=holiday&device=u6",
+        vec![],
+        vec![],
+    )
+    .await;
+    assert_eq!(
+        v["results"].as_array().unwrap().len(),
+        1,
+        "restored file must be searchable again: {v}"
+    );
+}
+
+#[tokio::test]
+async fn search_unicode_filename_roundtrips() {
+    let s = start_server().await;
+    register(s.port, "u7").await;
+    let up = upload(
+        s.port,
+        "u7",
+        "café_日本語_note.txt",
+        "text/plain",
+        "crème note".as_bytes(),
+    )
+    .await;
+    assert_eq!(up["ok"], true);
+    wait_indexed(s.port).await;
+    let (_, v) = req(
+        s.port,
+        Method::GET,
+        "/api/search?q=caf%C3%A9&device=u7",
+        vec![],
+        vec![],
+    )
+    .await;
+    assert_eq!(v["results"].as_array().unwrap().len(), 1, "{v}");
+    assert_eq!(v["results"][0]["name"], "café_日本語_note.txt");
 }
