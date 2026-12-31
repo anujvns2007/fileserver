@@ -114,11 +114,22 @@ pub fn split_themes(
     per_day: u8,
     max_items: usize,
 ) -> Vec<DraftReel> {
-    let media: Vec<DayMedia> = items
+    if per_day == 0 {
+        return Vec::new();
+    }
+    let mut media: Vec<DayMedia> = items
         .iter()
         .filter(|m| kind_of(&m.entry.name) != "other")
         .cloned()
         .collect();
+    media.sort_by(|a, b| {
+        a.entry
+            .received
+            .cmp(&b.entry.received)
+            .then_with(|| a.entry.hash.cmp(&b.entry.hash))
+    });
+    let mut seen = std::collections::HashSet::new();
+    media.retain(|m| seen.insert(m.entry.hash.clone()));
     let tags = item_tags(&media, tags_for);
 
     // tag -> item indices
@@ -146,6 +157,11 @@ pub fn split_themes(
         return vec![reel(day, id, all, media, max_items, None)];
     }
 
+    // frozen from the initial themes so assignment does not depend on input order
+    let pools: Vec<std::collections::HashSet<String>> = themes
+        .iter()
+        .map(|(_, idxs)| idxs.iter().flat_map(|&j| tags[j].iter().cloned()).collect())
+        .collect();
     let mut groups: Vec<Vec<usize>> = themes.iter().map(|(_, idxs)| idxs.clone()).collect();
     for i in 0..media.len() {
         if groups.iter().any(|g| g.contains(&i)) {
@@ -153,17 +169,12 @@ pub fn split_themes(
         }
         // item joins the chosen theme sharing the most tags; tie: bigger theme, then tag asc;
         // no shared tag with any chosen theme -> largest theme (tie: tag asc)
-        let shared = |k: usize| {
-            tags[i]
-                .iter()
-                .filter(|t| groups[k].iter().any(|&j| tags[j].contains(t)))
-                .count()
-        };
+        let shared = |k: usize| tags[i].iter().filter(|t| pools[k].contains(*t)).count();
         let k = (0..themes.len())
             .max_by(|&a, &b| {
                 shared(a)
                     .cmp(&shared(b))
-                    .then_with(|| groups[a].len().cmp(&groups[b].len()))
+                    .then_with(|| themes[a].1.len().cmp(&themes[b].1.len()))
                     .then_with(|| themes[b].0.cmp(&themes[a].0))
             })
             .unwrap_or(0);
@@ -517,6 +528,139 @@ mod tests {
             .items
             .iter()
             .any(|m| m.entry.name == "海边日落.jpg"));
+    }
+
+    #[test]
+    fn assignment_is_order_independent() {
+        // z: 4 items, a: 3 items (one also tagged "d"); X=["c"], Y=["c","d"]
+        let base = vec![
+            media("z1", "z1.jpg", "2026-12-31 10:01:00"),
+            media("z2", "z2.jpg", "2026-12-31 10:02:00"),
+            media("z3", "z3.jpg", "2026-12-31 10:03:00"),
+            media("z4", "z4.jpg", "2026-12-31 10:04:00"),
+            media("a1", "a1.jpg", "2026-12-31 10:05:00"),
+            media("a2", "a2.jpg", "2026-12-31 10:06:00"),
+            media("a3", "a3.jpg", "2026-12-31 10:07:00"),
+        ];
+        let x = media("x", "x.jpg", "2026-12-31 10:08:00");
+        let y = media("y", "y.jpg", "2026-12-31 10:09:00");
+        let mut map = HashMap::new();
+        for h in ["z1", "z2", "z3", "z4"] {
+            map.insert(h.to_string(), vec!["z".to_string()]);
+        }
+        map.insert("a1".into(), vec!["a".into(), "d".into()]);
+        map.insert("a2".into(), vec!["a".into()]);
+        map.insert("a3".into(), vec!["a".into()]);
+        map.insert("x".into(), vec!["c".into()]);
+        map.insert("y".into(), vec!["c".into(), "d".into()]);
+        let f = tagged(&map);
+        let mut order_a = base.clone();
+        order_a.push(x.clone());
+        order_a.push(y.clone());
+        let mut order_b = base;
+        order_b.push(y);
+        order_b.push(x);
+        let ra = split_themes("2026-12-31", &order_a, &f, 3, 12);
+        let rb = split_themes("2026-12-31", &order_b, &f, 3, 12);
+        assert_eq!(ids(&ra), ids(&rb));
+        for (x, y) in ra.iter().zip(rb.iter()) {
+            let hx: Vec<_> = x.items.iter().map(|m| m.entry.hash.clone()).collect();
+            let hy: Vec<_> = y.items.iter().map(|m| m.entry.hash.clone()).collect();
+            assert_eq!(hx, hy);
+        }
+        // Y shares "d" with pool a -> joins a; X shares nothing -> joins larger theme z
+        let by_id = |r: &Vec<DraftReel>, id: &str| -> Vec<String> {
+            r.iter()
+                .find(|x| x.id == id)
+                .unwrap()
+                .items
+                .iter()
+                .map(|m| m.entry.hash.clone())
+                .collect()
+        };
+        let mut za = by_id(&ra, "2026-12-31-z");
+        za.sort();
+        let mut zb = by_id(&rb, "2026-12-31-z");
+        zb.sort();
+        let mut want_z: Vec<String> = ["z1", "z2", "z3", "z4", "x"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        want_z.sort();
+        assert_eq!(za, want_z);
+        assert_eq!(zb, want_z);
+    }
+
+    #[test]
+    fn theme_tags_include_common_tags() {
+        let items: Vec<DayMedia> = (0..5)
+            .map(|i| {
+                media(
+                    &format!("h{i}"),
+                    &format!("p{i}.jpg"),
+                    &format!("2026-12-31 10:0{i}:00"),
+                )
+            })
+            .collect();
+        // beach x5, sun x3 (so "sun" would be a theme of its own and stays in tags)
+        let mut map = HashMap::new();
+        for (i, h) in ["h0", "h1", "h2", "h3", "h4"].iter().enumerate() {
+            map.insert(
+                h.to_string(),
+                if i < 3 {
+                    vec!["beach".to_string(), "sun".to_string()]
+                } else {
+                    vec!["beach".to_string()]
+                },
+            );
+        }
+        let f = tagged(&map);
+        let reels = split_themes("2026-12-31", &items, &f, 3, 12);
+        assert_eq!(ids(&reels), vec!["2026-12-31-beach", "2026-12-31-sun"]);
+        assert_eq!(reels[0].tags, vec!["beach".to_string(), "sun".to_string()]);
+    }
+
+    #[test]
+    fn day_reel_title_counts_selected_items_only() {
+        let items: Vec<DayMedia> = (0..15)
+            .map(|i| {
+                media(
+                    &format!("h{i}"),
+                    &format!("p{i}.jpg"),
+                    &format!("2026-12-31 10:{i:02}:00"),
+                )
+            })
+            .collect();
+        let none: HashMap<String, Vec<String>> = HashMap::new();
+        let f = tagged(&none);
+        let reels = split_themes("2026-12-31", &items, &f, 3, 12);
+        assert_eq!(ids(&reels), vec!["2026-12-31-day"]);
+        assert_eq!(reels[0].items.len(), 12);
+        assert_eq!(reels[0].title, "Thursday · 12 memories");
+    }
+
+    #[test]
+    fn per_day_zero_and_duplicate_items() {
+        // 4 media entries but only 2 unique hashes -> no reel
+        let dup = vec![
+            media("h1", "a.jpg", "2026-12-31 10:00:00"),
+            media("h1", "a.jpg", "2026-12-31 10:01:00"),
+            media("h2", "b.jpg", "2026-12-31 10:02:00"),
+            media("h2", "b.jpg", "2026-12-31 10:03:00"),
+        ];
+        let none: HashMap<String, Vec<String>> = HashMap::new();
+        let f = tagged(&none);
+        assert!(split_themes("2026-12-31", &dup, &f, 3, 12).is_empty());
+        let four: Vec<DayMedia> = (0..4)
+            .map(|i| {
+                media(
+                    &format!("h{i}"),
+                    &format!("p{i}.jpg"),
+                    &format!("2026-12-31 10:0{i}:00"),
+                )
+            })
+            .collect();
+        assert!(split_themes("2026-12-31", &four, &f, 0, 12).is_empty());
     }
 
     #[test]
