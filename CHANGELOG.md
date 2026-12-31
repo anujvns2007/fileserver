@@ -22,6 +22,9 @@ All notable changes to Photo Sync are documented here. Format follows
   passed on every call.
 
 ### Fixed
+- Mobile viewer stuck on an old cached `photo-editor.js` (which showed the photo
+  off to the bottom-left in a large surface): service worker is now network-first
+  for the shell, `VERSION` v4, and the script URL is versioned `?v=3`.
 - Photo viewer prev/next navigation: swipe left/right on mobile (at fit), ‹ / ›
   buttons and ←/→ arrow keys on phone and desktop, with a position counter
   ("2/3"); zoomed photos keep touch scrolling instead of switching photos.

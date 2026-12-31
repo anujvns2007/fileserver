@@ -1,6 +1,6 @@
 // Photo Sync service worker: app-shell cache, offline fallback, and the Android
 // share target (POST /share → files parked in IndexedDB → redirect to /?shared=1).
-const VERSION = "v3";
+const VERSION = "v4";
 const CACHE = "ps-shell-" + VERSION;
 const SHELL = [
   "/",
@@ -8,7 +8,7 @@ const SHELL = [
   "/icon-192.png",
   "/icon-512.png",
   "/apple-touch-icon.png",
-  "/photo-editor.js",
+  "/photo-editor.js?v=3",
   "/manifest.webmanifest",
 ];
 const SHARE_DB = "photosync-share";
@@ -58,15 +58,16 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Static shell assets: cache first, then network (and store a copy).
+  // Static shell assets: network first (so a new deploy is picked up at once),
+  // falling back to the cached copy offline.
   event.respondWith(
-    caches.match(req).then((hit) => hit || fetch(req).then((res) => {
+    fetch(req).then((res) => {
       if (res && res.ok) {
         const copy = res.clone();
         caches.open(CACHE).then((c) => c.put(req, copy)).catch(() => {});
       }
       return res;
-    }).catch(() => new Response("", { status: 504 })))
+    }).catch(() => caches.match(req).then((hit) => hit || new Response("", { status: 504 })))
   );
 });
 
