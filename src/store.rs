@@ -24,6 +24,9 @@ pub struct DeviceRecord {
     pub pin: String,
     pub slug: String,
     pub first_seen: String,
+    /// Hashed bearer tokens (sha256 hex) of live sessions; empty = legacy record.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sessions: Vec<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -83,6 +86,8 @@ pub enum LoginError {
 pub struct DeviceLogin {
     pub slug: String,
     pub created: bool,
+    /// Bearer token handed to the client once (only the hash is stored).
+    pub token: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -316,6 +321,52 @@ pub fn hex(bytes: &[u8]) -> String {
     s
 }
 
+/// Live bearer sessions kept per account (oldest dropped on login).
+const MAX_SESSIONS: usize = 16;
+
+/// Write a file and fsync it (crash-safe rename source). Private (0600) on Unix.
+fn write_synced(path: &Path, data: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    let mut f = std::fs::File::create(path)?;
+    f.write_all(data)?;
+    f.sync_all()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+/// Make a private directory (0700) on Unix; ignored elsewhere.
+fn restrict_dir(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
+/// Fsync a directory after a rename/create so the new entry survives power loss.
+fn sync_dir(dir: Option<&Path>) {
+    if let Some(d) = dir {
+        if let Ok(f) = std::fs::File::open(d) {
+            let _ = f.sync_all();
+        }
+    }
+}
+
+/// Random bearer token (~240 bits from two UUIDv4s).
+pub fn new_token() -> String {
+    format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    )
+}
+
 pub fn sha256_hex(data: &[u8]) -> String {
     let mut h = Sha256::new();
     h.update(data);
@@ -399,6 +450,10 @@ impl Store {
         std::fs::create_dir_all(dest.join("devices"))?;
         std::fs::create_dir_all(dest.join(".tmp"))?;
         std::fs::create_dir_all(dest.join("certs"))?;
+        restrict_dir(&dest);
+        restrict_dir(&dest.join("devices"));
+        restrict_dir(&dest.join(".tmp"));
+        restrict_dir(&dest.join("certs"));
         let devices_path = dest.join("devices.json");
         let mut devices: HashMap<String, DeviceRecord> = if devices_path.exists() {
             serde_json::from_str(&std::fs::read_to_string(&devices_path)?).unwrap_or_default()
@@ -502,12 +557,14 @@ impl Store {
             slug = format!("{}-{}", base, n);
             n += 1;
         }
+        let token = new_token();
         let rec = DeviceRecord {
             password: hash_password(&password),
             legacy: false,
             pin: String::new(),
             slug: slug.clone(),
             first_seen: now_human(),
+            sessions: vec![sha256_hex(token.as_bytes())],
         };
         devices.insert(name, rec);
         self.save_devices_locked(&devices);
@@ -521,6 +578,7 @@ impl Store {
         Ok(DeviceLogin {
             slug,
             created: true,
+            token,
         })
     }
 
@@ -537,18 +595,22 @@ impl Store {
                 if upgrade {
                     // Transparently migrate legacy SHA-256 hashes to Argon2id on successful login.
                     rec.password = hash_password(&password);
-                    let slug = rec.slug.clone();
-                    self.save_devices_locked(&devices);
-                    Ok(DeviceLogin {
-                        slug,
-                        created: false,
-                    })
-                } else {
-                    Ok(DeviceLogin {
-                        slug: rec.slug.clone(),
-                        created: false,
-                    })
                 }
+                // Cap live sessions per account (oldest first) to keep devices.json bounded.
+                while rec.sessions.len() >= MAX_SESSIONS {
+                    rec.sessions.remove(0);
+                }
+                let token = new_token();
+                rec.sessions.push(sha256_hex(token.as_bytes()));
+                let slug = rec.slug.clone();
+                if upgrade || true {
+                    self.save_devices_locked(&devices);
+                }
+                Ok(DeviceLogin {
+                    slug,
+                    created: false,
+                    token,
+                })
             }
             None => Err(LoginError::WrongPassword),
         }
@@ -558,8 +620,9 @@ impl Store {
         let p = self.devices_file();
         let tmp = p.with_extension("json.tmp");
         if let Ok(s) = serde_json::to_string_pretty(devices) {
-            if std::fs::write(&tmp, s).is_ok() {
+            if write_synced(&tmp, s.as_bytes()).is_ok() {
                 let _ = std::fs::rename(&tmp, &p);
+                sync_dir(p.parent());
             }
         }
     }
@@ -579,6 +642,35 @@ impl Store {
             return Some(d.to_string());
         }
         None
+    }
+
+    /// Resolve a bearer token to the account slug it belongs to.
+    pub fn slug_for_token(&self, token: &str) -> Option<String> {
+        let t = token.trim();
+        if t.is_empty() {
+            return None;
+        }
+        let hash = sha256_hex(t.as_bytes());
+        let devs = self.devices.lock().unwrap();
+        devs.values()
+            .find(|r| r.sessions.iter().any(|s| s == &hash))
+            .map(|r| r.slug.clone())
+    }
+
+    /// Drop one bearer token (logout). Returns true when a session was removed.
+    pub fn revoke_token(&self, token: &str) -> bool {
+        let hash = sha256_hex(token.trim().as_bytes());
+        let mut devs = self.devices.lock().unwrap();
+        let mut removed = false;
+        for r in devs.values_mut() {
+            let before = r.sessions.len();
+            r.sessions.retain(|s| s != &hash);
+            removed |= r.sessions.len() != before;
+        }
+        if removed {
+            self.save_devices_locked(&devs);
+        }
+        removed
     }
 
     pub fn existing_hashes(&self, slug: &str) -> Vec<String> {
@@ -683,6 +775,11 @@ impl Store {
                 std::fs::copy(tmp_path, &final_path)?;
                 let _ = std::fs::remove_file(tmp_path);
             }
+            // Bytes must be durable before the index line that references them.
+            if let Ok(f) = std::fs::File::open(&final_path) {
+                let _ = f.sync_all();
+            }
+            sync_dir(Some(&files_dir));
         } else {
             let _ = std::fs::remove_file(tmp_path);
         }
@@ -707,6 +804,7 @@ impl Store {
             .append(true)
             .open(&idx_path)?;
         writeln!(f, "{}", line)?;
+        f.sync_all()?;
         self.index
             .lock()
             .unwrap()
@@ -740,6 +838,7 @@ impl Store {
                 .open(&path)
             {
                 let _ = writeln!(f, "{}", line);
+                let _ = f.sync_all();
             }
         }
     }
@@ -776,7 +875,16 @@ impl Store {
 
     /// Grouped duplicate report: one group per hash that arrived more than once
     /// (across accounts or with a different name/source on resend). Uses the in-memory index.
+    /// Duplicate groups; `only` restricts to groups where that account has a copy.
     pub fn duplicates(&self) -> Vec<serde_json::Value> {
+        self.duplicates_filtered(None)
+    }
+
+    pub fn duplicates_for(&self, slug: &str) -> Vec<serde_json::Value> {
+        self.duplicates_filtered(Some(slug))
+    }
+
+    fn duplicates_filtered(&self, only: Option<&str>) -> Vec<serde_json::Value> {
         let idx = self.index.lock().unwrap();
         // hash -> (first entry + slug, copies with slug)
         struct G {
@@ -805,6 +913,10 @@ impl Store {
         let mut out: Vec<serde_json::Value> = map.into_iter().filter_map(|(hash, g)| {
             let (first_slug, first) = g.first?;
             if g.copies.is_empty() { return None; }
+            if let Some(slug) = only {
+                let involved = first_slug == slug || g.copies.iter().any(|(s, _)| s == slug);
+                if !involved { return None; }
+            }
             let copies: Vec<serde_json::Value> = g.copies.iter().map(|(slug, c)| {
                 serde_json::json!({"device": slug, "name": c.name, "source": c.source, "received": c.received})
             }).collect();
@@ -830,8 +942,9 @@ impl Store {
         let _ = std::fs::create_dir_all(self.bin_dir());
         let tmp = self.bin_dir().join("index.json.tmp");
         if let Ok(s) = serde_json::to_string_pretty(bin) {
-            if std::fs::write(&tmp, s).is_ok() {
+            if write_synced(&tmp, s.as_bytes()).is_ok() {
                 let _ = std::fs::rename(&tmp, self.bin_index_path());
+                sync_dir(Some(&self.bin_dir()));
             }
         }
     }
@@ -967,6 +1080,12 @@ impl Store {
         let bin = self.bin.lock().unwrap();
         let r = bin.iter().find(|r| r.id == id)?;
         Some((self.bin_dir().join(&r.bin_file), r.stored_as.clone()))
+    }
+
+    /// Owner slug of a bin item (authorizes restore/purge/preview).
+    pub fn bin_owner(&self, id: &str) -> Option<String> {
+        let bin = self.bin.lock().unwrap();
+        bin.iter().find(|r| r.id == id).map(|r| r.device.clone())
     }
 
     /// Restore a bin item back to its account folder. Returns Some(slug) on success.
@@ -1338,6 +1457,9 @@ impl Store {
             use std::io::Write;
             let mut f = std::fs::OpenOptions::new().append(true).open(&sess.tmp)?;
             f.write_all(data)?;
+            if final_chunk {
+                f.sync_all()?;
+            }
             sess.sha.update(data);
             sess.received = end;
         }
@@ -1349,10 +1471,8 @@ impl Store {
 
         // Final chunk: validate, then record.
         let tmp = sess.tmp.clone();
-        let _digest = hex(&sess.sha.clone().finalize());
-        let mut sha = sess.sha.clone();
         // Re-hash from disk to be safe (handles any rewrite path).
-        {
+        let digest = {
             use std::io::Read;
             let mut f = std::fs::File::open(&tmp)?;
             let mut buf = [0u8; 65536];
@@ -1364,9 +1484,8 @@ impl Store {
                 }
                 h.update(&buf[..n]);
             }
-            sha = h;
-        }
-        let digest = hex(&sha.finalize());
+            hex(&h.finalize())
+        };
         if let Some(size) = declared_size {
             if size != received {
                 return Ok(ChunkOutcome::OffsetAhead { received });

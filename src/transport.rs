@@ -97,8 +97,8 @@ pub async fn quic_connect(addr: SocketAddr, server_name: &str) -> Result<quinn::
 
 /// A tiny HTTP/3 client wrapper (one connection, sequential requests).
 pub struct H3Client {
-    conn: h3::client::Connection<h3_quinn::Connection, Bytes>,
-    send: h3::client::SendRequest<h3_quinn::Connection, Bytes>,
+    _conn: h3::client::Connection<h3_quinn::Connection, Bytes>,
+    _send: h3::client::SendRequest<h3_quinn::Connection, Bytes>,
     _driver: tokio::task::JoinHandle<()>,
 }
 

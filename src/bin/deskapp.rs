@@ -93,7 +93,7 @@ fn log_path() -> PathBuf {
             })
             .map(|b| b.join("PhotoSync"))
     };
-    base.unwrap_or_else(|| std::env::temp_dir())
+    base.unwrap_or_else(std::env::temp_dir)
         .join("fileserver.log")
 }
 
@@ -127,7 +127,21 @@ fn save_config(v: &serde_json::Value) {
         if let Some(dir) = p.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let _ = std::fs::write(p, v.to_string());
+        let tmp = p.with_extension("json.tmp");
+        if std::fs::write(&tmp, v.to_string()).is_ok() {
+            let _ = std::fs::rename(&tmp, &p);
+        }
+    }
+}
+
+/// Keep the server log bounded: rotate to `.1` when it grows past 10 MB.
+fn rotate_log_if_big(path: &Path) {
+    if let Ok(m) = std::fs::metadata(path) {
+        if m.len() > 10 * 1024 * 1024 {
+            let old = path.with_extension("log.1");
+            let _ = std::fs::remove_file(&old);
+            let _ = std::fs::rename(path, &old);
+        }
     }
 }
 
@@ -287,11 +301,14 @@ fn cmd_start(ctx: &Ctx, port: u16, dest: &str, cert_dir: &str) -> Result<(), Str
         &port.to_string(),
         "--dest",
         &dest,
-        "--cert-dir",
-        &cert_path.to_string_lossy(),
         "--local-http",
         "44790",
     ]);
+    // Only pass --cert-dir when the cert files actually exist; otherwise the
+    // server generates a self-signed cert under <dest>/certs.
+    if cert_path.join("server.pem").exists() {
+        cmd.args(["--cert-dir", &cert_path.to_string_lossy()]);
+    }
     let mdir = ctx.models_dir.lock().unwrap().clone();
     if !mdir.is_empty() {
         let _ = std::fs::create_dir_all(&mdir);
@@ -307,6 +324,7 @@ fn cmd_start(ctx: &Ctx, port: u16, dest: &str, cert_dir: &str) -> Result<(), Str
     if let Some(dir) = lp.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
+    rotate_log_if_big(&lp);
     let logf = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -948,10 +966,11 @@ fn handle_ipc(ctx: &Ctx, body: &str) -> (String, String) {
         "search_external_test" => {
             let base = v["base_url"].as_str().unwrap_or("");
             let model = v["model"].as_str().unwrap_or("");
+            let key = v["api_key"].as_str().unwrap_or("");
             let tmp = std::env::temp_dir().join(format!("ps-exttest-{}.json", uuid_like()));
             let _ = std::fs::write(
                 &tmp,
-                serde_json::json!({"base_url": base, "model": model}).to_string(),
+                serde_json::json!({"base_url": base, "model": model, "api_key": key}).to_string(),
             );
             let out = Command::new("curl")
                 .args([

@@ -687,7 +687,7 @@ mod tests {
         let mut last = (0usize, 0u64, 0u64);
         download(
             &format!("http://127.0.0.1:{port}"),
-            &model_dir(d.path(), &spec.id),
+            &model_dir(d.path(), spec.id),
             &spec,
             None,
             None,
@@ -710,7 +710,7 @@ mod tests {
         let mut seen = std::collections::HashSet::new();
         download(
             &format!("http://127.0.0.1:{port}"),
-            &model_dir(d.path(), &spec.id),
+            &model_dir(d.path(), spec.id),
             &spec,
             None,
             None,
@@ -746,7 +746,7 @@ mod tests {
         // unreachable server -> error, and nothing written
         let r = rt.block_on(download(
             "http://127.0.0.1:1",
-            &model_dir(d.path(), &spec.id),
+            &model_dir(d.path(), spec.id),
             &spec,
             None,
             None,

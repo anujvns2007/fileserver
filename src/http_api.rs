@@ -55,6 +55,9 @@ fn cors(res: &mut Response) {
     );
 }
 
+/// Largest single multipart upload (chunked gRPC-Web uploads are the path for larger files).
+const MAX_UPLOAD_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
 fn json_resp(res: &mut Response, status: StatusCode, value: Value) {
     cors(res);
     res.status_code(status);
@@ -65,24 +68,146 @@ fn json_resp(res: &mut Response, status: StatusCode, value: Value) {
     res.render(serde_json::to_string(&value).unwrap_or_default());
 }
 
-fn device_from<'a>(req: &'a Request, depot: &'a Depot) -> Option<(String, &'a Store)> {
-    let st = state(depot);
-    let dev = req
+/// Caller identity: a `Login` token (POST /api/login or /api/register response)
+/// sent as `Authorization: Bearer <token>`, `X-Auth-Token`, or `?token=` (media
+/// tags cannot set headers). `X-Device`/`?device=` alone is not authentication.
+fn bearer_token(req: &Request) -> String {
+    if let Some(v) = req
         .headers()
-        .get("x-device")
+        .get("authorization")
         .and_then(|v| v.to_str().ok())
-        .or_else(|| {
-            req.uri()
-                .query()
-                .and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix("device=")))
-        })
-        .unwrap_or("")
-        .to_string();
-    let device = urlencoding_decode(&dev);
-    if device.is_empty() {
-        return None;
+    {
+        if let Some(t) = v
+            .strip_prefix("Bearer ")
+            .or_else(|| v.strip_prefix("bearer "))
+        {
+            return t.trim().to_string();
+        }
     }
-    st.store().slug_for_device(&device).map(|s| (s, st.store()))
+    if let Some(v) = req
+        .headers()
+        .get("x-auth-token")
+        .and_then(|v| v.to_str().ok())
+    {
+        if !v.trim().is_empty() {
+            return v.trim().to_string();
+        }
+    }
+    // HttpOnly session cookie: media/img tags and top-level downloads carry it
+    // without putting the token into URLs or JS-readable storage.
+    if let Some(c) = req.headers().get("cookie").and_then(|v| v.to_str().ok()) {
+        for part in c.split(';') {
+            if let Some(v) = part.trim().strip_prefix("ps_session=") {
+                if !v.is_empty() {
+                    return v.to_string();
+                }
+            }
+        }
+    }
+    req.uri()
+        .query()
+        .and_then(|q| urllib::parse_query(q).get("token").cloned())
+        .unwrap_or_default()
+}
+
+/// Query param or header value (url-decoded).
+fn q_or_header(req: &Request, name: &str, header: &str) -> String {
+    if let Some(q) = req.uri().query() {
+        if let Some(v) = urllib::parse_query(q).get(name) {
+            return v.clone();
+        }
+    }
+    req.headers()
+        .get(header)
+        .and_then(|v| v.to_str().ok())
+        .map(urlencoding_decode)
+        .unwrap_or_default()
+}
+
+/// The authenticated account slug, or None (caller must answer 401).
+fn auth_slug(req: &Request, depot: &Depot) -> Option<String> {
+    state(depot).store().slug_for_token(&bearer_token(req))
+}
+
+/// Resolve the account a request acts on. An authenticated user is pinned to
+/// their own slug; `X-Device`/`?device=` may only name that same account (or its
+/// login name). Loopback clients (desktop shell) may address any account.
+fn device_from<'a>(
+    req: &'a Request,
+    depot: &'a Depot,
+) -> Result<(String, &'a Store), (StatusCode, &'static str)> {
+    let st = state(depot);
+    let slug_auth = auth_slug(req, depot);
+    let want = q_or_header(req, "device", "x-device");
+    if let Some(slug) = slug_auth {
+        if want.is_empty() {
+            return Ok((slug, st.store()));
+        }
+        if let Some(s) = st.store().slug_for_device(&want) {
+            if s == slug {
+                return Ok((slug, st.store()));
+            }
+        }
+        return Err((StatusCode::FORBIDDEN, "forbidden"));
+    }
+    // No session: only the local desktop shell (loopback) may act by account name.
+    if is_loopback(req) && !want.is_empty() {
+        if let Some(s) = st.store().slug_for_device(&want) {
+            return Ok((s, st.store()));
+        }
+        return Err((StatusCode::BAD_REQUEST, "unknown device"));
+    }
+    Err((StatusCode::UNAUTHORIZED, "login required"))
+}
+
+/// Standard error response for `device_from` failures.
+fn auth_err(res: &mut Response, e: (StatusCode, &'static str)) {
+    json_resp(
+        res,
+        e.0,
+        json!({"ok": false, "error": e.1, "message": if e.0 == StatusCode::UNAUTHORIZED { "Please log in." } else if e.0 == StatusCode::FORBIDDEN { "Not your account." } else { "Unknown account." }}),
+    );
+}
+
+/// Authorize a bin item action: the owner may act on it; loopback (desktop) may act on any.
+fn bin_allowed(
+    req: &Request,
+    depot: &Depot,
+    id: &str,
+) -> Result<Option<String>, (StatusCode, &'static str)> {
+    let st = state(depot);
+    if let Some(slug) = auth_slug(req, depot) {
+        return match st.store().bin_owner(id) {
+            Some(owner) if owner == slug => Ok(Some(slug)),
+            Some(_) => Err((StatusCode::FORBIDDEN, "forbidden")),
+            None => Ok(None),
+        };
+    }
+    if is_loopback(req) {
+        return Ok(st.store().bin_owner(id));
+    }
+    Err((StatusCode::UNAUTHORIZED, "login required"))
+}
+
+/// gRPC/WebSocket-style account resolution: bearer token wins; loopback may
+/// address any account by name.
+fn grpc_account(req: &Request, depot: &Depot, device: &str) -> Result<String, &'static str> {
+    let st = state(depot);
+    if let Some(slug) = auth_slug(req, depot) {
+        if device.is_empty() {
+            return Ok(slug);
+        }
+        if let Some(s) = st.store().slug_for_device(device) {
+            if s == slug {
+                return Ok(slug);
+            }
+        }
+        return Err("forbidden");
+    }
+    if is_loopback(req) && !device.is_empty() {
+        return st.store().slug_for_device(device).ok_or("unknown device");
+    }
+    Err("login required")
 }
 
 fn urlencoding_decode(s: &str) -> String {
@@ -107,9 +232,62 @@ fn urlencoding_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).to_string()
 }
 
+/// Response hardening applied to every route: no MIME sniffing, no framing,
+/// no referrer leak; HTML pages get a CSP (inline scripts/styles are required by
+/// the self-contained UI; images/media come from self + blob; no eval).
+struct SecurityHeaders;
+
+#[async_trait]
+impl Handler for SecurityHeaders {
+    async fn handle(
+        &self,
+        req: &mut Request,
+        depot: &mut Depot,
+        res: &mut Response,
+        ctrl: &mut FlowCtrl,
+    ) {
+        ctrl.call_next(req, depot, res).await;
+        let is_html = res
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .map(|v| v.starts_with("text/html"))
+            .unwrap_or(false);
+        let h = res.headers_mut();
+        h.insert(
+            "x-content-type-options",
+            HeaderValue::from_static("nosniff"),
+        );
+        h.insert("x-frame-options", HeaderValue::from_static("DENY"));
+        h.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
+        h.insert(
+            "permissions-policy",
+            HeaderValue::from_static("camera=(), geolocation=(), microphone=(self)"),
+        );
+        if req.scheme() == &http::uri::Scheme::HTTPS {
+            h.insert(
+                "strict-transport-security",
+                HeaderValue::from_static("max-age=31536000"),
+            );
+        }
+        if is_html {
+            // Inline script/style are part of both self-contained UIs; everything
+            // else is same-origin (the desktop page also loads the editor script
+            // from its own loopback origin, which is 'self' there).
+            h.insert(
+                "content-security-policy",
+                HeaderValue::from_static(
+                    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+                ),
+            );
+        }
+    }
+}
+
 pub fn router(state: AppState) -> Router {
     init_state(state);
     Router::new()
+        .hoop(SecurityHeaders)
         .push(
             Router::with_path("/")
                 .get(index_handler)
@@ -127,6 +305,8 @@ pub fn router(state: AppState) -> Router {
                 .push(Router::with_path("share").post(share_fallback_handler))
                 .push(Router::with_path("api/register").post(register_handler))
                 .push(Router::with_path("api/login").post(login_handler))
+                .push(Router::with_path("api/logout").post(logout_handler))
+                .push(Router::with_path("api/me").get(me_handler))
                 .push(Router::with_path("api/upload").post(upload_handler))
                 .push(Router::with_path("api/files").get(files_handler))
                 .push(Router::with_path("api/received").get(received_handler))
@@ -294,8 +474,8 @@ fn disk_free_bytes_uncached(path: &std::path::Path) -> Option<u64> {
 fn disk_free_bytes(path: &std::path::Path) -> Option<u64> {
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
-    static CACHE: std::sync::OnceLock<Mutex<Option<(Instant, Option<u64>)>>> =
-        std::sync::OnceLock::new();
+    type DiskCache = Mutex<Option<(Instant, Option<u64>)>>;
+    static CACHE: std::sync::OnceLock<DiskCache> = std::sync::OnceLock::new();
     let cell = CACHE.get_or_init(|| Mutex::new(None));
     let mut g = cell.lock().unwrap();
     if let Some((at, val)) = *g {
@@ -500,10 +680,11 @@ async fn login_handler(req: &mut Request, depot: &mut Depot, res: &mut Response)
     match st.store().login(&user, &password) {
         Ok(l) => {
             login_ok(&ip);
+            set_session_cookie(req, res, &l.token);
             json_resp(
                 res,
                 StatusCode::OK,
-                json!({"ok": true, "username": user, "slug": l.slug, "created": false, "folder": st.store().files_dir(&l.slug).to_string_lossy()}),
+                json!({"ok": true, "username": user, "slug": l.slug, "created": false, "token": l.token, "folder": st.store().files_dir(&l.slug).to_string_lossy()}),
             )
         }
         Err(_) => {
@@ -519,14 +700,30 @@ async fn login_handler(req: &mut Request, depot: &mut Depot, res: &mut Response)
 
 #[handler]
 async fn register_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let ip = client_ip(req);
+    if let Err(secs) = login_locked(&ip) {
+        res.headers_mut().insert(
+            "retry-after",
+            HeaderValue::from_str(&secs.to_string()).unwrap_or(HeaderValue::from_static("30")),
+        );
+        return json_resp(
+            res,
+            StatusCode::TOO_MANY_REQUESTS,
+            json!({"ok": false, "error": "rate_limited", "message": format!("Too many attempts. Try again in {} s.", secs)}),
+        );
+    }
+    login_failed(&ip);
     let (user, password) = auth_fields(req).await;
     let st = state(depot);
     match st.store().register(&user, &password) {
-        Ok(l) => json_resp(
-            res,
-            StatusCode::OK,
-            json!({"ok": true, "username": user, "slug": l.slug, "created": true, "folder": st.store().files_dir(&l.slug).to_string_lossy()}),
-        ),
+        Ok(l) => {
+            set_session_cookie(req, res, &l.token);
+            json_resp(
+                res,
+                StatusCode::OK,
+                json!({"ok": true, "username": user, "slug": l.slug, "created": true, "token": l.token, "folder": st.store().files_dir(&l.slug).to_string_lossy()}),
+            )
+        }
         Err(LoginError::AlreadyExists) => json_resp(
             res,
             StatusCode::CONFLICT,
@@ -538,6 +735,61 @@ async fn register_handler(req: &mut Request, depot: &mut Depot, res: &mut Respon
             json!({"ok": false, "error": "invalid", "message": "Enter a username (max 40 chars) and a password of at least 4 characters."}),
         ),
     }
+}
+
+/// Set the HttpOnly session cookie (Secure only when the request came over HTTPS).
+fn set_session_cookie(req: &Request, res: &mut Response, token: &str) {
+    let secure = if req.scheme() == &http::uri::Scheme::HTTPS {
+        "; Secure"
+    } else {
+        ""
+    };
+    let v = format!(
+        "ps_session={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}{secure}",
+        30 * 86400
+    );
+    if let Ok(hv) = HeaderValue::from_str(&v) {
+        res.headers_mut().insert("set-cookie", hv);
+    }
+}
+
+/// Current session's account (used by the phone UI to resume from a saved token).
+#[handler]
+async fn me_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let st = state(depot);
+    match auth_slug(req, depot) {
+        Some(slug) => {
+            let name = st
+                .store()
+                .devices_snapshot()
+                .into_iter()
+                .find(|r| r.slug == slug)
+                .map(|r| r.slug.clone())
+                .unwrap_or_else(|| slug.clone());
+            json_resp(
+                res,
+                StatusCode::OK,
+                json!({"ok": true, "slug": slug, "username": name, "folder": st.store().files_dir(&slug).to_string_lossy()}),
+            )
+        }
+        None => json_resp(
+            res,
+            StatusCode::UNAUTHORIZED,
+            json!({"ok": false, "error": "login required"}),
+        ),
+    }
+}
+
+/// Drop the caller's session (bearer token and cookie) and clear the cookie.
+#[handler]
+async fn logout_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let t = bearer_token(req);
+    let removed = state(depot).store().revoke_token(&t);
+    res.headers_mut().insert(
+        "set-cookie",
+        HeaderValue::from_static("ps_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"),
+    );
+    json_resp(res, StatusCode::OK, json!({"ok": true, "revoked": removed}))
 }
 
 /// Refuse writes when the destination disk has less than 64 MB free.
@@ -573,25 +825,14 @@ async fn upload_handler(req: &mut Request, depot: &mut Depot, res: &mut Response
             json!({"ok": false, "error": e}),
         );
     }
-    let device = req
-        .headers()
-        .get("x-device")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_string();
-    let slug = match st.store().slug_for_device(&device) {
-        Some(s) => s,
-        None => {
-            return json_resp(
-                res,
-                StatusCode::BAD_REQUEST,
-                json!({"ok": false, "error": "unknown device; log in first"}),
-            )
-        }
+    let slug = match device_from(req, depot) {
+        Ok((s, _)) => s,
+        Err(e) => return auth_err(res, e),
     };
     let store = st.store();
     let make_tmp = move || store.temp_path();
-    let parsed = match crate::multipart::parse_streaming(req, make_tmp).await {
+    // 2 GB per upload (resumable chunked uploads are the path for larger files).
+    let parsed = match crate::multipart::parse_streaming(req, make_tmp, MAX_UPLOAD_BYTES).await {
         Ok(p) => p,
         Err(e) => {
             return json_resp(
@@ -687,6 +928,13 @@ async fn files_handler(req: &mut Request, depot: &mut Depot, res: &mut Response)
         .map(|q| q.split('&').any(|kv| kv == "all=1"))
         .unwrap_or(false);
     if want_all {
+        if !is_loopback(req) {
+            return json_resp(
+                res,
+                StatusCode::FORBIDDEN,
+                json!({"ok": false, "error": "all accounts is localhost only"}),
+            );
+        }
         let st = state(depot);
         let mut items: Vec<Value> = Vec::new();
         for rec in st.store().devices_snapshot() {
@@ -714,7 +962,7 @@ async fn files_handler(req: &mut Request, depot: &mut Depot, res: &mut Response)
         );
     }
     match device_from(req, depot) {
-        Some((slug, store)) => {
+        Ok((slug, store)) => {
             let (offset, limit) = page_params(req);
             let (entries, count, total) = store.list_page(&slug, offset, limit);
             let items: Vec<Value> = entries.into_iter().map(|e| {
@@ -730,27 +978,19 @@ async fn files_handler(req: &mut Request, depot: &mut Depot, res: &mut Response)
                 json!({"ok": true, "count": count, "returned": items.len(), "offset": offset, "limit": limit, "total_bytes": total, "items": items}),
             )
         }
-        None => json_resp(
-            res,
-            StatusCode::BAD_REQUEST,
-            json!({"ok": false, "error": "unknown device"}),
-        ),
+        Err(e) => auth_err(res, e),
     }
 }
 
 #[handler]
 async fn received_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     match device_from(req, depot) {
-        Some((slug, store)) => json_resp(
+        Ok((slug, store)) => json_resp(
             res,
             StatusCode::OK,
             json!({"ok": true, "hashes": store.existing_hashes(&slug)}),
         ),
-        None => json_resp(
-            res,
-            StatusCode::BAD_REQUEST,
-            json!({"ok": false, "error": "unknown device"}),
-        ),
+        Err(e) => auth_err(res, e),
     }
 }
 
@@ -769,14 +1009,8 @@ async fn download_handler(req: &mut Request, depot: &mut Depot, res: &mut Respon
         }
     };
     let (slug, store) = match device_from(req, depot) {
-        Some(x) => x,
-        None => {
-            return json_resp(
-                res,
-                StatusCode::BAD_REQUEST,
-                json!({"ok": false, "error": "unknown device"}),
-            )
-        }
+        Ok(x) => x,
+        Err(e) => return auth_err(res, e),
     };
     let target = store.files_dir(&slug).join(&safe);
     let real = match std::fs::canonicalize(&target) {
@@ -797,17 +1031,6 @@ async fn download_handler(req: &mut Request, depot: &mut Depot, res: &mut Respon
             json!({"ok": false, "error": "bad name"}),
         );
     }
-    let meta = match tokio::fs::metadata(&real).await {
-        Ok(m) => m,
-        Err(_) => {
-            return json_resp(
-                res,
-                StatusCode::NOT_FOUND,
-                json!({"ok": false, "error": "not found"}),
-            )
-        }
-    };
-    let total = meta.len();
     let inline = req
         .uri()
         .query()
@@ -833,45 +1056,8 @@ async fn download_handler(req: &mut Request, depot: &mut Depot, res: &mut Respon
     ))
     .ok();
 
-    // Byte-range support (required by iOS Safari to play/seek video).
-    let range = req
-        .headers()
-        .get("range")
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string());
-    let mut start = 0u64;
-    let mut end = total.saturating_sub(1);
-    let mut partial = false;
-    if let Some(r) = range {
-        if let Some(spec) = r.strip_prefix("bytes=") {
-            let first = spec.split(',').next().unwrap_or("").trim();
-            if let Some((a, b)) = first.split_once('-') {
-                if a.is_empty() {
-                    // suffix range: last N bytes
-                    if let Ok(n) = b.parse::<u64>() {
-                        start = total.saturating_sub(n);
-                        partial = true;
-                    }
-                } else if let Ok(s) = a.parse::<u64>() {
-                    start = s.min(total.saturating_sub(1));
-                    if !b.is_empty() {
-                        if let Ok(e) = b.parse::<u64>() {
-                            end = e.min(total.saturating_sub(1));
-                        }
-                    }
-                    partial = true;
-                }
-            }
-        }
-    }
-    let len = if total == 0 {
-        0
-    } else {
-        end.saturating_sub(start) + 1
-    };
-    use std::io::{Read, Seek, SeekFrom};
-    let mut f = match std::fs::File::open(&real) {
-        Ok(f) => f,
+    let mut nf = match salvo::fs::NamedFile::builder(&real).build().await {
+        Ok(n) => n,
         Err(_) => {
             return json_resp(
                 res,
@@ -880,40 +1066,13 @@ async fn download_handler(req: &mut Request, depot: &mut Depot, res: &mut Respon
             )
         }
     };
-    if partial && f.seek(SeekFrom::Start(start)).is_err() {
-        return json_resp(
-            res,
-            StatusCode::INTERNAL_SERVER_ERROR,
-            json!({"ok": false, "error": "seek failed"}),
-        );
+    if let Ok(ct) = mime.parse::<salvo::http::mime::Mime>() {
+        nf.set_content_type(ct);
     }
-    let mut buf = Vec::with_capacity(len as usize);
-    if len > 0 && f.take(len).read_to_end(&mut buf).is_err() {
-        return json_resp(
-            res,
-            StatusCode::INTERNAL_SERVER_ERROR,
-            json!({"ok": false, "error": "read failed"}),
-        );
-    }
-    cors(res);
-    res.headers_mut()
-        .insert("content-type", HeaderValue::from_static(mime));
-    res.headers_mut()
-        .insert("accept-ranges", HeaderValue::from_static("bytes"));
     if let Some(d) = disp_val {
-        res.headers_mut().insert("content-disposition", d);
+        nf.set_content_disposition(d);
     }
-    if partial {
-        res.status_code(StatusCode::PARTIAL_CONTENT);
-        if let Ok(v) = HeaderValue::from_str(&format!("bytes {}-{}/{}", start, end, total)) {
-            res.headers_mut().insert("content-range", v);
-        }
-    }
-    res.headers_mut().insert(
-        "content-length",
-        HeaderValue::from_str(&len.to_string()).unwrap_or(HeaderValue::from_static("0")),
-    );
-    res.render(Bytes::from(buf));
+    nf.send(req.headers(), res).await;
 }
 
 fn mime_for_name(name: &str) -> &'static str {
@@ -958,9 +1117,19 @@ fn notify_indexed(st: &AppState, slug: &str, r: &crate::store::RecordResult) {
 }
 
 #[handler]
-async fn duplicates_handler(_req: &mut Request, depot: &mut Depot, res: &mut Response) {
+async fn duplicates_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let st = state(depot);
-    let groups = st.store().duplicates();
+    let groups = if let Some(slug) = auth_slug(req, depot) {
+        st.store().duplicates_for(&slug)
+    } else if is_loopback(req) {
+        st.store().duplicates()
+    } else {
+        return json_resp(
+            res,
+            StatusCode::UNAUTHORIZED,
+            json!({"ok": false, "error": "login required"}),
+        );
+    };
     let total: usize = groups
         .iter()
         .map(|g| g["count"].as_u64().unwrap_or(1) as usize - 1)
@@ -1144,7 +1313,7 @@ async fn admin_import_handler(req: &mut Request, depot: &mut Depot, res: &mut Re
     let st = state(depot);
     let store = st.store();
     let make_tmp = move || store.temp_path();
-    let parsed = match crate::multipart::parse_streaming(req, make_tmp).await {
+    let parsed = match crate::multipart::parse_streaming(req, make_tmp, MAX_UPLOAD_BYTES).await {
         Ok(p) => p,
         Err(e) => {
             return json_resp(
@@ -1210,7 +1379,7 @@ async fn admin_save_handler(req: &mut Request, depot: &mut Depot, res: &mut Resp
         );
     }
     let body = req
-        .payload_with_max_size(512 * 1024 * 1024)
+        .payload_with_max_size(64 * 1024 * 1024)
         .await
         .cloned()
         .unwrap_or_default();
@@ -1288,6 +1457,9 @@ async fn admin_save_handler(req: &mut Request, depot: &mut Depot, res: &mut Resp
 #[handler]
 async fn bin_preview_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let id = req.param::<String>("id").unwrap_or_default();
+    if let Err(e) = bin_allowed(req, depot, &id) {
+        return auth_err(res, e);
+    }
     let st = state(depot);
     let Some((path, stored)) = st.store().bin_file(&id) else {
         return json_resp(
@@ -1318,24 +1490,24 @@ async fn bin_preview_handler(req: &mut Request, depot: &mut Depot, res: &mut Res
 #[handler]
 async fn bin_list_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let st = state(depot);
-    // Phone UI passes X-Device (user name); desktop passes ?device=<slug>. Optional filter.
-    let dev = req
-        .headers()
-        .get("x-device")
-        .and_then(|v| v.to_str().ok())
-        .or_else(|| {
-            req.uri()
-                .query()
-                .and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix("device=")))
-        })
-        .map(urlencoding_decode)
-        .unwrap_or_default();
-    let slug = if dev.is_empty() {
-        None
+    let items = if let Some(slug) = auth_slug(req, depot) {
+        st.store().bin_list(Some(&slug))
+    } else if is_loopback(req) {
+        // Desktop shell: optional ?device=<slug> filter, otherwise everything.
+        let dev = q_or_header(req, "device", "x-device");
+        let slug = if dev.is_empty() {
+            None
+        } else {
+            st.store().slug_for_device(&dev)
+        };
+        st.store().bin_list(slug.as_deref())
     } else {
-        st.store().slug_for_device(&dev)
+        return json_resp(
+            res,
+            StatusCode::UNAUTHORIZED,
+            json!({"ok": false, "error": "login required"}),
+        );
     };
-    let items = st.store().bin_list(slug.as_deref());
     json_resp(
         res,
         StatusCode::OK,
@@ -1346,6 +1518,9 @@ async fn bin_list_handler(req: &mut Request, depot: &mut Depot, res: &mut Respon
 #[handler]
 async fn bin_restore_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let id = req.param::<String>("id").unwrap_or_default();
+    if let Err(e) = bin_allowed(req, depot, &id) {
+        return auth_err(res, e);
+    }
     let st = state(depot);
     match st.store().restore_bin_entry(&id) {
         Some((slug, hash, stored_as)) => {
@@ -1365,6 +1540,9 @@ async fn bin_restore_handler(req: &mut Request, depot: &mut Depot, res: &mut Res
 #[handler]
 async fn bin_purge_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let id = req.param::<String>("id").unwrap_or_default();
+    if let Err(e) = bin_allowed(req, depot, &id) {
+        return auth_err(res, e);
+    }
     let st = state(depot);
     if st.store().purge_bin(&id) {
         json_resp(res, StatusCode::OK, json!({"ok": true}))
@@ -1378,17 +1556,10 @@ async fn bin_purge_handler(req: &mut Request, depot: &mut Depot, res: &mut Respo
 }
 
 #[handler]
-#[handler]
 async fn bin_bulk_delete_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let (slug, _store) = match device_from(req, depot) {
-        Some(x) => x,
-        None => {
-            return json_resp(
-                res,
-                StatusCode::BAD_REQUEST,
-                json!({"ok": false, "error": "unknown device"}),
-            )
-        }
+        Ok(x) => x,
+        Err(e) => return auth_err(res, e),
     };
     let body = req
         .payload_with_max_size(1024 * 1024)
@@ -1432,14 +1603,8 @@ async fn delete_file_handler(req: &mut Request, depot: &mut Depot, res: &mut Res
     }
     let name = urlencoding_decode(&req.param::<String>("name").unwrap_or_default());
     let (slug, _store) = match device_from(req, depot) {
-        Some(x) => x,
-        None => {
-            return json_resp(
-                res,
-                StatusCode::BAD_REQUEST,
-                json!({"ok": false, "error": "unknown device"}),
-            )
-        }
+        Ok(x) => x,
+        Err(e) => return auth_err(res, e),
     };
     let st = state(depot);
     let ok = st.store().delete_file(&slug, &name);
@@ -1656,15 +1821,15 @@ async fn grpc_upload_chunk(req: &mut Request, depot: &mut Depot, res: &mut Respo
     } else {
         urlencoding_decode(&header_device)
     };
-    let slug = match st.store().slug_for_device(&device) {
-        Some(s) => s,
-        None => {
+    let slug = match grpc_account(req, depot, &device) {
+        Ok(s) => s,
+        Err(e) => {
             let reply = pfs::UploadChunkReply {
                 ok: false,
-                error: "unknown device; log in first".into(),
+                error: e.into(),
                 ..Default::default()
             };
-            return grpc_reply(req, res, grpc_message_ok(&reply), 16, "unknown device");
+            return grpc_reply(req, res, grpc_message_ok(&reply), 16, e);
         }
     };
     if let Err(e) = disk_guard(st) {
@@ -1796,7 +1961,7 @@ async fn grpc_cancel_upload(req: &mut Request, depot: &mut Depot, res: &mut Resp
         }
     };
     let msg: pfs::CancelUploadRequest = prost::Message::decode(body.as_ref()).unwrap_or_default();
-    let slug = st.store().slug_for_device(&msg.device).unwrap_or_default();
+    let slug = grpc_account(req, depot, &msg.device).unwrap_or_default();
     let ok = if slug.is_empty() {
         false
     } else {
@@ -1817,9 +1982,8 @@ async fn grpc_list_files(req: &mut Request, depot: &mut Depot, res: &mut Respons
         }
     };
     let msg: pfs::ListFilesRequest = prost::Message::decode(body.as_ref()).unwrap_or_default();
-    let files = st
-        .store()
-        .slug_for_device(&msg.device)
+    let files = grpc_account(req, depot, &msg.device)
+        .ok()
         .map(|slug| {
             st.store()
                 .list(&slug)
@@ -1948,10 +2112,12 @@ async fn usage_handler(req: &mut Request, depot: &mut Depot, res: &mut Response)
 // ---------------------------------------------------------------------------
 
 /// Resolve the caller's filters from query params (`device` or `all=1`, `kind`).
+/// Search scope: an authenticated user only sees their own account; the local
+/// desktop shell (loopback, no token) may pass `device=<account>` or `all=1`.
 fn search_filters(
     req: &Request,
+    depot: &Depot,
     st: &AppState,
-    device_from_header: bool,
 ) -> Result<crate::search::rank::Filters, (StatusCode, String)> {
     let q = req
         .uri()
@@ -1959,20 +2125,19 @@ fn search_filters(
         .map(urllib::parse_query)
         .unwrap_or_default();
     let want_all = q.get("all").map(|v| v == "1").unwrap_or(false);
-    let device = if device_from_header {
-        req.headers()
-            .get("x-device")
-            .and_then(|v| v.to_str().ok())
-            .map(urlencoding_decode)
-            .unwrap_or_default()
-    } else {
-        q.get("device").cloned().unwrap_or_default()
-    };
+    let device = q.get("device").cloned().unwrap_or_default();
     let mut f = crate::search::rank::Filters {
         device: None,
         kind: q.get("kind").cloned(),
         visible: crate::search::visible_hashes(st.store()),
     };
+    if let Some(slug) = auth_slug(req, depot) {
+        f.device = Some(slug);
+        return Ok(f);
+    }
+    if !is_loopback(req) {
+        return Err((StatusCode::UNAUTHORIZED, "login required".into()));
+    }
     if !want_all {
         if device.is_empty() {
             return Err((StatusCode::BAD_REQUEST, "missing device".into()));
@@ -2001,7 +2166,7 @@ async fn search_handler(req: &mut Request, depot: &mut Depot, res: &mut Response
             .and_then(|v| v.parse::<usize>().ok())
             .unwrap_or(30)
             .clamp(1, 50);
-        let filters = match search_filters(req, st, false) {
+        let filters = match search_filters(req, depot, st) {
             Ok(f) => f,
             Err((code, msg)) => return json_resp(res, code, json!({"ok": false, "error": msg})),
         };
@@ -2043,7 +2208,7 @@ async fn search_handler(req: &mut Request, depot: &mut Depot, res: &mut Response
         .get("limit")
         .and_then(|v| v.parse::<usize>().ok())
         .unwrap_or(30);
-    let filters = match search_filters(req, st, false) {
+    let filters = match search_filters(req, depot, st) {
         Ok(f) => f,
         Err((code, msg)) => return json_resp(res, code, json!({"ok": false, "error": msg})),
     };
@@ -2117,7 +2282,7 @@ async fn search_voice_handler(req: &mut Request, depot: &mut Depot, res: &mut Re
         .get("limit")
         .and_then(|v| v.parse::<usize>().ok())
         .unwrap_or(30);
-    let filters = match search_filters(req, st, false) {
+    let filters = match search_filters(req, depot, st) {
         Ok(f) => f,
         Err((code, msg)) => return json_resp(res, code, json!({"ok": false, "error": msg})),
     };
@@ -2184,7 +2349,7 @@ async fn search_voice_stream_handler(req: &mut Request, depot: &mut Depot, res: 
         .get("limit")
         .and_then(|v| v.parse::<usize>().ok())
         .unwrap_or(30);
-    let filters = match search_filters(req, st, false) {
+    let filters = match search_filters(req, depot, st) {
         Ok(f) => f,
         Err((code, msg)) => return json_resp(res, code, json!({"ok": false, "error": msg})),
     };
@@ -2443,7 +2608,8 @@ async fn search_settings_post_handler(req: &mut Request, depot: &mut Depot, res:
     if let Some(role) = body.get("role").and_then(|v| v.as_str()) {
         let base = body.get("base_url").and_then(|v| v.as_str());
         let model = body.get("ext_model").and_then(|v| v.as_str());
-        if let Err(msg) = e.set_external(role, base, model) {
+        let key = body.get("ext_key").and_then(|v| v.as_str());
+        if let Err(msg) = e.set_external(role, base, model, key) {
             return bad(msg);
         }
     }
@@ -2475,6 +2641,12 @@ async fn search_external_test_handler(req: &mut Request, depot: &mut Depot, res:
         .unwrap_or("")
         .trim()
         .to_string();
+    let api_key = body
+        .get("api_key")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
     if !(base.starts_with("http://") || base.starts_with("https://")) {
         return json_resp(
             res,
@@ -2484,8 +2656,9 @@ async fn search_external_test_handler(req: &mut Request, depot: &mut Depot, res:
     }
     let _ = depot;
     let r = tokio::task::spawn_blocking(move || -> Result<Value, String> {
-        let client = crate::search::external::ExternalClient::new(&base).map_err(|e| e.to_string())?;
-        let reachable = crate::search::external::ping(&base);
+        let client = crate::search::external::ExternalClient::new(&base, &api_key)
+            .map_err(|e| e.to_string())?;
+        let reachable = crate::search::external::ping(&base, &api_key);
         let m = if model.is_empty() { "default".to_string() } else { model };
         let embed = client
             .embed_texts(&m, &["ping".to_string()])

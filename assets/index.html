@@ -689,6 +689,7 @@
   const state = {
     device: localStorage.getItem("ps_device") || "",
     slug: "",
+    token: localStorage.getItem("ps_token") || "",
     picked: new Map(),       // sourceKey -> { files: File[], label, exts }
     typeFilter: "all",
     running: false,
@@ -780,8 +781,10 @@
       }
       state.device = username;
       state.slug = j.slug || "";
+      state.token = j.token || "";
       localStorage.setItem("ps_device", username);
-      localStorage.setItem("ps_pin", password);
+      localStorage.setItem("ps_token", state.token);
+      localStorage.removeItem("ps_pin");
       enterApp(j.folder);
       if (registering) toast("Account created — syncing to your folder");
     } catch (e) {
@@ -810,12 +813,21 @@
   }
 
   function logout() {
+    if (state.token) fetch("/api/logout", { method: "POST", headers: authHeaders() }).catch(() => {});
     localStorage.removeItem("ps_pin");
+    localStorage.removeItem("ps_token");
     state.device = "";
+    state.token = "";
     $("app").style.display = "none";
     $("login").style.display = "flex";
     $("pinInput").value = "";
     setAuthMode("login");
+  }
+
+  function authHeaders(extra) {
+    const h = Object.assign({}, extra || {});
+    if (state.token) h["Authorization"] = "Bearer " + state.token;
+    return h;
   }
 
   // ---------- scanning ----------
@@ -1281,7 +1293,7 @@
     const frame = grpcFrame(encodeUploadChunk(m));
     const res = await fetch("/fs.Files/UploadChunk", {
       method: "POST",
-      headers: { "content-type": "application/grpc-web+proto", "x-grpc-web": "1" },
+      headers: authHeaders({ "content-type": "application/grpc-web+proto", "x-grpc-web": "1" }),
       body: frame,
       signal,
     });
@@ -1298,7 +1310,7 @@
       const frame = grpcFrame(encodeCancelUpload({ device: state.device, upload_id: uploadId }));
       await fetch("/fs.Files/CancelUpload", {
         method: "POST",
-        headers: { "content-type": "application/grpc-web+proto", "x-grpc-web": "1" },
+        headers: authHeaders({ "content-type": "application/grpc-web+proto", "x-grpc-web": "1" }),
         body: frame,
       });
     } catch (e) { /* best effort */ }
@@ -1310,7 +1322,7 @@
     fd.append("category", item.category);
     fd.append("source", item.label);
     fd.append("size", String(item.file.size));
-    const res = await fetch("/api/upload", { method: "POST", body: fd, headers: { "X-Device": encodeURIComponent(state.device) }, signal });
+    const res = await fetch("/api/upload", { method: "POST", body: fd, headers: authHeaders(), signal });
     const body = await res.json().catch(() => null);
     if (!res.ok || !body || !body.ok) throw new Error((body && body.error) || ("HTTP " + res.status));
     if (item.onProgress) item.onProgress(item.file.size);
@@ -1522,7 +1534,7 @@
 
     const existing = new Map();
     try {
-      const r = await fetch("/api/received", { headers: { "X-Device": encodeURIComponent(state.device) } });
+      const r = await fetch("/api/received", { headers: authHeaders() });
       const j = await r.json();
       for (const h of (j.hashes || [])) existing.set(h, true);
     } catch (e) { /* ignore */ }
@@ -1712,7 +1724,7 @@
         saveLabel: "Save edited copy",
         library: async () => {
           try {
-            const r = await fetch("/api/files?all=1&_=" + Date.now(), { cache: "no-store" });
+            const r = await fetch("/api/files?_=" + Date.now(), { cache: "no-store", headers: authHeaders() });
             const j = await r.json();
             return (j.items || []).filter((x) => isViewImg(x.name)).map((x) => ({ url: fileUrl(x, x.device || state.slug || state.device), name: x.name }));
           } catch (e) { return []; }
@@ -1726,7 +1738,7 @@
           fd.append("category", it.category || "photo");
           fd.append("source", "phone-edit");
           try {
-            const r = await fetch("/api/upload", { method: "POST", headers: { "X-Device": encodeURIComponent(dev) }, body: fd });
+            const r = await fetch("/api/upload", { method: "POST", headers: authHeaders(), body: fd });
             const j = await r.json();
             if (j.ok) {
               const sz = blob.size ? " (" + fmtSize(blob.size) + ")" : "";
@@ -1801,7 +1813,7 @@
   async function refreshBin() {
     const box = $("files");
     try {
-      const r = await fetch("/api/bin", { headers: { "X-Device": encodeURIComponent(state.device) } });
+      const r = await fetch("/api/bin", { headers: authHeaders() });
       const j = await r.json();
       if (!j.ok) throw new Error(j.error || "error");
       const total = j.count || 0;
@@ -1822,14 +1834,14 @@
           <div class="binrow"><button class="btn-ghost" data-restore="${escapeHtml(it.id)}">Restore</button><button class="btn-del" data-purge="${escapeHtml(it.id)}">Delete permanently</button></div>`;
         el.querySelector("[data-restore]").onclick = async (ev) => {
           ev.stopPropagation();
-          const rr = await fetch(`/api/bin/${encodeURIComponent(it.id)}/restore`, { method: "POST" });
+          const rr = await fetch(`/api/bin/${encodeURIComponent(it.id)}/restore`, { method: "POST", headers: authHeaders() });
           const jj = await rr.json().catch(() => ({}));
           if (jj.ok) { toast("Restored to " + (jj.device || "files")); refreshBin(); } else toast("Restore failed");
         };
         el.querySelector("[data-purge]").onclick = async (ev) => {
           ev.stopPropagation();
           if (!confirm("Delete " + it.name + " permanently? This cannot be undone.")) return;
-          const rr = await fetch(`/api/bin/${encodeURIComponent(it.id)}`, { method: "DELETE" });
+          const rr = await fetch(`/api/bin/${encodeURIComponent(it.id)}`, { method: "DELETE", headers: authHeaders() });
           const jj = await rr.json().catch(() => ({}));
           if (jj.ok) { toast("Deleted permanently"); refreshBin(); } else toast("Delete failed");
         };
@@ -1842,7 +1854,7 @@
 
   async function refreshBinBadge() {
     try {
-      const r = await fetch("/api/bin", { headers: { "X-Device": encodeURIComponent(state.device) } });
+      const r = await fetch("/api/bin", { headers: authHeaders() });
       const j = await r.json();
       const t = j.count || 0;
       $("binBadge").textContent = String(t);
@@ -1853,7 +1865,7 @@
   async function refreshDuplicates() {
     const box = $("files");
     try {
-      const r = await fetch("/api/duplicates");
+      const r = await fetch("/api/duplicates", { headers: authHeaders() });
       const j = await r.json();
       if (!j.ok) throw new Error(j.error || "error");
       const total = j.total_duplicates || 0;
@@ -1896,7 +1908,7 @@
     if (!q) { mSearchResults = null; mSearchMode = ""; mSearchMissing = []; $("mSearchHint").textContent = ""; refreshFiles(); return; }
     $("mSearchHint").textContent = "Searching…";
     try {
-      const r = await fetch(`/api/search?q=${encodeURIComponent(q)}&all=1&kind=${encodeURIComponent(mSearchKindParam())}&limit=50&_=${Date.now()}`, { cache: "no-store" });
+      const r = await fetch(`/api/search?q=${encodeURIComponent(q)}&kind=${encodeURIComponent(mSearchKindParam())}&limit=50&_=${Date.now()}`, { cache: "no-store", headers: authHeaders() });
       if (seq !== mSearchSeq) return;
       const j = await r.json();
       if (!j.ok) throw new Error(j.error || "search failed");
@@ -1995,7 +2007,7 @@
     return out;
   }
   function mMicVoiceUrl(finalChunk) {
-    return `/api/search/voice/stream?id=${encodeURIComponent(mMic.sid)}&all=1&kind=${encodeURIComponent(mSearchKindParam())}${finalChunk ? "&final=1" : ""}`;
+    return `/api/search/voice/stream?id=${encodeURIComponent(mMic.sid)}&kind=${encodeURIComponent(mSearchKindParam())}${finalChunk ? "&final=1" : ""}`;
   }
   function mVoiceLiveShow(committed, text) {
     const box = $("mVoiceLive");
@@ -2025,7 +2037,7 @@
     mMic.chain = mMic.chain.then(async () => {
       if (mMic.sid !== sid) return;
       try {
-        const r = await fetch(mMicVoiceUrl(finalChunk), { method: "POST", headers: { "content-type": "audio/pcm" }, body: bytes });
+        const r = await fetch(mMicVoiceUrl(finalChunk), { method: "POST", headers: authHeaders({ "content-type": "audio/pcm" }), body: bytes });
         const j = await r.json();
         if (mMic.sid !== sid) return;
         if (!j.ok) { toast(j.error || "Voice search failed"); if (!finalChunk) stopMMic(false); return; }
@@ -2128,14 +2140,14 @@
     mSearchResults = null;
     const box = $("files");
     refreshBinBadge();
-    fetch("/api/duplicates").then((r) => r.json()).then((d) => {
+    fetch("/api/duplicates", { headers: authHeaders() }).then((r) => r.json()).then((d) => {
       const t = d.total_duplicates || 0;
       $("dupeBadge").textContent = String(t);
       $("dupeBadge").className = "badge-n" + (t ? " warn" : "");
     }).catch(() => {});
     try {
       // all users' files? default to this user's; ?all=1 for everyone
-      const r = await fetch("/api/files?all=1&_=" + Date.now(), { cache: "no-store" });
+      const r = await fetch("/api/files?_=" + Date.now(), { cache: "no-store", headers: authHeaders() });
       const j = await r.json();
       if (!j.ok) throw new Error(j.error || "error");
       let items = j.items || [];
@@ -2284,7 +2296,7 @@
     const names = [...selected].map((k) => k.split("|")[1]);
     btn.disabled = true; btn.textContent = "Moving to Bin…";
     try {
-      const r = await fetch("/api/bin", { method: "POST", headers: { "Content-Type": "application/json", "X-Device": encodeURIComponent(state.device) }, body: JSON.stringify({ names }) });
+      const r = await fetch("/api/bin", { method: "POST", headers: authHeaders({ "Content-Type": "application/json" }), body: JSON.stringify({ names }) });
       const j = await r.json();
       const moved = (j.moved || []).length;
       toast(moved ? `Moved ${moved} to Bin — restorable for 30 days` : "Nothing moved");
@@ -2389,7 +2401,19 @@
     detectTransport().then(() => {
       const savedUser = state.device;
       const savedPass = localStorage.getItem("ps_pin");
-      if (savedUser && savedPass) {
+      if (savedUser && state.token) {
+        // Resume from the saved bearer token (and HttpOnly cookie).
+        fetch("/api/me", { headers: authHeaders() }).then((r) => r.json().then((j) => ({ ok: r.ok, j }))).then(({ ok, j }) => {
+          if (ok && j.ok) {
+            state.slug = j.slug || "";
+            enterApp(j.folder);
+          } else {
+            state.token = "";
+            localStorage.removeItem("ps_token");
+            consumeShared();
+          }
+        }).catch(() => consumeShared());
+      } else if (savedUser && savedPass) {
         $("deviceInput").value = savedUser;
         $("pinInput").value = savedPass;
         fetch("/api/login", {
@@ -2397,7 +2421,12 @@
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ username: savedUser, password: savedPass }),
         }).then((r) => r.json()).then((j) => {
-          if (j.ok) { state.slug = j.slug; enterApp(j.folder); }
+          if (j.ok) {
+            state.slug = j.slug; state.token = j.token || "";
+            localStorage.setItem("ps_token", state.token);
+            localStorage.removeItem("ps_pin");
+            enterApp(j.folder);
+          }
           else { localStorage.removeItem("ps_pin"); consumeShared(); }
         }).catch(() => { consumeShared(); });
       } else { consumeShared(); }

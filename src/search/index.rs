@@ -16,17 +16,25 @@ impl SearchIndex {
             std::fs::create_dir_all(parent)?;
         }
         let mut records = HashMap::new();
+        let mut lines = 0usize;
         if let Ok(text) = std::fs::read_to_string(path) {
             for line in text.lines() {
+                lines += 1;
                 if let Ok(rec) = serde_json::from_str::<IndexRecord>(line) {
                     records.insert(rec.hash.clone(), rec);
                 }
             }
         }
-        Ok(SearchIndex {
+        let mut idx = SearchIndex {
             path: path.to_path_buf(),
             records,
-        })
+        };
+        // Append-only history (re-embeds, re-indexes) grows without bound; compact on
+        // startup once dead lines dominate so replay stays fast and the file bounded.
+        if lines > idx.records.len() * 2 + 64 {
+            let _ = idx.compact();
+        }
+        Ok(idx)
     }
 
     pub fn last_by_hash(&self) -> &HashMap<String, IndexRecord> {
@@ -41,6 +49,7 @@ impl SearchIndex {
             .append(true)
             .open(&self.path)?;
         writeln!(f, "{line}")?;
+        f.sync_all()?;
         self.records.insert(rec.hash.clone(), rec.clone());
         Ok(())
     }
@@ -62,10 +71,41 @@ impl SearchIndex {
             {
                 let mut f = std::fs::File::create(&tmp)?;
                 f.write_all(out.as_bytes())?;
+                f.sync_all()?;
             }
             std::fs::rename(&tmp, &self.path)?;
+            if let Some(d) = self.path.parent() {
+                if let Ok(f) = std::fs::File::open(d) {
+                    let _ = f.sync_all();
+                }
+            }
         }
         Ok(existed)
+    }
+
+    /// Rewrite the file with one line per live record (atomic tmp + fsync + rename).
+    pub fn compact(&mut self) -> io::Result<()> {
+        use std::io::Write;
+        let mut out = String::new();
+        for rec in self.records.values() {
+            if let Ok(line) = serde_json::to_string(rec) {
+                out.push_str(&line);
+                out.push('\n');
+            }
+        }
+        let tmp = self.path.with_extension("jsonl.tmp");
+        {
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(out.as_bytes())?;
+            f.sync_all()?;
+        }
+        std::fs::rename(&tmp, &self.path)?;
+        if let Some(d) = self.path.parent() {
+            if let Ok(f) = std::fs::File::open(d) {
+                let _ = f.sync_all();
+            }
+        }
+        Ok(())
     }
 
     pub fn reset(&mut self) -> io::Result<()> {
@@ -181,6 +221,22 @@ mod tests {
         let idx = SearchIndex::open(&p).unwrap();
         assert_eq!(idx.last_by_hash()["h2"].status, "indexed");
         assert_eq!(idx.stats(), (2, 0, 0));
+    }
+
+    #[test]
+    fn open_compacts_dead_history_lines() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("index.jsonl");
+        let mut idx = SearchIndex::open(&p).unwrap();
+        for _ in 0..200 {
+            idx.append(&rec("h1", "indexed", vec![])).unwrap();
+        }
+        idx.append(&rec("h2", "indexed", vec![])).unwrap();
+        drop(idx);
+        assert!(std::fs::read_to_string(&p).unwrap().lines().count() > 100);
+        let reopened = SearchIndex::open(&p).unwrap();
+        assert_eq!(reopened.last_by_hash().len(), 2);
+        assert_eq!(std::fs::read_to_string(&p).unwrap().lines().count(), 2);
     }
 
     #[test]

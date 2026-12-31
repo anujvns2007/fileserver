@@ -21,6 +21,7 @@ struct Args {
     port: u16,
     device: String,
     pin: String,
+    token: String,
     transport: String,
     category: String,
     source: String,
@@ -35,6 +36,7 @@ fn parse_args() -> Result<Args> {
         port: 8765,
         device: String::new(),
         pin: String::new(),
+        token: std::env::var("FILESERVER_TOKEN").unwrap_or_default(),
         transport: "auto".into(),
         category: "downloads".into(),
         source: "CLI".into(),
@@ -60,6 +62,10 @@ fn parse_args() -> Result<Args> {
                 i += 1;
                 a.pin = raw.get(i).cloned().unwrap_or_default();
             }
+            "--token" => {
+                i += 1;
+                a.token = raw.get(i).cloned().unwrap_or_default();
+            }
             "--transport" => {
                 i += 1;
                 a.transport = raw.get(i).cloned().unwrap_or_else(|| "auto".into());
@@ -82,9 +88,9 @@ fn parse_args() -> Result<Args> {
         }
         i += 1;
     }
-    if a.device.is_empty() || a.pin.is_empty() {
+    if a.token.is_empty() && (a.device.is_empty() || a.pin.is_empty()) {
         return Err(anyhow!(
-            "required: --user <username> --password <password>\nusage: fsclient --host H --port P --user NAME --password PASS [--transport auto|quic|grpc|http] register|login|list|upload <files...>"
+            "required: --user <username> --password <password> (or --token <session-token> / FILESERVER_TOKEN)\nusage: fsclient --host H --port P --user NAME --password PASS [--transport auto|quic|grpc|http] register|login|list|upload <files...>"
         ));
     }
     Ok(a)
@@ -96,7 +102,7 @@ fn addr_of(a: &Args) -> Result<SocketAddr> {
         .context("invalid host:port")
 }
 
-async fn login(addr: SocketAddr, device: &str, pin: &str) -> Result<()> {
+async fn login(addr: SocketAddr, device: &str, pin: &str) -> Result<String> {
     let body = serde_json::json!({"username": device, "password": pin}).to_string();
     let (status, _, resp) = transport::http_request(
         addr,
@@ -113,7 +119,7 @@ async fn login(addr: SocketAddr, device: &str, pin: &str) -> Result<()> {
             device,
             v["folder"].as_str().unwrap_or("")
         );
-        Ok(())
+        Ok(v["token"].as_str().unwrap_or("").to_string())
     } else {
         Err(anyhow!(
             "login failed ({}): {}",
@@ -123,17 +129,22 @@ async fn login(addr: SocketAddr, device: &str, pin: &str) -> Result<()> {
     }
 }
 
-fn grpc_headers() -> Vec<(&'static str, String)> {
-    vec![
+fn grpc_headers(token: &str) -> Vec<(&'static str, String)> {
+    let mut h = vec![
         ("content-type", "application/grpc".into()),
         ("te", "trailers".into()),
-    ]
+    ];
+    if !token.is_empty() {
+        h.push(("authorization", format!("Bearer {token}")));
+    }
+    h
 }
 
 async fn upload_chunk_via(
     transport_kind: Transport,
     addr: SocketAddr,
     msg: &pfs::UploadChunkRequest,
+    token: &str,
 ) -> Result<pfs::UploadChunkReply> {
     let frame = transport::grpc_frame(msg);
     let path = "/fs.Files/UploadChunk";
@@ -144,7 +155,7 @@ async fn upload_chunk_via(
                 "localhost",
                 Method::POST,
                 path,
-                grpc_headers(),
+                grpc_headers(token),
                 frame,
             )
             .await?;
@@ -152,7 +163,8 @@ async fn upload_chunk_via(
         }
         Transport::Grpc => {
             let (status, _, body) =
-                transport::h2c_request(addr, Method::POST, path, grpc_headers(), frame).await?;
+                transport::h2c_request(addr, Method::POST, path, grpc_headers(token), frame)
+                    .await?;
             (body, status == 200)
         }
         Transport::Http => return Err(anyhow!("use http_upload for HTTP transport")),
@@ -175,6 +187,7 @@ async fn upload_via_grpc(
     addr: SocketAddr,
     a: &Args,
     path: &Path,
+    token: &str,
 ) -> Result<()> {
     let data = tokio::fs::read(path).await?;
     let name = path
@@ -215,7 +228,7 @@ async fn upload_via_grpc(
         // Retry with resume semantics.
         let mut replied = None;
         for attempt in 1..=10 {
-            match upload_chunk_via(transport_kind, addr, &msg).await {
+            match upload_chunk_via(transport_kind, addr, &msg, token).await {
                 Ok(r) => {
                     replied = Some(r);
                     break;
@@ -251,7 +264,7 @@ async fn upload_via_grpc(
     }
 }
 
-async fn upload_via_http(addr: SocketAddr, a: &Args, path: &Path) -> Result<()> {
+async fn upload_via_http(addr: SocketAddr, a: &Args, path: &Path, token: &str) -> Result<()> {
     let data = tokio::fs::read(path).await?;
     let name = path
         .file_name()
@@ -290,7 +303,7 @@ async fn upload_via_http(addr: SocketAddr, a: &Args, path: &Path) -> Result<()> 
                 "content-type",
                 format!("multipart/form-data; boundary={}", boundary),
             ),
-            ("x-device", a.device.clone()),
+            ("authorization", format!("Bearer {token}")),
         ],
         body,
     )
@@ -337,7 +350,12 @@ fn mime_for(name: &str) -> String {
     .to_string()
 }
 
-async fn list_via(transport_kind: Transport, addr: SocketAddr, device: &str) -> Result<()> {
+async fn list_via(
+    transport_kind: Transport,
+    addr: SocketAddr,
+    device: &str,
+    token: &str,
+) -> Result<()> {
     let msg = pfs::ListFilesRequest {
         device: device.to_string(),
     };
@@ -345,12 +363,19 @@ async fn list_via(transport_kind: Transport, addr: SocketAddr, device: &str) -> 
     let path = "/fs.Files/ListFiles";
     let body = match transport_kind {
         Transport::Quic => {
-            transport::h3_exchange(addr, "localhost", Method::POST, path, grpc_headers(), frame)
-                .await?
-                .2
+            transport::h3_exchange(
+                addr,
+                "localhost",
+                Method::POST,
+                path,
+                grpc_headers(token),
+                frame,
+            )
+            .await?
+            .2
         }
         Transport::Grpc => {
-            transport::h2c_request(addr, Method::POST, path, grpc_headers(), frame)
+            transport::h2c_request(addr, Method::POST, path, grpc_headers(token), frame)
                 .await?
                 .2
         }
@@ -359,7 +384,7 @@ async fn list_via(transport_kind: Transport, addr: SocketAddr, device: &str) -> 
                 addr,
                 Method::GET,
                 "/api/files",
-                vec![("x-device", device.to_string())],
+                vec![("authorization", format!("Bearer {token}"))],
                 vec![],
             )
             .await?;
@@ -407,6 +432,9 @@ async fn main() -> Result<()> {
                 a.device,
                 v["folder"].as_str().unwrap_or("")
             );
+            if let Some(t) = v["token"].as_str() {
+                println!("session token: {t}");
+            }
             return Ok(());
         }
         return Err(anyhow!(
@@ -415,8 +443,20 @@ async fn main() -> Result<()> {
             v["message"].as_str().unwrap_or("unknown error")
         ));
     }
-    // Always log in over HTTP first (account check).
-    login(addr, &a.device, &a.pin).await?;
+    // A session token (--token / FILESERVER_TOKEN) skips the password flow;
+    // otherwise log in over HTTP to obtain one.
+    let token = if !a.token.is_empty() {
+        a.token.clone()
+    } else {
+        let t = login(addr, &a.device, &a.pin).await?;
+        println!("session token: {t}");
+        t
+    };
+    let device = if !a.device.is_empty() {
+        a.device.clone()
+    } else {
+        String::new()
+    };
 
     match a.command.as_str() {
         "login" => Ok(()),
@@ -428,7 +468,7 @@ async fn main() -> Result<()> {
                 _ => transport::negotiate(addr).await,
             };
             println!("transport: {t}");
-            list_via(t, addr, &a.device).await
+            list_via(t, addr, &device, &token).await
         }
         "upload" => {
             if a.files.is_empty() {
@@ -448,8 +488,10 @@ async fn main() -> Result<()> {
                     continue;
                 }
                 match t {
-                    Transport::Quic | Transport::Grpc => upload_via_grpc(t, addr, &a, p).await?,
-                    Transport::Http => upload_via_http(addr, &a, p).await?,
+                    Transport::Quic | Transport::Grpc => {
+                        upload_via_grpc(t, addr, &a, p, &token).await?
+                    }
+                    Transport::Http => upload_via_http(addr, &a, p, &token).await?,
                 }
             }
             Ok(())

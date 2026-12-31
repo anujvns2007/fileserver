@@ -265,16 +265,15 @@ fn extract_text_file(path: &Path, ext: &str) -> Result<Extracted, Fail> {
 fn extract_zip_xml(path: &Path, entry: &str) -> Result<Extracted, Fail> {
     let file = std::fs::File::open(path)?;
     let mut zip = zip::ZipArchive::new(file).map_err(|e| Fail::Decode(e.to_string()))?;
-    let mut xml = String::new();
-    {
+    let xml = {
         use std::io::Read;
         let mut f = zip
             .by_name(entry)
             .map_err(|e| Fail::Decode(e.to_string()))?;
         let mut raw = Vec::new();
         f.by_ref().take(MAX_TEXT_BYTES).read_to_end(&mut raw)?;
-        xml = String::from_utf8_lossy(&raw).into_owned();
-    }
+        String::from_utf8_lossy(&raw).into_owned()
+    };
     let text = strip_tags(&xml);
     Ok(Extracted {
         chunks: chunk_text(&text)

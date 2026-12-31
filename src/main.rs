@@ -221,30 +221,78 @@ async fn main() -> anyhow::Result<()> {
         println!("Local HTTP (desktop): http://{}", lp_addr);
     }
 
-    if https {
+    // Spawn the listener(s), then wait for SIGINT/SIGTERM and stop gracefully so
+    // in-flight uploads finish and metadata is synced. The acceptor types differ
+    // per listener mode, so each branch spawns its own serve task.
+    let (handle, serve): (salvo::server::ServerHandle, tokio::task::JoinHandle<()>) = if https {
         let tcp = TcpListener::new(addr.clone()).rustls(tls_https_stream);
         let quic_listener = QuinnListener::new(tls_quic_stream, addr.clone());
         if quic_only {
             let acceptor = quic_listener.bind().await;
             print_banner(&dest, &ips, port, true);
-            Server::new(acceptor).serve(app).await;
+            let server = Server::new(acceptor);
+            let handle = server.handle();
+            (handle, tokio::spawn(async move { server.serve(app).await }))
         } else {
             let acceptor = tcp.join(quic_listener).bind().await;
             print_banner(&dest, &ips, port, true);
-            Server::new(acceptor).serve(app).await;
+            let server = Server::new(acceptor);
+            let handle = server.handle();
+            (handle, tokio::spawn(async move { server.serve(app).await }))
         }
-        return Ok(());
-    }
-    let tcp = TcpListener::new(addr.clone());
-    let quic_listener = QuinnListener::new(tls.clone(), addr.clone());
-    if quic_only {
-        let acceptor = quic_listener.bind().await;
-        print_banner(&dest, &ips, port, false);
-        Server::new(acceptor).serve(app).await;
     } else {
-        let acceptor = tcp.join(quic_listener).bind().await;
-        print_banner(&dest, &ips, port, false);
-        Server::new(acceptor).serve(app).await;
+        let tcp = TcpListener::new(addr.clone());
+        let quic_listener = QuinnListener::new(tls.clone(), addr.clone());
+        if quic_only {
+            let acceptor = quic_listener.bind().await;
+            print_banner(&dest, &ips, port, false);
+            let server = Server::new(acceptor);
+            let handle = server.handle();
+            (handle, tokio::spawn(async move { server.serve(app).await }))
+        } else {
+            let acceptor = tcp.join(quic_listener).bind().await;
+            print_banner(&dest, &ips, port, false);
+            let server = Server::new(acceptor);
+            let handle = server.handle();
+            (handle, tokio::spawn(async move { server.serve(app).await }))
+        }
+    };
+    wait_for_shutdown().await;
+    tracing::info!("shutdown signal received; stopping gracefully");
+    let store_for_wait = store.clone();
+    handle.stop_graceful(Some(std::time::Duration::from_secs(15)));
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(20), serve).await;
+    // Best-effort: drop in-memory upload sessions and sweep temp files only after
+    // the server stopped accepting; a short wait lets finalizers finish.
+    for _ in 0..20 {
+        if store_for_wait.active_uploads() == 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     }
+    store_for_wait.sweep_tmp();
     Ok(())
+}
+
+/// Resolve on the first SIGINT/SIGTERM (Unix) or Ctrl+C elsewhere.
+async fn wait_for_shutdown() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut term = match signal(SignalKind::terminate()) {
+            Ok(s) => s,
+            Err(_) => {
+                let _ = tokio::signal::ctrl_c().await;
+                return;
+            }
+        };
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {},
+            _ = term.recv() => {},
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }

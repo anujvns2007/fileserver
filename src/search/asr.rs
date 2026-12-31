@@ -125,8 +125,11 @@ impl Asr {
         std::thread::Builder::new()
             .name("voice-stream".into())
             .spawn(move || {
-                let mut sess =
-                    tinyasr::Session::new(&asr.models, &[lang.as_str()], tinyasr::Options::default());
+                let mut sess = tinyasr::Session::new(
+                    &asr.models,
+                    &[lang.as_str()],
+                    tinyasr::Options::default(),
+                );
                 let mut live = LiveText::default();
                 loop {
                     // Idle timeout: drop abandoned sessions (client closed the tab etc.).
@@ -290,8 +293,16 @@ mod tests {
 
     #[test]
     fn join_words_respects_join_flag() {
-        let w = |t: &str, j: bool| tinyasr::Word { text: t.into(), start: 0.0, end: 0.0, join: j };
-        assert_eq!(join_words(&[w("Hello", false), w("world", false)]), "Hello world");
+        let w = |t: &str, j: bool| tinyasr::Word {
+            text: t.into(),
+            start: 0.0,
+            end: 0.0,
+            join: j,
+        };
+        assert_eq!(
+            join_words(&[w("Hello", false), w("world", false)]),
+            "Hello world"
+        );
         assert_eq!(join_words(&[w("caf", false), w("é", true)]), "café");
         assert_eq!(join_words(&[]), "");
     }

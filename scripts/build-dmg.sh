@@ -13,7 +13,6 @@ cp target/release/deskapp "$APP/Contents/MacOS/PhotoSync"
 cp target/release/fileserver "$APP/Contents/MacOS/fileserver"
 cp -R desktop "$APP/Contents/Resources/desktop"
 cp -R assets "$APP/Contents/Resources/assets"
-[ -d certs ] && cp -R certs "$APP/Contents/Resources/certs"
 mkdir -p "$APP/Contents/Resources/scripts" && cp scripts/renew-cert.sh "$APP/Contents/Resources/scripts/"
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>

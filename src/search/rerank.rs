@@ -140,6 +140,7 @@ pub fn truncate_pair(ids: &mut Vec<i64>, type_ids: &mut Vec<i64>, max: usize) {
     }
 }
 
+#[cfg(test)]
 fn truncate_pair_lengths_for_test(ids: &[i64], type_ids: &[i64], max: usize) -> usize {
     let (mut a, mut b) = (ids.to_vec(), type_ids.to_vec());
     truncate_pair(&mut a, &mut b, max);

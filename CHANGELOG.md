@@ -6,6 +6,28 @@ All notable changes to Photo Sync are documented here. Format follows
 
 ## [Unreleased]
 
+### Security
+- Session bearer tokens (`Authorization: Bearer`, `HttpOnly` cookie) replace the
+  trusted `X-Device` identity; all account routes are pinned to the token's
+  account and loopback-only `?all=1` remains desktop-only. Logout revokes tokens.
+- Security headers on every response: CSP on HTML, `X-Content-Type-Options`,
+  `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, HSTS over HTTPS.
+- Register is rate-limited like login; multipart uploads capped at 2 GB;
+  `admin/save` JSON capped at 64 MB; metadata dirs 0700, files 0600; the
+  `certs/` private key is no longer tracked or bundled (gitignore + self-signed
+  fallback).
+- External OpenAI-compatible endpoints accept an optional API key (sent as
+  `Authorization: Bearer`, stored in settings, never echoed back).
+- `fsclient` takes `--token` / `FILESERVER_TOKEN`; passwords no longer need to be
+  passed on every call.
+
+### Fixed
+- Downloads stream via `NamedFile` (true Range/206, no whole-file RAM buffering).
+- Uploads/record metadata and search index/settings are fsynced; graceful
+  shutdown on SIGINT/SIGTERM (drains in-flight uploads); desktop log rotates at
+  10 MB; desktop config written atomically.
+- `cargo fmt --check` and clippy are clean (CI gates pass).
+
 ### Added
 - AI search model flexibility: per-model **Use existing folder…** (point at
   model files already on disk), per-model **Hugging Face repo URL**, and

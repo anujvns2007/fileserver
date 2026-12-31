@@ -29,6 +29,8 @@ pub struct ExternalEndpoint {
     pub base_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -74,11 +76,17 @@ impl SearchSettings {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
         let tmp = path.with_extension("json.tmp");
-        std::fs::write(
-            &tmp,
-            serde_json::to_string_pretty(self).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())?;
+        {
+            use std::io::Write;
+            let mut f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
+            f.write_all(
+                serde_json::to_string_pretty(self)
+                    .map_err(|e| e.to_string())?
+                    .as_bytes(),
+            )
+            .map_err(|e| e.to_string())?;
+            f.sync_all().map_err(|e| e.to_string())?;
+        }
         std::fs::rename(&tmp, path).map_err(|e| e.to_string())
     }
 
@@ -106,8 +114,8 @@ impl SearchSettings {
             .filter(|d| !d.is_empty())
     }
 
-    /// Active external endpoint for a role: (base_url, model name).
-    pub fn external_for(&self, role: &str) -> Option<(String, String)> {
+    /// Active external endpoint for a role: (base_url, model name, api key).
+    pub fn external_for(&self, role: &str) -> Option<(String, String, String)> {
         let e = self.external.get(role)?;
         let base = e.base_url.as_deref()?.trim().trim_end_matches('/');
         if !(base.starts_with("http://") || base.starts_with("https://")) {
@@ -119,7 +127,8 @@ impl SearchSettings {
             .map(str::trim)
             .filter(|m| !m.is_empty())
             .unwrap_or_else(|| default_external_model(role));
-        Some((base.to_string(), model.to_string()))
+        let key = e.api_key.clone().unwrap_or_default();
+        Some((base.to_string(), model.to_string(), key))
     }
 }
 
@@ -151,6 +160,7 @@ mod tests {
             ExternalEndpoint {
                 base_url: Some("http://127.0.0.1:8080/v1/".into()),
                 model: None,
+                api_key: None,
             },
         );
         s.save(&p).unwrap();
@@ -165,7 +175,11 @@ mod tests {
         );
         assert_eq!(
             back.external_for("asr"),
-            Some(("http://127.0.0.1:8080/v1".into(), "whisper-1".into()))
+            Some((
+                "http://127.0.0.1:8080/v1".into(),
+                "whisper-1".into(),
+                "".into()
+            ))
         );
         assert_eq!(back.external_for("embed"), None);
         assert_eq!(

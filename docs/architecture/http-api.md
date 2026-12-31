@@ -9,11 +9,14 @@ All routes are served by the same Salvo router (TCP + QUIC listeners and the opt
 | `GET` | `/` | Phone web UI (`assets/index.html`, no-store) |
 | `GET` | `/api/health` | `{ok, transports, grpc_web}` + `x-http-version` |
 | `POST` | `/api/register` | `{username, password}` → creates account folder |
-| `POST` | `/api/login` | `{username, password}` → `{ok, slug, folder}` |
-| `GET` | `/api/files` | `?all=1` returns every account's files with `device` |
+| `POST` | `/api/register` | `{username, password}` → `{ok, slug, token, folder}` (+ `HttpOnly` cookie); rate-limited |
+| `POST` | `/api/login` | `{username, password}` → `{ok, slug, token, folder}` (+ `HttpOnly` cookie) |
+| `POST` | `/api/logout` | revoke the caller's session token / cookie |
+| `GET` | `/api/me` | current session account `{ok, slug, username, folder}` |
+| `GET` | `/api/files` | own account; loopback `?all=1` returns every account's files with `device` |
 | `GET` | `/api/download/{stored_as}?device=&inline=1` | Range/206 streaming, correct MIME, inline or attachment |
-| `POST` | `/api/upload` | multipart fallback (`X-Device`, fields `category`, `source`, `hash`) |
-| `DELETE` | `/api/files/{stored_as}` | loopback-only; soft-delete to Bin |
+| `POST` | `/api/upload` | multipart fallback (Bearer token or loopback `X-Device`; fields `category`, `source`, `hash`; max 2 GB) |
+| `DELETE` | `/api/files/{stored_as}` | soft-delete to Bin (account must match the token; loopback may name any) |
 | `POST` | `/api/bin` | JSON `{names:[stored_as]}` bulk move to Bin |
 | `GET` | `/api/bin` | bin list with `days_left` |
 | `POST` | `/api/bin/{id}/restore` | restore from Bin |

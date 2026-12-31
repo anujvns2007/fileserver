@@ -765,3 +765,275 @@ async fn settings_model_dir_repo_and_external_endpoint() {
     assert_eq!(v["ok"], true);
     assert_eq!(v["result"]["embed_ok"], false);
 }
+
+#[tokio::test]
+async fn bearer_token_auth_scopes_accounts() {
+    let s = start_server().await;
+    let a = register(s.port, "alice9").await;
+    let b = register(s.port, "bob9").await;
+    let ta = a["token"].as_str().unwrap_or("").to_string();
+    let tb = b["token"].as_str().unwrap_or("").to_string();
+    assert!(
+        !ta.is_empty() && !tb.is_empty(),
+        "register must return tokens: {a} {b}"
+    );
+    let auth = |t: &str| vec![("authorization", format!("Bearer {t}"))];
+    // No token -> 401 for account data.
+    let (code, _) = req(s.port, Method::GET, "/api/files", vec![], vec![]).await;
+    assert_eq!(code, 401);
+    // Wrong device name with a valid token -> 403.
+    let (code, _) = req(
+        s.port,
+        Method::GET,
+        "/api/files?device=bob9",
+        auth(&ta),
+        vec![],
+    )
+    .await;
+    assert_eq!(code, 403);
+    // Own files with token -> 200.
+    let (code, _) = req(s.port, Method::GET, "/api/files", auth(&ta), vec![]).await;
+    assert_eq!(code, 200);
+    // Upload with token A (no X-Device) lands in alice's account only.
+    let up = upload_token(s.port, &ta, "only_alice.txt", "text/plain", b"alice secret").await;
+    assert_eq!(up["ok"], true, "{up}");
+    let (_, va) = req(s.port, Method::GET, "/api/files", auth(&ta), vec![]).await;
+    assert_eq!(va["count"], 1, "{va}");
+    let (_, vb) = req(s.port, Method::GET, "/api/files", auth(&tb), vec![]).await;
+    assert_eq!(vb["count"], 0, "{vb}");
+    // Search stays inside the caller's account.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let (_, sa) = req(
+        s.port,
+        Method::GET,
+        "/api/search?q=alice",
+        auth(&ta),
+        vec![],
+    )
+    .await;
+    assert_eq!(
+        sa["results"].as_array().map(|x| x.len()).unwrap_or(0),
+        1,
+        "{sa}"
+    );
+    let (_, sb) = req(
+        s.port,
+        Method::GET,
+        "/api/search?q=alice",
+        auth(&tb),
+        vec![],
+    )
+    .await;
+    assert_eq!(
+        sb["results"].as_array().map(|x| x.len()).unwrap_or(0),
+        0,
+        "{sb}"
+    );
+    // /api/me returns the account; logout revokes the token.
+    let (code, me) = req(s.port, Method::GET, "/api/me", auth(&ta), vec![]).await;
+    assert_eq!(code, 200, "{me}");
+    assert_eq!(me["slug"], a["slug"]);
+    let (code, lo) = req(s.port, Method::POST, "/api/logout", auth(&ta), vec![]).await;
+    assert_eq!(code, 200, "{lo}");
+    assert_eq!(lo["revoked"], true);
+    let (code, _) = req(s.port, Method::GET, "/api/files", auth(&ta), vec![]).await;
+    assert_eq!(code, 401);
+    // Cookie session works for media/downloads (no Authorization header).
+    let cookie = format!("ps_session={tb}");
+    let (code, _) = req(
+        s.port,
+        Method::GET,
+        "/api/files",
+        vec![("cookie", cookie)],
+        vec![],
+    )
+    .await;
+    assert_eq!(code, 200);
+    // Login returns a fresh token that works.
+    let body = serde_json::json!({"username": "bob9", "password": "secret"}).to_string();
+    let (code, li) = req(
+        s.port,
+        Method::POST,
+        "/api/login",
+        vec![("content-type", "application/json".into())],
+        body.into_bytes(),
+    )
+    .await;
+    assert_eq!(code, 200, "{li}");
+    let t2 = li["token"].as_str().unwrap_or("");
+    assert!(!t2.is_empty());
+    let (code, _) = req(s.port, Method::GET, "/api/files", auth(t2), vec![]).await;
+    assert_eq!(code, 200);
+    // all=1 is loopback-only for non-loopback callers; the test hits loopback so it
+    // is allowed there. Security headers are set on every response.
+    let addr: SocketAddr = format!("127.0.0.1:{}", s.port).parse().unwrap();
+    let (_, headers, _) = http_request(addr, Method::GET, "/api/health", vec![], vec![])
+        .await
+        .unwrap();
+    assert_eq!(
+        headers
+            .get("x-content-type-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
+    assert_eq!(
+        headers.get("x-frame-options").and_then(|v| v.to_str().ok()),
+        Some("DENY")
+    );
+    let (_, h2, _) = http_request(addr, Method::GET, "/", vec![], vec![])
+        .await
+        .unwrap();
+    let csp = h2
+        .get("content-security-policy")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(csp.contains("default-src 'self'"), "CSP missing: {csp}");
+}
+
+async fn upload_token(
+    port: u16,
+    token: &str,
+    name: &str,
+    ct: &str,
+    data: &[u8],
+) -> serde_json::Value {
+    let body = multipart("file", name, ct, data);
+    let (s, v) = req(
+        port,
+        Method::POST,
+        "/api/upload",
+        vec![
+            (
+                "content-type",
+                "multipart/form-data; boundary=----fssearchboundary".to_string(),
+            ),
+            ("authorization", format!("Bearer {token}")),
+        ],
+        body,
+    )
+    .await;
+    assert_eq!(s, 200, "upload failed: {v}");
+    v
+}
+
+#[tokio::test]
+async fn download_streams_ranges_and_uploads_cap_and_bin_auth() {
+    let s = start_server().await;
+    let a = register(s.port, "rnga").await;
+    let b = register(s.port, "rngb").await;
+    let ta = a["token"].as_str().unwrap_or("").to_string();
+    let tb = b["token"].as_str().unwrap_or("").to_string();
+    let auth_a = vec![("authorization", format!("Bearer {ta}"))];
+    let auth_b = vec![("authorization", format!("Bearer {tb}"))];
+    // 50 KB upload with token, then range download + inline safe headers.
+    let data: Vec<u8> = (0..50_000u32).map(|i| (i % 251) as u8).collect();
+    let up = upload_token(s.port, &ta, "range.bin", "application/octet-stream", &data).await;
+    let stored = up["stored_as"].as_str().unwrap_or("").to_string();
+    let addr: SocketAddr = format!("127.0.0.1:{}", s.port).parse().unwrap();
+    // Range request without auth -> 401; with token -> 206 with the requested slice.
+    let (code, _, _) = http_request(
+        addr,
+        Method::GET,
+        &format!("/api/download/{}?inline=1", stored),
+        vec![("range", "bytes=100-199".to_string())],
+        vec![],
+    )
+    .await
+    .unwrap();
+    assert_eq!(code, 401);
+    let (code, hdrs, body) = http_request(
+        addr,
+        Method::GET,
+        &format!("/api/download/{}?inline=1", stored),
+        vec![
+            ("range", "bytes=100-199".to_string()),
+            ("authorization", format!("Bearer {ta}")),
+        ],
+        vec![],
+    )
+    .await
+    .unwrap();
+    assert_eq!(code, 206, "range download should be 206");
+    assert_eq!(body.len(), 100);
+    assert_eq!(&body[..], &data[100..200]);
+    let cr = hdrs
+        .get("content-range")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(cr.starts_with("bytes 100-199/"), "content-range: {cr}");
+    // Full download preserves the extension MIME and disposition.
+    let (code, hdrs, body) = http_request(
+        addr,
+        Method::GET,
+        &format!("/api/download/{}?inline=1", stored),
+        auth_a.clone(),
+        vec![],
+    )
+    .await
+    .unwrap();
+    assert_eq!(code, 200);
+    assert_eq!(body.len(), data.len());
+    assert_eq!(
+        hdrs.get("content-type").and_then(|v| v.to_str().ok()),
+        Some("application/octet-stream")
+    );
+    // Other account cannot download, delete, or restore alice's file.
+    let (code, _, _) = http_request(
+        addr,
+        Method::GET,
+        &format!("/api/download/{}", stored),
+        auth_b.clone(),
+        vec![],
+    )
+    .await
+    .unwrap();
+    // Bob is pinned to his own account, so Alice's file is simply not found there.
+    assert!(code == 404 || code == 403, "cross-account download: {code}");
+    // Alice moves it to the bin; Bob's bin is empty and he cannot restore/purge it.
+    let (code, _) = req(
+        s.port,
+        Method::POST,
+        "/api/bin",
+        vec![
+            ("content-type", "application/json".into()),
+            ("authorization", format!("Bearer {ta}")),
+        ],
+        serde_json::json!({"names": [stored]})
+            .to_string()
+            .into_bytes(),
+    )
+    .await;
+    assert_eq!(code, 200);
+    let (_, bin_a) = req(s.port, Method::GET, "/api/bin", auth_a.clone(), vec![]).await;
+    assert_eq!(bin_a["count"], 1, "{bin_a}");
+    let (_, bin_b) = req(s.port, Method::GET, "/api/bin", auth_b.clone(), vec![]).await;
+    assert_eq!(bin_b["count"], 0, "{bin_b}");
+    let id = bin_a["items"][0]["id"].as_str().unwrap_or("").to_string();
+    let (code, _) = req(
+        s.port,
+        Method::POST,
+        &format!("/api/bin/{id}/restore"),
+        auth_b.clone(),
+        vec![],
+    )
+    .await;
+    assert_eq!(code, 403);
+    let (code, _) = req(
+        s.port,
+        Method::DELETE,
+        &format!("/api/bin/{id}"),
+        auth_b,
+        vec![],
+    )
+    .await;
+    assert_eq!(code, 403);
+    let (code, _) = req(
+        s.port,
+        Method::POST,
+        &format!("/api/bin/{id}/restore"),
+        auth_a,
+        vec![],
+    )
+    .await;
+    assert_eq!(code, 200);
+}

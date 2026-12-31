@@ -159,6 +159,7 @@ fn parse_headers(raw: &[u8]) -> HashMap<String, String> {
 pub async fn parse_streaming(
     req: &mut Request,
     make_tmp: impl FnOnce() -> PathBuf,
+    max_file_bytes: u64,
 ) -> io::Result<MultipartResult> {
     let content_type = req
         .headers()
@@ -252,13 +253,20 @@ pub async fn parse_streaming(
             let mut size: u64 = 0;
             let more = reader
                 .read_until_boundary(&marker, |chunk| {
+                    if size + chunk.len() as u64 > max_file_bytes {
+                        return Err(io::Error::new(io::ErrorKind::InvalidData, "file too large"));
+                    }
                     fh.write_all(chunk)?;
                     hasher.update(chunk);
                     size += chunk.len() as u64;
                     Ok(())
                 })
-                .await?;
+                .await;
             drop(fh);
+            if more.is_err() {
+                let _ = std::fs::remove_file(&tmp);
+            }
+            let more = more?;
             let sha = hasher.finalize();
             file = Some(UploadedPart {
                 tmp_path: tmp,

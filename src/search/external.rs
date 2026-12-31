@@ -16,11 +16,14 @@ pub const EXTERNAL_MODEL_ID: &str = "openai";
 
 pub struct ExternalClient {
     base: String,
+    api_key: String,
     client: reqwest::blocking::Client,
 }
 
 impl ExternalClient {
-    pub fn new(base: &str) -> Result<Self, Fail> {
+    /// `api_key` (optional) is sent as `Authorization: Bearer` for servers that
+    /// require it; empty for unauthenticated local servers.
+    pub fn new(base: &str, api_key: &str) -> Result<Self, Fail> {
         let base = base.trim().trim_end_matches('/').to_string();
         if !base.starts_with("http://") && !base.starts_with("https://") {
             return Err(Fail::Decode(
@@ -32,15 +35,32 @@ impl ExternalClient {
             .connect_timeout(Duration::from_secs(5))
             .build()
             .map_err(|e| Fail::Decode(format!("external client: {e}")))?;
-        Ok(ExternalClient { base, client })
+        Ok(ExternalClient {
+            base,
+            api_key: api_key.trim().to_string(),
+            client,
+        })
+    }
+
+    fn with_auth(
+        &self,
+        rb: reqwest::blocking::RequestBuilder,
+    ) -> reqwest::blocking::RequestBuilder {
+        if self.api_key.is_empty() {
+            rb
+        } else {
+            rb.header("authorization", format!("Bearer {}", self.api_key))
+        }
     }
 
     fn post_json(&self, path: &str, body: &Value) -> Result<Value, Fail> {
         let url = format!("{}{}", self.base, path);
         let resp = self
-            .client
-            .post(&url)
-            .header("content-type", "application/json")
+            .with_auth(
+                self.client
+                    .post(&url)
+                    .header("content-type", "application/json"),
+            )
             .body(body.to_string())
             .send()
             .map_err(|e| Fail::Decode(format!("external {url}: {e}")))?;
@@ -215,13 +235,15 @@ impl ExternalClient {
         body.extend_from_slice(&wav);
         body.extend_from_slice(format!("\r\n--{BOUNDARY}--\r\n").as_bytes());
         let resp = self
-            .client
-            .post(&url)
-            .header(
-                "content-type",
-                format!("multipart/form-data; boundary={BOUNDARY}"),
+            .with_auth(
+                self.client
+                    .post(&url)
+                    .header(
+                        "content-type",
+                        format!("multipart/form-data; boundary={BOUNDARY}"),
+                    )
+                    .timeout(Duration::from_secs(300)),
             )
-            .timeout(Duration::from_secs(300))
             .body(body)
             .send()
             .map_err(|e| Fail::Decode(format!("external {url}: {e}")))?;
@@ -278,7 +300,7 @@ pub fn resample_16k(samples: &[f32], from_rate: u32) -> Vec<f32> {
 }
 
 /// Probe `{base}/models` (optional; returns false on any failure).
-pub fn ping(base: &str) -> bool {
+pub fn ping(base: &str, api_key: &str) -> bool {
     let Ok(c) = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(4))
         .connect_timeout(Duration::from_secs(2))
@@ -287,10 +309,11 @@ pub fn ping(base: &str) -> bool {
         return false;
     };
     let url = format!("{}/models", base.trim().trim_end_matches('/'));
-    c.get(&url)
-        .send()
-        .map(|r| r.status().is_success())
-        .unwrap_or(false)
+    let mut rb = c.get(&url);
+    if !api_key.trim().is_empty() {
+        rb = rb.header("authorization", format!("Bearer {}", api_key.trim()));
+    }
+    rb.send().map(|r| r.status().is_success()).unwrap_or(false)
 }
 
 /// Read a local image as a data URL for multimodal embedding endpoints.
@@ -440,7 +463,7 @@ mod tests {
                 (404, "application/json".into(), b"{}".to_vec())
             }
         });
-        let c = ExternalClient::new(&base).unwrap();
+        let c = ExternalClient::new(&base, "").unwrap();
         let v = c.embed_texts("m", &["a".into(), "b".into()]).unwrap();
         assert_eq!(v.len(), 2);
         assert_eq!(v[0], vec![1.0, 0.0, 0.0]);
@@ -453,7 +476,7 @@ mod tests {
 
     #[test]
     fn new_rejects_non_http_base() {
-        assert!(ExternalClient::new("ftp://host").is_err());
-        assert!(ExternalClient::new("http://127.0.0.1:8080/").is_ok());
+        assert!(ExternalClient::new("ftp://host", "").is_err());
+        assert!(ExternalClient::new("http://127.0.0.1:8080/", "").is_ok());
     }
 }

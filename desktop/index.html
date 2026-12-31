@@ -1621,20 +1621,24 @@
         const e = ext[role] || {};
         const label = { embed: "Embedding", rerank: "Reranker", asr: "Speech (ASR)" }[role];
         const active = e.active ? ` <span class="pill ok">External</span>` : ``;
-        return `<div class="modelrow"><div class="grow"><div class="nm">${label}${active}</div><div class="row" style="margin-top:4px"><input type="url" class="grow" data-ext-base="${role}" placeholder="http://127.0.0.1:8080/v1 (OpenAI-compatible)" value="${esc(e.base_url || "")}"><input type="text" data-ext-model="${role}" placeholder="${role === "asr" ? "whisper-1" : "model name"}" value="${esc(e.model || "")}" style="width:140px"><button class="btn sm" data-ext-save="${role}">Save</button><button class="btn sm" data-ext-test="${role}">Test</button>${e.base_url ? `<button class="btn sm" data-ext-clear="${role}">Use local</button>` : ``}</div><div class="meta" data-ext-msg="${role}"></div></div></div>`;
+        return `<div class="modelrow"><div class="grow"><div class="nm">${label}${active}</div><div class="row" style="margin-top:4px"><input type="url" class="grow" data-ext-base="${role}" placeholder="http://127.0.0.1:8080/v1 (OpenAI-compatible)" value="${esc(e.base_url || "")}"><input type="text" data-ext-model="${role}" placeholder="${role === "asr" ? "whisper-1" : "model name"}" value="${esc(e.model || "")}" style="width:140px"><input type="password" data-ext-key="${role}" placeholder="${e.has_key ? "API key saved (blank = keep)" : "API key (optional)"}" value="" style="width:150px"><button class="btn sm" data-ext-save="${role}">Save</button><button class="btn sm" data-ext-test="${role}">Test</button>${e.base_url ? `<button class="btn sm" data-ext-clear="${role}">Use local</button>` : ``}</div><div class="meta" data-ext-msg="${role}"></div></div></div>`;
       }).join("");
       extBox.querySelectorAll("[data-ext-save]").forEach((b) => b.onclick = async () => {
         const role = b.dataset.extSave;
         const base = (extBox.querySelector(`[data-ext-base="${role}"]`) || {}).value || "";
         const model = (extBox.querySelector(`[data-ext-model="${role}"]`) || {}).value || "";
-        const r = await ipc({ cmd: "search_settings", role, base_url: base.trim(), ext_model: model.trim() });
+        const keyEl = extBox.querySelector(`[data-ext-key="${role}"]`);
+        const cur = ext[role] || {};
+        // Blank key field keeps an existing saved key on save; "Use local" clears everything.
+        const key = (keyEl && keyEl.value) || (cur.has_key && (base.trim() || "") === (cur.base_url || "") ? "__keep__" : "");
+        const r = await ipc({ cmd: "search_settings", role, base_url: base.trim(), ext_model: model.trim(), ext_key: key === "__keep__" ? "" : key });
         if (!r || !r.ok) toast((r && r.error) || "Could not save endpoint");
         else toast(base.trim() ? `${role} will use the external server` : `${role} uses local model`);
         await refreshSearchPanel();
       });
       extBox.querySelectorAll("[data-ext-clear]").forEach((b) => b.onclick = async () => {
         const role = b.dataset.extClear;
-        const r = await ipc({ cmd: "search_settings", role, base_url: "", ext_model: "" });
+        const r = await ipc({ cmd: "search_settings", role, base_url: "", ext_model: "", ext_key: "" });
         if (!r || !r.ok) toast((r && r.error) || "Could not clear endpoint");
         else toast(`${role} uses local model`);
         await refreshSearchPanel();
@@ -1643,9 +1647,11 @@
         const role = b.dataset.extTest;
         const base = (extBox.querySelector(`[data-ext-base="${role}"]`) || {}).value || "";
         const model = (extBox.querySelector(`[data-ext-model="${role}"]`) || {}).value || "";
+        const keyEl = extBox.querySelector(`[data-ext-key="${role}"]`);
+        const key = (keyEl && keyEl.value) || "";
         const msg = extBox.querySelector(`[data-ext-msg="${role}"]`);
         if (msg) msg.textContent = "Testing…";
-        const r = await ipc({ cmd: "search_external_test", base_url: base.trim(), model: model.trim() });
+        const r = await ipc({ cmd: "search_external_test", base_url: base.trim(), model: model.trim(), api_key: key });
         if (msg) msg.textContent = r && r.ok
           ? `Reachable: ${r.result.reachable ? "yes" : "no"} · embeddings: ${r.result.embed_ok ? "ok (" + r.result.dim + "d)" : "failed (" + (r.result.embed_error || "error") + ")"}`
           : ((r && r.error) || "Test failed");

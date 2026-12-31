@@ -42,7 +42,6 @@ pub struct OnnxEmbedder {
     boi_id: i64,
     eoi_id: i64,
     eos_id: i64,
-    vision_inputs: Vec<String>,
     /// True when the vision encoder runs on the GPU (CoreML) rather than CPU.
     pub vision_gpu: bool,
 }
@@ -88,7 +87,7 @@ impl OnnxEmbedder {
                 .map_err(|e| Fail::Decode(e.to_string()))?;
             if gpu {
                 // Explicit CoreML makes the failure mode visible and lets us fall back.
-                #[cfg(feature = "coreml")]
+                // (ort's `coreml` feature is enabled unconditionally in Cargo.toml.)
                 {
                     b = b
                         .with_execution_providers([ort::ep::CoreML::default()
@@ -120,11 +119,6 @@ impl OnnxEmbedder {
         } else {
             mk("vision_encoder_q4.onnx", false)?
         };
-        let vision_inputs = vision
-            .inputs()
-            .iter()
-            .map(|i| i.name().to_string())
-            .collect();
         let tokenizer = tokenizers::from_file(dir.join("tokenizer.json"))
             .map_err(|e| Fail::Decode(format!("tokenizer: {e}")))?;
         let id = |tok: &str| -> Result<i64, Fail> {
@@ -145,7 +139,6 @@ impl OnnxEmbedder {
             boi_id,
             eoi_id,
             eos_id,
-            vision_inputs,
             vision_gpu,
         })
     }
@@ -252,13 +245,9 @@ impl OnnxEmbedder {
         let pos = ort::value::Tensor::from_array((vec![1i64, n_patches as i64, 2], positions))
             .map_err(|e| Fail::Decode(e.to_string()))?;
         let mut sess = self.vision.lock().unwrap_or_else(|p| p.into_inner());
-        let names = &self.vision_inputs;
-        let outputs = if names.len() >= 2 && names[0] == "pixel_position_ids" {
-            sess.run(ort::inputs!["pixel_values" => pv, "pixel_position_ids" => pos])
-        } else {
-            sess.run(ort::inputs!["pixel_values" => pv, "pixel_position_ids" => pos])
-        };
-        let outputs = outputs.map_err(|e| Fail::Decode(format!("vision run: {e}")))?;
+        let outputs = sess
+            .run(ort::inputs!["pixel_values" => pv, "pixel_position_ids" => pos])
+            .map_err(|e| Fail::Decode(format!("vision run: {e}")))?;
         let (_, data) = outputs["image_features"]
             .try_extract_tensor::<f32>()
             .map_err(|e| Fail::Decode(e.to_string()))?;
@@ -280,9 +269,9 @@ impl OnnxEmbedder {
         } else {
             img.to_rgb8()
         };
-        let (H, W) = (rgb.height() as usize, rgb.width() as usize);
-        let patches_h = H / PATCH_SIZE as usize;
-        let patches_w = W / PATCH_SIZE as usize;
+        let (h_px, w_px) = (rgb.height() as usize, rgb.width() as usize);
+        let patches_h = h_px / PATCH_SIZE as usize;
+        let patches_w = w_px / PATCH_SIZE as usize;
         let n_patches = patches_h * patches_w;
         let mut pv = Vec::with_capacity(n_patches * 16 * 16 * 3);
         for ph in 0..patches_h {
@@ -293,8 +282,8 @@ impl OnnxEmbedder {
                             (pw * PATCH_SIZE as usize + dx) as u32,
                             (ph * PATCH_SIZE as usize + dy) as u32,
                         );
-                        for c in 0..3 {
-                            pv.push(p.0[c] as f32 / 255.0);
+                        for c in p.0.iter().take(3) {
+                            pv.push(*c as f32 / 255.0);
                         }
                     }
                 }
@@ -353,8 +342,8 @@ pub struct ExternalEmbedder {
 }
 
 impl ExternalEmbedder {
-    pub fn new(base: &str, model: &str) -> Result<Self, Fail> {
-        let client = super::external::ExternalClient::new(base)?;
+    pub fn new(base: &str, model: &str, api_key: &str) -> Result<Self, Fail> {
+        let client = super::external::ExternalClient::new(base, api_key)?;
         let model_id = format!("external:{}#{}", base.trim().trim_end_matches('/'), model);
         Ok(ExternalEmbedder {
             client: std::sync::Arc::new(client),

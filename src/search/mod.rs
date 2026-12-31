@@ -298,7 +298,6 @@ pub fn visible_titles(store: &crate::store::Store) -> Vec<(String, String, Strin
 enum ModelSlot<T> {
     Unloaded,
     Loaded(Option<Arc<T>>),
-    Downloading,
 }
 
 /// ASR runtime: in-process TinyASR or an external OpenAI-compatible endpoint.
@@ -373,10 +372,6 @@ pub struct SearchEngine {
     settings: Mutex<settings::SearchSettings>,
     /// Buffered PCM for external (non-streaming) ASR voice sessions.
     external_streams: Mutex<HashMap<String, Vec<f32>>>,
-}
-
-fn slot_ready<T>(slot: &ModelSlot<T>) -> bool {
-    matches!(slot, ModelSlot::Loaded(Some(_)))
 }
 
 impl SearchEngine {
@@ -528,7 +523,7 @@ impl SearchEngine {
         models::model_state_in(&dir, id)
     }
 
-    fn external_for(&self, role: &str) -> Option<(String, String)> {
+    fn external_for(&self, role: &str) -> Option<(String, String, String)> {
         self.settings.lock().unwrap().external_for(role)
     }
 
@@ -549,7 +544,7 @@ impl SearchEngine {
 
     /// Model id index records carry for the active embedder (local or external).
     fn effective_embed_model_id(&self) -> String {
-        if let Some((base, model)) = self.external_for("embed") {
+        if let Some((base, model, _key)) = self.external_for("embed") {
             return format!("external:{base}#{model}");
         }
         if self.embed_backend_is_gguf() {
@@ -583,8 +578,8 @@ impl SearchEngine {
     fn ensure_embed(&self) -> Option<Arc<embed::Embedder>> {
         let mut slot = self.embed.lock().unwrap();
         if let ModelSlot::Unloaded = *slot {
-            let loaded = if let Some((base, model)) = self.external_for("embed") {
-                match embed::ExternalEmbedder::new(&base, &model) {
+            let loaded = if let Some((base, model, key)) = self.external_for("embed") {
+                match embed::ExternalEmbedder::new(&base, &model, &key) {
                     Ok(e) => Some(Arc::new(embed::Embedder::External(e))),
                     Err(e) => {
                         tracing::warn!("search: external embedder failed: {e}");
@@ -623,8 +618,8 @@ impl SearchEngine {
     fn ensure_asr(&self) -> Option<AsrBackend> {
         let mut slot = self.asr.lock().unwrap();
         if let ModelSlot::Unloaded = *slot {
-            let loaded = if let Some((base, model)) = self.external_for("asr") {
-                match external::ExternalClient::new(&base) {
+            let loaded = if let Some((base, model, key)) = self.external_for("asr") {
+                match external::ExternalClient::new(&base, &key) {
                     Ok(c) => Some(Arc::new(AsrBackend::External(Arc::new(c), model))),
                     Err(e) => {
                         tracing::warn!("search: external asr failed: {e}");
@@ -660,8 +655,8 @@ impl SearchEngine {
     fn ensure_rerank(&self) -> Option<RerankBackend> {
         let mut slot = self.rerank.lock().unwrap();
         if let ModelSlot::Unloaded = *slot {
-            let loaded = if let Some((base, model)) = self.external_for("rerank") {
-                match external::ExternalClient::new(&base) {
+            let loaded = if let Some((base, model, key)) = self.external_for("rerank") {
+                match external::ExternalClient::new(&base, &key) {
                     Ok(c) => Some(Arc::new(RerankBackend::External(Arc::new(c), model))),
                     Err(e) => {
                         tracing::warn!("search: external rerank failed: {e}");
@@ -1145,8 +1140,8 @@ impl SearchEngine {
             return Err((400, "pcm body must be i16 LE (even length)".into()));
         }
         let mut pcm: Vec<f32> = Vec::with_capacity(pcm_i16_le.len() / 2);
-        for c in pcm_i16_le.chunks_exact(2) {
-            pcm.push(i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0);
+        for c in pcm_i16_le.as_chunks::<2>().0 {
+            pcm.push(i16::from_le_bytes(*c) as f32 / 32768.0);
         }
         let asr = match self.ensure_asr() {
             Some(a) => a,
@@ -1361,6 +1356,7 @@ impl SearchEngine {
         role: &str,
         base_url: Option<&str>,
         model: Option<&str>,
+        api_key: Option<&str>,
     ) -> Result<(), String> {
         if !matches!(role, "embed" | "rerank" | "asr") {
             return Err("role must be embed, rerank or asr".into());
@@ -1377,11 +1373,21 @@ impl SearchEngine {
             if base.is_none() {
                 s.external.remove(role);
             } else {
+                let prev_key = s.external.get(role).and_then(|e| e.api_key.clone());
+                let keep_key = api_key.map(str::trim).unwrap_or("").is_empty();
                 s.external.insert(
                     role.to_string(),
                     settings::ExternalEndpoint {
                         base_url: base.map(str::to_string),
                         model: model.map(str::to_string),
+                        api_key: if keep_key {
+                            prev_key
+                        } else {
+                            api_key
+                                .map(str::trim)
+                                .filter(|k| !k.is_empty())
+                                .map(str::to_string)
+                        },
                     },
                 );
             }
@@ -1439,6 +1445,7 @@ impl SearchEngine {
                 serde_json::json!({
                     "base_url": e.and_then(|x| x.base_url.clone()).unwrap_or_default(),
                     "model": e.and_then(|x| x.model.clone()).unwrap_or_default(),
+                    "has_key": e.and_then(|x| x.api_key.as_ref()).map(|k| !k.is_empty()).unwrap_or(false),
                     "active": s.external_for(role).is_some(),
                 }),
             );

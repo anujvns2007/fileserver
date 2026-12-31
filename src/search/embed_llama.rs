@@ -76,7 +76,7 @@ impl LlamaEmbedder {
             999
         };
         let mparams = LlamaModelParams::default().with_n_gpu_layers(gpu_layers);
-        let model = LlamaModel::load_from_file(&backend, dir.join(GGUF_TEXT_FILE), &mparams)
+        let model = LlamaModel::load_from_file(backend, dir.join(GGUF_TEXT_FILE), &mparams)
             .map_err(|e| Fail::Decode(format!("gguf load: {e}")))?;
         let threads = std::thread::available_parallelism()
             .map(|n| n.get().saturating_sub(1))
