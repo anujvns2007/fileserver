@@ -1891,6 +1891,95 @@ impl SearchEngine {
         })
     }
 
+    /// Reel theme tags for a file: up to 4 lowercased tokens from its indexed title,
+    /// plus "spoken" when a transcript chunk exists. Never loads models; empty
+    /// when the hash is not indexed yet.
+    pub fn tags_for_hash(&self, hash: &str) -> Vec<String> {
+        let idx = self.index.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(rec) = idx.last_by_hash().get(hash) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        let text = if rec.title.trim().is_empty() {
+            &rec.source
+        } else {
+            &rec.title
+        };
+        // Drop a short trailing extension ("jpg", "heic") so it never becomes a theme.
+        let text = match text.rsplit_once('.') {
+            Some((stem, ext))
+                if !stem.is_empty()
+                    && ext.len() <= 5
+                    && ext.chars().all(|c| c.is_ascii_alphanumeric()) =>
+            {
+                stem
+            }
+            _ => text,
+        };
+        // Camera / screenshot / messaging filenames (IMG_20261231_123456, PXL_..., ...)
+        // and pure numbers are not themes.
+        const CAMERA_TOKENS: &[&str] = &[
+            "img",
+            "image",
+            "photo",
+            "pic",
+            "video",
+            "vid",
+            "mov",
+            "mp4",
+            "dsc",
+            "dscn",
+            "pxl",
+            "screenshot",
+            "screen",
+            "shot",
+            "mmexport",
+            "wx",
+            "wechat",
+            "camera",
+            "whatsapp",
+        ];
+        // Split on separators and alpha<->digit transitions so "mmexport1234" -> "mmexport","1234".
+        let mut tokens: Vec<String> = Vec::new();
+        let mut cur = String::new();
+        let mut cur_digit = false;
+        for c in text.chars() {
+            if !c.is_ascii_alphanumeric() {
+                if !cur.is_empty() {
+                    tokens.push(std::mem::take(&mut cur));
+                }
+                continue;
+            }
+            let digit = c.is_ascii_digit();
+            if !cur.is_empty() && digit != cur_digit {
+                tokens.push(std::mem::take(&mut cur));
+            }
+            cur_digit = digit;
+            cur.push(c.to_ascii_lowercase());
+        }
+        if !cur.is_empty() {
+            tokens.push(cur);
+        }
+        for tok in tokens {
+            if tok.len() < 3
+                || tok.chars().all(|c| c.is_ascii_digit())
+                || CAMERA_TOKENS.contains(&tok.as_str())
+            {
+                continue;
+            }
+            if !out.contains(&tok) {
+                out.push(tok);
+            }
+            if out.len() == 4 {
+                break;
+            }
+        }
+        if rec.chunks.iter().any(|c| c.kind == "spoken") && !out.iter().any(|t| t == "spoken") {
+            out.push("spoken".to_string());
+        }
+        out
+    }
+
     pub fn models_list(&self) -> Vec<serde_json::Value> {
         let total = std::thread::available_parallelism()
             .map(|n| n.get())
@@ -2418,6 +2507,85 @@ mod engine_tests {
         engine.set_indexing_enabled(false).unwrap();
         let engine2 = SearchEngine::new(cfg, Arc::clone(&store));
         assert!(!engine2.indexing_enabled());
+    }
+
+    #[test]
+    fn tags_for_hash_tokens_dedupe_and_spoken() {
+        let d = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::store::Store::open(d.path().join("dest")).unwrap());
+        let cfg = SearchConfig {
+            dest: d.path().join("dest"),
+            models_dir: d.path().join("models"),
+            owned_models_dir: false,
+        };
+        let engine = SearchEngine::new(cfg, Arc::clone(&store));
+        let mk = |hash: &str, title: &str, kinds: &[&str]| IndexRecord {
+            v: 1,
+            hash: hash.into(),
+            model: embed::EMBED_MODEL_ID.into(),
+            title: title.into(),
+            source: "vision".into(),
+            status: "indexed".into(),
+            reason: None,
+            vectors: false,
+            chunks: kinds
+                .iter()
+                .map(|k| Chunk {
+                    kind: k.to_string(),
+                    text: String::new(),
+                    ts: None,
+                    vec: None,
+                })
+                .collect(),
+        };
+        {
+            let mut idx = engine.index.lock().unwrap();
+            idx.append(&mk("h1", "Beach_Trip 2026.jpg", &["image"]))
+                .unwrap();
+            idx.append(&mk("h2", "voice note.m4a", &["spoken", "text"]))
+                .unwrap();
+            idx.append(&mk("h3", "", &["text"])).unwrap();
+            idx.append(&mk("h4", "beach_beach_sun.jpg", &[])).unwrap();
+            idx.append(&mk("h5", "a b c d e f.jpg", &[])).unwrap();
+        }
+        assert_eq!(engine.tags_for_hash("h1"), vec!["beach", "trip"]);
+        let t2 = engine.tags_for_hash("h2");
+        assert_eq!(
+            t2,
+            vec![
+                "voice".to_string(),
+                "note".to_string(),
+                "spoken".to_string()
+            ]
+        );
+        // empty title falls back to the record source
+        assert_eq!(engine.tags_for_hash("h3"), vec!["vision"]);
+        assert_eq!(engine.tags_for_hash("h4"), vec!["beach", "sun"]);
+        // pure numbers, short tokens and camera/screenshot prefix names are dropped
+        assert!(engine.tags_for_hash("h5").is_empty());
+        {
+            let mut idx = engine.index.lock().unwrap();
+            idx.append(&mk("h6", "one two three four five six.jpg", &[]))
+                .unwrap();
+            idx.append(&mk("h7", "IMG_20261231_123456.jpg", &[]))
+                .unwrap();
+            idx.append(&mk("h8", "PXL_20261231_123456789.jpg", &[]))
+                .unwrap();
+            idx.append(&mk("h9", "Screenshot_20261231-123456.png", &[]))
+                .unwrap();
+            idx.append(&mk("h10", "mmexport1234567890.jpg", &[]))
+                .unwrap();
+            idx.append(&mk("h11", "beach_sunset.jpg", &[])).unwrap();
+        }
+        assert_eq!(
+            engine.tags_for_hash("h6"),
+            vec!["one", "two", "three", "four"]
+        );
+        for h in ["h7", "h8", "h9", "h10"] {
+            assert!(engine.tags_for_hash(h).is_empty(), "{h}");
+        }
+        assert_eq!(engine.tags_for_hash("h11"), vec!["beach", "sunset"]);
+        assert!(engine.tags_for_hash("missing").is_empty());
     }
 }
 
