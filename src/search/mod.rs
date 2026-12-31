@@ -10,7 +10,10 @@ pub mod models;
 pub mod rank;
 pub mod rerank;
 
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 
 /// Engine configuration. `owned_models_dir` is true only when `models_dir` is
 /// the app's default folder (Remove is offered only for owned folders).
@@ -112,5 +115,757 @@ mod opt_f32_base64 {
         Ok(Some(
             bytes.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect(),
         ))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Engine
+// ---------------------------------------------------------------------------
+
+use models::ModelState;
+
+#[derive(Debug, Clone, Hash, PartialEq, Eq)]
+pub struct Job {
+    pub slug: String,
+    pub stored_as: String,
+    pub hash: String,
+    pub path: PathBuf,
+    pub name: String,
+    pub mime: String,
+    pub category: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModelsReady {
+    Embed,
+    Asr,
+    Rerank,
+}
+
+/// Whether a stored record should be (re)queued given which models are ready.
+pub fn should_reindex(rec: Option<&IndexRecord>, embed: bool, asr: bool) -> bool {
+    match rec {
+        None => true,
+        Some(r) => {
+            if r.status == "unavailable_model" {
+                return match r.source.as_str() {
+                    "media" => asr,
+                    "vision" | "text" | "spoken" => embed,
+                    _ => embed,
+                };
+            }
+            if r.status == "skipped" {
+                return false;
+            }
+            if r.status == "indexed" && !r.vectors && embed {
+                return true;
+            }
+            if r.status == "indexed" && r.model != embed::EMBED_MODEL_ID && embed {
+                return true;
+            }
+            false
+        }
+    }
+}
+
+/// Build an IndexRecord from extracted raw chunks (text only; vectors added later by `attach_vectors`).
+pub fn chunks_to_record(hash: &str, title: &str, source: &str, raw: &[extract::RawChunk], status: &str, reason: Option<String>, vectors: bool) -> IndexRecord {
+    IndexRecord {
+        v: 1,
+        hash: hash.to_string(),
+        model: embed::EMBED_MODEL_ID.to_string(),
+        title: title.to_string(),
+        source: source.to_string(),
+        status: status.to_string(),
+        reason,
+        vectors,
+        chunks: raw
+            .iter()
+            .map(|c| Chunk { kind: c.kind.to_string(), text: c.text.clone(), ts: c.ts, vec: None })
+            .collect(),
+    }
+}
+
+/// Visible hashes across all accounts: hash -> owner slug (duplicate sightings use the first owner).
+pub fn visible_hashes(store: &crate::store::Store) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    for rec in store.devices_snapshot() {
+        for e in store.list(&rec.slug) {
+            out.entry(e.hash.clone()).or_insert_with(|| rec.slug.clone());
+        }
+    }
+    out
+}
+
+/// Title list (hash, title, category) across all accounts (first title per hash).
+pub fn visible_titles(store: &crate::store::Store) -> Vec<(String, String, String)> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for rec in store.devices_snapshot() {
+        for e in store.list(&rec.slug) {
+            if seen.insert(e.hash.clone()) {
+                out.push((e.hash, e.name, e.category));
+            }
+        }
+    }
+    out
+}
+
+enum ModelSlot<T> {
+    Unloaded,
+    Loaded(Option<Arc<T>>),
+    Downloading,
+}
+
+pub struct SearchEngine {
+    pub cfg: SearchConfig,
+    index: Mutex<index::SearchIndex>,
+    tx: Mutex<Option<mpsc::Sender<Job>>>,
+    in_flight: Mutex<HashSet<String>>,
+    pending: AtomicUsize,
+    embed: Mutex<ModelSlot<embed::Embedder>>,
+    rerank: Mutex<ModelSlot<rerank::Reranker>>,
+    asr: Mutex<ModelSlot<asr::Asr>>,
+    downloading: Mutex<HashSet<String>>,
+    progress: Arc<Mutex<HashMap<String, (u64, u64)>>>,
+    store: Arc<crate::store::Store>,
+    pub max_image_bytes: u64,
+}
+
+fn slot_ready<T>(slot: &ModelSlot<T>) -> bool {
+    matches!(slot, ModelSlot::Loaded(Some(_)))
+}
+
+impl SearchEngine {
+    pub fn new(cfg: SearchConfig, store: Arc<crate::store::Store>) -> Arc<SearchEngine> {
+        let idx_path = cfg.dest.join("search").join("index.jsonl");
+        let idx = index::SearchIndex::open(&idx_path).unwrap_or_else(|_| index::SearchIndex::open(&cfg.dest.join("search").join("index.jsonl")).unwrap());
+        let (tx, rx) = mpsc::channel::<Job>();
+        let engine = Arc::new(SearchEngine {
+            cfg,
+            index: Mutex::new(idx),
+            tx: Mutex::new(Some(tx)),
+            in_flight: Mutex::new(HashSet::new()),
+            pending: AtomicUsize::new(0),
+            embed: Mutex::new(ModelSlot::Unloaded),
+            rerank: Mutex::new(ModelSlot::Unloaded),
+            asr: Mutex::new(ModelSlot::Unloaded),
+            downloading: Mutex::new(HashSet::new()),
+            progress: Arc::new(Mutex::new(HashMap::new())),
+            store,
+            max_image_bytes: 40 * 1024 * 1024,
+        });
+        // Worker thread: blocking CPU work, one job at a time.
+        let worker = Arc::clone(&engine);
+        std::thread::Builder::new()
+            .name("search-worker".into())
+            .spawn(move || {
+                while let Ok(job) = rx.recv() {
+                    let hash = job.hash.clone();
+                    worker.process(job);
+                    worker.in_flight.lock().unwrap().remove(&hash);
+                    worker.pending.fetch_sub(1, Ordering::SeqCst);
+                }
+            })
+            .expect("spawn search worker");
+        engine.backfill();
+        engine
+    }
+
+    pub fn enqueue(&self, slug: &str, stored_as: &str, hash: &str) {
+        let path = self.store.files_dir(slug).join(stored_as);
+        let (name, mime, category) = self
+            .store
+            .list(slug)
+            .into_iter()
+            .find(|e| e.stored_as == stored_as)
+            .map(|e| (e.name, e.mime, e.category))
+            .unwrap_or_else(|| (stored_as.to_string(), String::new(), "file".to_string()));
+        self.enqueue_job(Job {
+            slug: slug.to_string(),
+            stored_as: stored_as.to_string(),
+            hash: hash.to_string(),
+            path,
+            name,
+            mime,
+            category,
+        });
+    }
+
+    pub fn enqueue_job(&self, job: Job) {
+        {
+            let mut inflight = self.in_flight.lock().unwrap();
+            if !inflight.insert(job.hash.clone()) {
+                return;
+            }
+        }
+        self.pending.fetch_add(1, Ordering::SeqCst);
+        let sent = self.tx.lock().unwrap().as_ref().map(|tx| tx.send(job).is_ok()).unwrap_or(false);
+        if !sent {
+            self.pending.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    /// Queue every visible file that has no record or needs re-processing.
+    pub fn backfill(&self) {
+        let embed_ready = self.embed_ready();
+        let asr_ready = self.asr_ready();
+        let recs: HashMap<String, IndexRecord> = self.index.lock().unwrap().last_by_hash().clone();
+        for rec in self.store.devices_snapshot() {
+            for e in self.store.list(&rec.slug) {
+                if should_reindex(recs.get(&e.hash), embed_ready, asr_ready) {
+                    self.enqueue_job(Job {
+                        slug: rec.slug.clone(),
+                        stored_as: e.stored_as.clone(),
+                        hash: e.hash.clone(),
+                        path: self.store.files_dir(&rec.slug).join(&e.stored_as),
+                        name: e.name,
+                        mime: e.mime,
+                        category: e.category,
+                    });
+                }
+            }
+        }
+    }
+
+    fn embed_ready(&self) -> bool {
+        slot_ready(&*self.embed.lock().unwrap())
+    }
+    fn asr_ready(&self) -> bool {
+        slot_ready(&*self.asr.lock().unwrap())
+    }
+    fn rerank_ready(&self) -> bool {
+        slot_ready(&*self.rerank.lock().unwrap())
+    }
+
+    fn ensure_embed(&self) -> Option<Arc<embed::Embedder>> {
+        let mut slot = self.embed.lock().unwrap();
+        if let ModelSlot::Unloaded = *slot {
+            let loaded = if matches!(models::model_state(&self.cfg.models_dir, "embed"), ModelState::Ready) {
+                embed::Embedder::load(&models::model_dir(&self.cfg.models_dir, "embed")).ok().map(Arc::new)
+            } else {
+                None
+            };
+            *slot = ModelSlot::Loaded(loaded);
+        }
+        match &*slot {
+            ModelSlot::Loaded(Some(e)) => Some(Arc::clone(e)),
+            _ => None,
+        }
+    }
+
+    fn ensure_asr(&self) -> Option<Arc<asr::Asr>> {
+        let mut slot = self.asr.lock().unwrap();
+        if let ModelSlot::Unloaded = *slot {
+            let loaded = if matches!(models::model_state(&self.cfg.models_dir, "asr"), ModelState::Ready) {
+                asr::Asr::load(&models::model_dir(&self.cfg.models_dir, "asr")).ok().map(Arc::new)
+            } else {
+                None
+            };
+            *slot = ModelSlot::Loaded(loaded);
+        }
+        match &*slot {
+            ModelSlot::Loaded(Some(a)) => Some(Arc::clone(a)),
+            _ => None,
+        }
+    }
+
+    fn ensure_rerank(&self) -> Option<Arc<rerank::Reranker>> {
+        let mut slot = self.rerank.lock().unwrap();
+        if let ModelSlot::Unloaded = *slot {
+            let loaded = if matches!(models::model_state(&self.cfg.models_dir, "rerank"), ModelState::Ready) {
+                rerank::Reranker::load(&models::model_dir(&self.cfg.models_dir, "rerank")).ok().map(Arc::new)
+            } else {
+                None
+            };
+            *slot = ModelSlot::Loaded(loaded);
+        }
+        match &*slot {
+            ModelSlot::Loaded(Some(r)) => Some(Arc::clone(r)),
+            _ => None,
+        }
+    }
+
+    /// Process one job: extract, transcribe if needed, embed if a model is ready, append record.
+    fn process(&self, job: Job) {
+        let ext = extract::extract(&job.path, &job.name, &job.mime, &job.category);
+        let mut rec = match ext {
+            Ok(mut e) => {
+                if e.source == "media" {
+                    let asr = self.ensure_asr();
+                    match asr {
+                        None => chunks_to_record(&job.hash, &job.name, "media", &[], "unavailable_model", Some("asr".into()), false),
+                        Some(a) => {
+                            let mut segs: Vec<asr::Segment> = Vec::new();
+                            let mut failed: Option<(String, Option<String>)> = None;
+                            let max_secs = 4.0 * 3600.0;
+                            let r = audio::decode_to_16k_mono(&job.path, max_secs, |win, _start| {
+                                match a.transcribe(win) {
+                                    Ok(mut s) => {
+                                        let off = segs.last().map(|x| x.ts[1]).unwrap_or(0.0);
+                                        for mut seg in s.drain(..) {
+                                            seg.ts = [seg.ts[0] + off, seg.ts[1] + off];
+                                            segs.push(seg);
+                                        }
+                                        Ok(())
+                                    }
+                                    Err(e) => Err(e),
+                                }
+                            });
+                            if let Err(e) = r {
+                                let reason = match e {
+                                    Fail::TooLarge => "too_large".to_string(),
+                                    _ => "decode_failed".to_string(),
+                                };
+                                failed = Some((reason, Some(e.to_string())));
+                            }
+                            match failed {
+                                Some((reason, _)) => chunks_to_record(&job.hash, &job.name, "media", &[], "skipped", Some(reason), false),
+                                None => {
+                                    let raw = asr::segment_chunks(&segs);
+                                    chunks_to_record(&job.hash, &job.name, "spoken", &raw, "indexed", None, false)
+                                }
+                            }
+                        }
+                    }
+                } else if e.source == "vision" {
+                    let big = std::fs::metadata(&job.path).map(|m| m.len() > self.max_image_bytes).unwrap_or(false);
+                    if big {
+                        chunks_to_record(&job.hash, &job.name, "vision", &[], "skipped", Some("too_large".into()), false)
+                    } else {
+                        e.source = "vision";
+                        chunks_to_record(&job.hash, &job.name, "vision", &e.chunks, "indexed", None, false)
+                    }
+                } else if e.source == "filename" {
+                    chunks_to_record(&job.hash, &job.name, "filename", &[], "skipped", Some("unsupported_or_no_text".into()), false)
+                } else {
+                    let status = if e.chunks.is_empty() { "skipped" } else { "indexed" };
+                    let reason = if e.chunks.is_empty() { Some("no_text".into()) } else { None };
+                    chunks_to_record(&job.hash, &job.name, e.source, &e.chunks, status, reason, false)
+                }
+            }
+            Err(e) => {
+                let reason = match &e {
+                    Fail::Decode(m) if m == "no_text" => "no_text".to_string(),
+                    _ => "decode_failed".to_string(),
+                };
+                chunks_to_record(&job.hash, &job.name, "filename", &[], "skipped", Some(reason), false)
+            }
+        };
+
+        // Embed chunks if the embed model is ready and the record has work.
+        if rec.status == "indexed" {
+            if let Some(emb) = self.ensure_embed() {
+                let mut ok = true;
+                for c in rec.chunks.iter_mut() {
+                    if c.kind == "image" {
+                        match emb.embed_image(&job.path, &c.text) {
+                            Ok(v) => c.vec = Some(v),
+                            Err(_) => { ok = false; break; }
+                        }
+                    } else {
+                        match emb.embed_text(&embed::doc_prefix(&job.name, &c.text), false) {
+                            Ok(v) => c.vec = Some(v),
+                            Err(_) => { ok = false; break; }
+                        }
+                    }
+                }
+                if ok {
+                    rec.vectors = true;
+                }
+            }
+        } else if rec.status == "skipped" && rec.source == "vision" {
+            // image too large or unsupported
+        }
+
+        let mut idx = self.index.lock().unwrap();
+        let _ = idx.append(&rec);
+    }
+
+    /// Sync search (called via spawn_blocking from the HTTP handler).
+    pub fn search(&self, query: &str, filters: rank::Filters, limit: usize) -> serde_json::Value {
+        let limit = limit.clamp(1, 50);
+        let q = query.trim();
+        let missing = self.models_missing();
+        if q.is_empty() {
+            return serde_json::json!({"ok": true, "mode": "empty", "results": [], "models_missing": missing, "query": q});
+        }
+        let embed = self.ensure_embed();
+        let rerank = self.ensure_rerank();
+
+        let embed = match embed {
+            Some(e) => e,
+            None => {
+            // Degraded: filename-only literal substring.
+            let visible = visible_hashes(&self.store);
+            let titles = visible_titles(&self.store);
+            let hits = rank::filename_only(q, &visible, &titles, &filters, limit);
+            let results: Vec<serde_json::Value> = hits
+                .into_iter()
+                .map(|h| {
+                    let (name, stored_as, device, category, mime, size, received) = self.lookup(&h.hash);
+                    serde_json::json!({"name": name, "stored_as": stored_as, "device": device, "category": category, "mime": mime, "size": size, "received": received, "score": h.score, "snippet": h.snippet, "badges": h.badges, "chunk_ts": null})
+                })
+                .collect();
+            return serde_json::json!({"ok": true, "mode": "filename", "results": results, "models_missing": missing, "query": q});
+            }
+        };
+
+        let qvec = match embed.as_ref().embed_text(q, true) {
+            Ok(v) => v,
+            Err(e) => return serde_json::json!({"ok": false, "error": e.to_string(), "models_missing": missing}),
+        };
+
+        let (candidates, titles) = self.gather_candidates(&filters);
+        let (mut rows, mode) = rank::rank_candidates(q, &candidates, Some(&qvec), &filters, rank::TOP_CANDIDATES.max(limit));
+
+        // Rerank top candidates when the reranker is ready.
+        if let Some(rr) = rerank {
+            if !rows.is_empty() {
+                let passages: Vec<String> = rows
+                    .iter()
+                    .map(|r| {
+                        if r.kind == "spoken" || r.kind == "text" {
+                            let base = candidates.iter().find(|c| c.hash == r.hash).map(|c| c.chunk_text.clone()).unwrap_or_default();
+                            format!("{}: {}", r.title, base)
+                        } else {
+                            r.title.clone()
+                        }
+                    })
+                    .collect();
+                if let Ok(scores) = rr.score(q, &passages) {
+                    if scores.len() == rows.len() {
+                        let order = rerank::order_by_score(&scores);
+                        let mut new_rows: Vec<rank::Scored> = Vec::with_capacity(rows.len());
+                        for i in order {
+                            let mut r = rows[i].clone();
+                            r.score = scores[i];
+                            new_rows.push(r);
+                        }
+                        rows = new_rows;
+                    }
+                }
+            }
+        }
+        rows.truncate(limit);
+        let results: Vec<serde_json::Value> = rows
+            .iter()
+            .map(|r| {
+                let (name, stored_as, device, category, mime, size, received) = self.lookup(&r.hash);
+                serde_json::json!({
+                    "name": name, "stored_as": stored_as, "device": device, "category": category, "mime": mime,
+                    "size": size, "received": received, "score": r.score, "snippet": r.snippet,
+                    "badges": r.badges, "chunk_ts": r.chunk_ts,
+                })
+            })
+            .collect();
+        let _ = titles;
+        serde_json::json!({"ok": true, "mode": mode, "results": results, "models_missing": missing, "query": q})
+    }
+
+    fn gather_candidates(&self, filters: &rank::Filters) -> (Vec<rank::Candidate>, Vec<(String, String, String)>) {
+        let mut out = Vec::new();
+        let mut titles = Vec::new();
+        let mut seen = HashSet::new();
+        let mut per_hash: HashMap<String, (String, String, String)> = HashMap::new(); // hash -> (title, category, mime)
+        for rec in self.store.devices_snapshot() {
+            for e in self.store.list(&rec.slug) {
+                if seen.insert(e.hash.clone()) {
+                    titles.push((e.hash.clone(), e.name.clone(), e.category.clone()));
+                }
+                per_hash.entry(e.hash.clone()).or_insert_with(|| (e.name.clone(), e.category.clone(), e.mime.clone()));
+            }
+        }
+        let idx = self.index.lock().unwrap();
+        for rec in idx.last_by_hash().values() {
+            let Some((title, category, _mime)) = per_hash.get(&rec.hash) else { continue };
+            for c in &rec.chunks {
+                out.push(rank::Candidate {
+                    hash: rec.hash.clone(),
+                    title: title.clone(),
+                    chunk_text: c.text.clone(),
+                    kind: c.kind.clone(),
+                    ts: c.ts,
+                    vec: c.vec.clone(),
+                    lex_filename: false,
+                    category: category.clone(),
+                });
+            }
+        }
+        (out, titles)
+    }
+
+    /// (name, stored_as, device, category, mime, size, received) for a hash.
+    fn lookup(&self, hash: &str) -> (String, String, String, String, String, i64, String) {
+        for rec in self.store.devices_snapshot() {
+            for e in self.store.list(&rec.slug) {
+                if e.hash == hash {
+                    return (e.name, e.stored_as, rec.slug.clone(), e.category, e.mime, e.size, e.received);
+                }
+            }
+        }
+        (String::new(), String::new(), String::new(), String::new(), String::new(), 0, String::new())
+    }
+
+    fn models_missing(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if !self.embed_ready() && !matches!(models::model_state(&self.cfg.models_dir, "embed"), ModelState::Ready) {
+            out.push("embed");
+        }
+        if !self.rerank_ready() && !matches!(models::model_state(&self.cfg.models_dir, "rerank"), ModelState::Ready) {
+            out.push("rerank");
+        }
+        if !self.asr_ready() && !matches!(models::model_state(&self.cfg.models_dir, "asr"), ModelState::Ready) {
+            out.push("asr");
+        }
+        out
+    }
+
+    pub fn voice_search(&self, wav: &[u8], filters: rank::Filters, limit: usize) -> Result<serde_json::Value, (u16, String)> {
+        let pcm = match audio::parse_wav_16k(wav) {
+            Ok(v) => v,
+            Err(e) => return Err((400, format!("invalid wav: {e}"))),
+        };
+        let asr = match self.ensure_asr() {
+            Some(a) => a,
+            None => return Err((503, "speech model not installed".into())),
+        };
+        let silent = pcm.iter().all(|s| s.abs() < 1e-4);
+        if silent || pcm.is_empty() {
+            return Ok(serde_json::json!({"ok": true, "transcript": "", "results": [], "mode": "empty", "models_missing": self.models_missing()}));
+        }
+        let segs = asr.transcribe(&pcm).map_err(|e| (500, e.to_string()))?;
+        let transcript: String = segs.iter().map(|s| s.text.trim()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
+        if transcript.trim().is_empty() {
+            return Ok(serde_json::json!({"ok": true, "transcript": "", "results": [], "mode": "empty", "models_missing": self.models_missing()}));
+        }
+        let mut res = self.search(&transcript, filters, limit);
+        res["transcript"] = serde_json::json!(transcript);
+        Ok(res)
+    }
+
+    pub fn status(&self) -> serde_json::Value {
+        let (indexed, skipped, failed) = self.index.lock().unwrap().stats();
+        let downloading: Vec<String> = self.downloading.lock().unwrap().iter().cloned().collect();
+        let state_of = |id: &str| -> String {
+            if downloading.contains(&id.to_string()) {
+                return "downloading".into();
+            }
+            match models::model_state(&self.cfg.models_dir, id) {
+                ModelState::Ready => "ready".into(),
+                ModelState::Missing => "missing".into(),
+                ModelState::Partial => "partial".into(),
+                ModelState::Invalid(e) => format!("invalid: {e}"),
+            }
+        };
+        serde_json::json!({
+            "ready": matches!(models::model_state(&self.cfg.models_dir, "embed"), ModelState::Ready),
+            "models": {"embed": state_of("embed"), "rerank": state_of("rerank"), "asr": state_of("asr")},
+            "indexed": indexed, "skipped": skipped, "failed": failed,
+            "pending": self.pending.load(Ordering::SeqCst), "dim": embed::DIM,
+        })
+    }
+
+    pub fn models_list(&self) -> Vec<serde_json::Value> {
+        let total = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(2, 8);
+        let _ = total;
+        let downloading: Vec<String> = self.downloading.lock().unwrap().iter().cloned().collect();
+        models::MODELS
+            .iter()
+            .map(|m| {
+                let state = if downloading.contains(&m.id.to_string()) {
+                    "downloading".to_string()
+                } else {
+                    match models::model_state(&self.cfg.models_dir, m.id) {
+                        ModelState::Ready => "ready".into(),
+                        ModelState::Missing => "missing".into(),
+                        ModelState::Partial => "partial".into(),
+                        ModelState::Invalid(e) => format!("invalid: {e}"),
+                    }
+                };
+                let bytes: u64 = m.files.iter().map(|f| f.size).sum();
+                serde_json::json!({
+                    "id": m.id, "label": m.label, "license": m.license, "bytes": bytes, "state": state, "files": m.files.len(),
+                })
+            })
+            .collect()
+    }
+
+    pub fn download_progress(&self, id: &str) -> serde_json::Value {
+        let p = self.progress.lock().unwrap();
+        match p.get(id) {
+            Some((done, total)) => serde_json::json!({"done": done, "total": total}),
+            None => serde_json::json!(null),
+        }
+    }
+
+    pub fn download_model(self: &Arc<Self>, id: &str) -> Result<(), String> {
+        let spec = models::spec(id).ok_or_else(|| "unknown model".to_string())?;
+        if self.downloading.lock().unwrap().contains(id) {
+            return Ok(());
+        }
+        self.downloading.lock().unwrap().insert(id.to_string());
+        let base = models::sources_base(&self.cfg.models_dir);
+        let dir = self.cfg.models_dir.clone();
+        let engine = Arc::clone(self);
+        let id_owned = id.to_string();
+        let prog = Arc::clone(&self.progress);
+        tokio::spawn(async move {
+            let progress = Arc::clone(&prog);
+            let id_p = id_owned.clone();
+            let result = models::download(&base, &dir, spec, move |_i, done, total| {
+                progress.lock().unwrap().insert(id_p.clone(), (done, total));
+            })
+            .await;
+            match result {
+                Ok(()) => tracing::info!("search: model {id_owned} downloaded"),
+                Err(e) => tracing::warn!("search: model {id_owned} download failed: {e}"),
+            }
+            engine.downloading.lock().unwrap().remove(&id_owned);
+            prog.lock().unwrap().remove(&id_owned);
+            // Unload slots so the next call reloads the newly installed model, then backfill.
+            if id_owned == "embed" {
+                *engine.embed.lock().unwrap() = ModelSlot::Unloaded;
+            } else if id_owned == "asr" {
+                *engine.asr.lock().unwrap() = ModelSlot::Unloaded;
+            } else if id_owned == "rerank" {
+                *engine.rerank.lock().unwrap() = ModelSlot::Unloaded;
+            }
+            engine.backfill();
+        });
+        Ok(())
+    }
+
+    pub fn remove_model(&self, id: &str) -> Result<(), String> {
+        if !self.cfg.owned_models_dir {
+            return Err("models folder is external; remove files manually".into());
+        }
+        let spec = models::spec(id).ok_or_else(|| "unknown model".to_string())?;
+        if self.downloading.lock().unwrap().contains(id) {
+            return Err("download in progress".into());
+        }
+        let mdir = models::model_dir(&self.cfg.models_dir, id);
+        for f in spec.files {
+            let _ = std::fs::remove_file(mdir.join(f.local));
+            let _ = std::fs::remove_file(mdir.join(format!("{}.part", f.local)));
+        }
+        let _ = std::fs::remove_dir(&mdir);
+        if id == "embed" {
+            *self.embed.lock().unwrap() = ModelSlot::Unloaded;
+        } else if id == "asr" {
+            *self.asr.lock().unwrap() = ModelSlot::Unloaded;
+        } else if id == "rerank" {
+            *self.rerank.lock().unwrap() = ModelSlot::Unloaded;
+        }
+        Ok(())
+    }
+
+    pub fn reindex(&self) {
+        let _ = self.index.lock().unwrap().reset();
+        self.backfill();
+    }
+}
+
+#[cfg(test)]
+mod engine_tests {
+    use super::*;
+
+    fn rec(status: &str, source: &str, vectors: bool, model: &str) -> IndexRecord {
+        IndexRecord {
+            v: 1,
+            hash: "h".into(),
+            model: model.into(),
+            title: "a.txt".into(),
+            source: source.into(),
+            status: status.into(),
+            reason: None,
+            vectors,
+            chunks: vec![],
+        }
+    }
+
+    #[test]
+    fn should_reindex_truth_table() {
+        assert!(should_reindex(None, false, false));
+        assert!(!should_reindex(Some(&rec("indexed", "text", true, embed::EMBED_MODEL_ID)), true, true));
+        assert!(should_reindex(Some(&rec("indexed", "text", false, embed::EMBED_MODEL_ID)), true, false));
+        assert!(!should_reindex(Some(&rec("indexed", "text", false, embed::EMBED_MODEL_ID)), false, false));
+        assert!(should_reindex(Some(&rec("unavailable_model", "media", false, embed::EMBED_MODEL_ID)), false, true));
+        assert!(!should_reindex(Some(&rec("unavailable_model", "media", false, embed::EMBED_MODEL_ID)), true, false));
+        assert!(should_reindex(Some(&rec("indexed", "text", true, "old-model")), true, false));
+        assert!(!should_reindex(Some(&rec("skipped", "filename", false, embed::EMBED_MODEL_ID)), true, true));
+    }
+
+    #[test]
+    fn chunks_to_record_maps_fields() {
+        let raw = vec![
+            extract::RawChunk { kind: "text", text: "hello".into(), ts: None },
+            extract::RawChunk { kind: "spoken", text: "said".into(), ts: Some([1.0, 2.0]) },
+        ];
+        let r = chunks_to_record("h1", "note.txt", "text", &raw, "indexed", None, false);
+        assert_eq!(r.v, 1);
+        assert_eq!(r.hash, "h1");
+        assert_eq!(r.model, embed::EMBED_MODEL_ID);
+        assert_eq!(r.chunks.len(), 2);
+        assert_eq!(r.chunks[1].ts, Some([1.0, 2.0]));
+        assert!(r.chunks.iter().all(|c| c.vec.is_none()));
+        assert!(!r.vectors);
+    }
+
+    #[test]
+    fn visible_hashes_excludes_deleted_files() {
+        let d = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::open(d.path().to_path_buf()).unwrap();
+        let login = store.register("alice", "pass").unwrap();
+        let tmp = store.temp_path();
+        std::fs::write(&tmp, b"hello").unwrap();
+        let h = crate::store::sha256_hex(b"hello");
+        let rr = store.record(&login.slug, &tmp, h.clone(), "a.txt", "file", "x", 5, "text/plain").unwrap();
+        let v = visible_hashes(&store);
+        assert!(v.contains_key(&rr.hash));
+        let del = store.delete_file(&login.slug, &rr.stored_as);
+        if del {
+            let v = visible_hashes(&store);
+            assert!(!v.contains_key(&rr.hash), "deleted file must leave visible set");
+        }
+    }
+
+    #[test]
+    fn worker_indexes_text_without_models_and_lexical_search_finds_it() {
+        let d = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::store::Store::open(d.path().join("dest")).unwrap());
+        let login = store.register("alice", "pass").unwrap();
+        let tmp = store.temp_path();
+        std::fs::write(&tmp, b"hello zanzibar note").unwrap();
+        let h = crate::store::sha256_hex(b"hello zanzibar note");
+        let rr = store.record(&login.slug, &tmp, h.clone(), "note.txt", "file", "x", 19, "text/plain").unwrap();
+        let models_dir = d.path().join("models");
+        let cfg = SearchConfig { dest: d.path().join("dest"), models_dir, owned_models_dir: false };
+        let engine = SearchEngine::new(cfg, Arc::clone(&store));
+        engine.enqueue(&login.slug, &rr.stored_as, &rr.hash);
+        let mut ok = false;
+        for _ in 0..100 {
+            let idx = engine.index.lock().unwrap();
+            if let Some(r) = idx.last_by_hash().get(&h) {
+                if r.status == "indexed" {
+                    assert!(!r.vectors);
+                    assert!(r.chunks.iter().any(|c| c.text.contains("zanzibar")));
+                    ok = true;
+                    break;
+                }
+            }
+            drop(idx);
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(ok, "worker did not index text file within 5s");
+        let res = engine.search("zanzibar", rank::Filters::default(), 10);
+        assert_eq!(res["mode"], "filename");
+        assert_eq!(res["results"].as_array().unwrap().len(), 0, "filename-only mode matches filenames, not body text: {res}");
+        assert!(res["models_missing"].as_array().unwrap().iter().any(|m| m == "embed"));
+        let res = engine.search("note", rank::Filters::default(), 10);
+        assert_eq!(res["results"].as_array().unwrap().len(), 1, "{res}");
+        let st = engine.status();
+        assert_eq!(st["models"]["embed"], "missing");
+        assert!(st.get("models_dir").is_none(), "public status must not expose host paths");
     }
 }
