@@ -163,13 +163,13 @@ pub fn split_themes(
         .map(|(_, idxs)| idxs.iter().flat_map(|&j| tags[j].iter().cloned()).collect())
         .collect();
     let mut groups: Vec<Vec<usize>> = themes.iter().map(|(_, idxs)| idxs.clone()).collect();
-    for i in 0..media.len() {
+    for (i, item_tags) in tags.iter().enumerate().take(media.len()) {
         if groups.iter().any(|g| g.contains(&i)) {
             continue;
         }
         // item joins the chosen theme sharing the most tags; tie: bigger theme, then tag asc;
         // no shared tag with any chosen theme -> largest theme (tie: tag asc)
-        let shared = |k: usize| tags[i].iter().filter(|t| pools[k].contains(*t)).count();
+        let shared = |k: usize| item_tags.iter().filter(|t| pools[k].contains(*t)).count();
         let k = (0..themes.len())
             .max_by(|&a, &b| {
                 shared(a)
