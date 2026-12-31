@@ -210,7 +210,11 @@ async fn static_asset_handler(req: &mut Request, depot: &mut Depot, res: &mut Re
         Ok(bytes) => {
             let ct = if name.ends_with(".svg") { "image/svg+xml" } else if name.ends_with(".js") { "application/javascript; charset=utf-8" } else { "image/png" };
             res.headers_mut().insert("content-type", HeaderValue::from_static(ct));
-            res.headers_mut().insert("cache-control", HeaderValue::from_static("public, max-age=86400"));
+            if name.ends_with(".js") {
+                res.headers_mut().insert("cache-control", HeaderValue::from_static("no-cache"));
+            } else {
+                res.headers_mut().insert("cache-control", HeaderValue::from_static("public, max-age=86400"));
+            }
             res.render(Bytes::from(bytes));
         }
         Err(_) => json_resp(res, StatusCode::NOT_FOUND, json!({"ok": false, "error": "not found"})),

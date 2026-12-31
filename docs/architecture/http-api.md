@@ -1,0 +1,38 @@
+# HTTP API
+
+All routes are served by the same Salvo router (TCP + QUIC listeners and the optional loopback listener).
+
+> See also: [Architecture](architecture.md) · [README](../../README.md)
+
+| Method | Path | Notes |
+|---|---|---|
+| `GET` | `/` | Phone web UI (`assets/index.html`, no-store) |
+| `GET` | `/api/health` | `{ok, transports, grpc_web}` + `x-http-version` |
+| `POST` | `/api/register` | `{username, password}` → creates account folder |
+| `POST` | `/api/login` | `{username, password}` → `{ok, slug, folder}` |
+| `GET` | `/api/files` | `?all=1` returns every account's files with `device` |
+| `GET` | `/api/download/{stored_as}?device=&inline=1` | Range/206 streaming, correct MIME, inline or attachment |
+| `POST` | `/api/upload` | multipart fallback (`X-Device`, fields `category`, `source`, `hash`) |
+| `DELETE` | `/api/files/{stored_as}` | loopback-only; soft-delete to Bin |
+| `POST` | `/api/bin` | JSON `{names:[stored_as]}` bulk move to Bin |
+| `GET` | `/api/bin` | bin list with `days_left` |
+| `POST` | `/api/bin/{id}/restore` | restore from Bin |
+| `DELETE` | `/api/bin/{id}` | purge permanently |
+| `GET` | `/api/bin/{id}/preview` | inline preview bytes |
+| `GET` | `/api/duplicates` | grouped duplicate report |
+| `GET` | `/api/accounts` | loopback-only account summary |
+| `GET` | `/api/server/info` | loopback-only server info + accounts |
+| `GET` | `/api/admin/files` | loopback-only all files (desktop) |
+| `POST` | `/api/admin/save` | loopback-only base64 save (edited copies) |
+| `POST` | `/api/admin/import` | loopback-only streaming import (drag-drop, Add files) |
+| `GET` | `/api/qr?data=` | loopback-only QR SVG |
+| `POST` | `/fs.Files/UploadChunk` | gRPC / gRPC-Web (`proto/fileserver.proto`) |
+| `POST` | `/fs.Files/CancelUpload` | gRPC / gRPC-Web |
+| `POST` | `/fs.Files/ListFiles` | gRPC / gRPC-Web |
+| `GET` | `/favicon.svg`, `/icon-192.png`, `/icon-512.png`, `/apple-touch-icon.png`, `/photo-editor.js` | static UI assets |
+
+gRPC messages: `UploadChunkRequest {device, upload_id, offset, final, category, source, name, mime, sha256, size, data}`,
+`UploadChunkReply {ok, done, duplicate, stored_as, hash, received, error}`; `ListFiles` → files list.
+
+---
+

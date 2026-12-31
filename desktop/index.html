@@ -234,6 +234,30 @@
   .pe-chip.on { background: #f59e0b; color: #1c1917; border-color: transparent; }
   .pe-meta { font-size: 11px; color: #9a8f83; margin-top: 6px; }
   .pe-actions { display: flex; align-items: center; gap: 6px; padding: 8px 12px; background: #1c1917; border-top: 1px solid rgba(255,255,255,.08); flex-wrap: wrap; }
+  /* ---------- editor extras: picker, swatches, save size ---------- */
+  .pe-picker { position: absolute; inset: 0; background: rgba(20,17,15,.96); display: flex; flex-direction: column; gap: 8px; padding: 12px; overflow: hidden; z-index: 5; }
+  .pe-picker[hidden] { display: none; }
+  .pe-picker-head { display: flex; align-items: center; justify-content: space-between; font-size: 13px; font-weight: 700; color: #f5f1ea; gap: 8px; }
+  .pe-picker-grid { flex: 1; min-height: 0; overflow-y: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 6px; align-content: start; }
+  .pe-pick { position: relative; aspect-ratio: 1; border: 2px solid transparent; border-radius: 8px; padding: 0; overflow: hidden; background: #1c1917; cursor: pointer; }
+  .pe-pick img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .pe-pick.on { border-color: #f59e0b; }
+  .pe-pick.on::after { content: "✓"; position: absolute; top: 3px; right: 3px; width: 20px; height: 20px; border-radius: 50%; background: #f59e0b; color: #1c1917; font-size: 12px; font-weight: 800; display: grid; place-items: center; }
+  .pe-swatch { width: 26px; height: 26px; border-radius: 50%; border: 2px solid rgba(255,255,255,.3); padding: 0; cursor: pointer; flex: none; }
+  .pe-swatch.on { border-color: #f59e0b; box-shadow: 0 0 0 2px #f59e0b; }
+  .pe-collage-items { display: flex; flex-wrap: wrap; gap: 5px; margin: 6px 0 2px; }
+  .pe-citem { display: inline-flex; align-items: center; gap: 4px; max-width: 180px; font-size: 11px; color: #e8ecf8; background: rgba(255,255,255,.08); border-radius: 999px; padding: 3px 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pe-citem button { border: 0; background: transparent; color: #fca5a5; font-size: 14px; line-height: 1; padding: 0 2px; cursor: pointer; }
+  .pe-select, .pe-custom { border: 1px solid rgba(255,255,255,.18); background: #1c1917; color: #f5f1ea; border-radius: 9px; padding: 6px 8px; font: inherit; font-size: 12px; font-weight: 650; min-height: 36px; }
+  .pe-custom { width: 74px; }
+  .pe-select option { color: #14110f; background: #fff; }
+  .pe-estimate { font-size: 11px; color: #9a8f83; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  @media (max-width: 560px) {
+    .pe-select, .pe-custom { min-height: 32px; padding: 4px 6px; font-size: 11px; }
+    .pe-custom { width: 62px; }
+    .pe-estimate { display: none; }
+  }
+
   @media (max-width: 560px) {
     .pe-toolbar, .pe-actions { gap: 4px; padding: 6px 8px; }
     .pe-btn { padding: 6px 8px; font-size: 11px; }
@@ -404,7 +428,7 @@
   </div>
 </div>
 <div class="toast" id="toast"></div>
-<script src="http://127.0.0.1:44790/photo-editor.js"></script>
+<script src="http://127.0.0.1:44790/photo-editor.js?v=2"></script>
 <script>
 (() => {
   "use strict";
@@ -807,11 +831,15 @@
       const url = URL.createObjectURL(b);
       activeEditor = window.PhotoEditor.mount(host, {
         url,
+        name: f.name,
         downloadHref: mediaUrl(f, false),
         saveLabel: "Save edited copy",
-        onSave: async (blob, ext, mime) => {
-          const outName = editedName(f.name, "_edited", ext);
+        library: async () => state.files.filter((x) => isImg(x.name)).map((x) => ({ url: mediaUrl(x), name: x.name })),
+        onSave: async (blob, ext, mime, info) => {
+          const suffix = info && info.collage ? "_collage" : "_edited";
+          const outName = editedName(f.name, suffix, ext);
           await saveEdited(f, blob, outName, mime);
+          if (info && info.size) toast(`Saved ${fmtSize(info.size)}${info.width ? " · " + info.width + "×" + info.height : ""}`);
         },
       });
       const origDestroy = activeEditor.destroy;
