@@ -609,9 +609,11 @@ impl SearchEngine {
             }
         }
         let idx = self.index.lock().unwrap();
+        let mut with_chunks: HashSet<String> = HashSet::new();
         for rec in idx.last_by_hash().values() {
             let Some((title, category, _mime)) = per_hash.get(&rec.hash) else { continue };
             for c in &rec.chunks {
+                with_chunks.insert(rec.hash.clone());
                 out.push(rank::Candidate {
                     hash: rec.hash.clone(),
                     title: title.clone(),
@@ -620,6 +622,22 @@ impl SearchEngine {
                     ts: c.ts,
                     vec: c.vec.clone(),
                     lex_filename: false,
+                    category: category.clone(),
+                });
+            }
+        }
+        // Skipped/pending files (HEIC, scanned PDF, no audio, not yet indexed) have no
+        // chunks but must stay searchable by filename — add a title-only candidate.
+        for (hash, (title, category, _mime)) in &per_hash {
+            if !with_chunks.contains(hash) {
+                out.push(rank::Candidate {
+                    hash: hash.clone(),
+                    title: title.clone(),
+                    chunk_text: String::new(),
+                    kind: "filename".into(),
+                    ts: None,
+                    vec: None,
+                    lex_filename: true,
                     category: category.clone(),
                 });
             }
@@ -899,6 +917,50 @@ mod engine_tests {
         let st = engine.status();
         assert_eq!(st["models"]["embed"], "missing");
         assert!(st.get("models_dir").is_none(), "public status must not expose host paths");
+    }
+}
+
+#[cfg(test)]
+mod skipped_visibility_tests {
+    use super::*;
+
+    #[test]
+    fn gather_candidates_includes_unindexed_visible_files_by_filename() {
+        let d = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::store::Store::open(d.path().join("dest")).unwrap());
+        let login = store.register("maya", "pass").unwrap();
+        let tmp = store.temp_path();
+        std::fs::write(&tmp, b"heic bytes").unwrap();
+        let h = crate::store::sha256_hex(b"heic bytes");
+        let rr = store.record(&login.slug, &tmp, h.clone(), "holiday.heic", "camera", "DCIM", 10, "image/heic").unwrap();
+        let cfg = SearchConfig { dest: d.path().join("dest"), models_dir: d.path().join("models"), owned_models_dir: false };
+        let engine = SearchEngine::new(cfg, Arc::clone(&store));
+        // No record in the index (skipped / not yet indexed) — must still be searchable.
+        let (cands, _titles) = engine.gather_candidates(&rank::Filters::default());
+        assert!(cands.iter().any(|c| c.hash == rr.hash && c.title == "holiday.heic" && c.kind == "filename"),
+            "unindexed visible file must be a title-only candidate: {cands:?}");
+    }
+
+    #[test]
+    fn title_only_candidate_is_found_by_filename_with_vectors_present() {
+        // Mirrors gather_candidates for a skipped HEIC (no chunks, no vector).
+        let cands = vec![rank::Candidate {
+            hash: "h_heic".into(),
+            title: "holiday.heic".into(),
+            chunk_text: String::new(),
+            kind: "filename".into(),
+            ts: None,
+            vec: None,
+            lex_filename: true,
+            category: "camera".into(),
+        }];
+        let mut f = rank::Filters::default();
+        f.visible.insert("h_heic".into(), "maya".into());
+        let qv = vec![1.0f32; embed::DIM];
+        let (rows, mode) = rank::rank_candidates("holiday", &cands, Some(&qv), &f, 30);
+        assert_eq!(mode, "hybrid");
+        assert_eq!(rows.len(), 1, "skipped HEIC must be found by filename in hybrid mode");
+        assert_eq!(rows[0].title, "holiday.heic");
     }
 }
 
