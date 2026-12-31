@@ -120,6 +120,9 @@ pub fn router(state: AppState) -> Router {
                 .push(Router::with_path("icon-512.png").get(static_asset_handler))
                 .push(Router::with_path("apple-touch-icon.png").get(static_asset_handler))
                 .push(Router::with_path("photo-editor.js").get(static_asset_handler))
+                .push(Router::with_path("manifest.webmanifest").get(static_asset_handler))
+                .push(Router::with_path("sw.js").get(static_asset_handler))
+                .push(Router::with_path("share").post(share_fallback_handler))
                 .push(Router::with_path("api/register").post(register_handler))
                 .push(Router::with_path("api/login").post(login_handler))
                 .push(Router::with_path("api/upload").post(upload_handler))
@@ -198,9 +201,16 @@ async fn health_handler(req: &mut Request, depot: &mut Depot, res: &mut Response
 }
 
 #[handler]
+async fn share_fallback_handler(res: &mut Response) {
+    // Reached only when the service worker could not intercept POST /share.
+    res.status_code(StatusCode::SEE_OTHER);
+    res.headers_mut().insert("location", HeaderValue::from_static("/?share_unsupported=1"));
+}
+
+#[handler]
 async fn static_asset_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let name = req.uri().path().trim_start_matches('/').to_string();
-    let allowed = ["favicon.svg", "icon-192.png", "icon-512.png", "apple-touch-icon.png", "photo-editor.js"];
+    let allowed = ["favicon.svg", "icon-192.png", "icon-512.png", "apple-touch-icon.png", "photo-editor.js", "manifest.webmanifest", "sw.js"];
     if !allowed.contains(&name.as_str()) {
         return json_resp(res, StatusCode::NOT_FOUND, json!({"ok": false, "error": "not found"}));
     }
@@ -208,9 +218,12 @@ async fn static_asset_handler(req: &mut Request, depot: &mut Depot, res: &mut Re
     let dir = st.index_path.parent().unwrap_or(std::path::Path::new("."));
     match tokio::fs::read(dir.join(&name)).await {
         Ok(bytes) => {
-            let ct = if name.ends_with(".svg") { "image/svg+xml" } else if name.ends_with(".js") { "application/javascript; charset=utf-8" } else { "image/png" };
+            let ct = if name.ends_with(".svg") { "image/svg+xml" } else if name.ends_with(".js") { "application/javascript; charset=utf-8" } else if name.ends_with(".webmanifest") { "application/manifest+json; charset=utf-8" } else { "image/png" };
             res.headers_mut().insert("content-type", HeaderValue::from_static(ct));
-            if name.ends_with(".js") {
+            if name == "sw.js" {
+                res.headers_mut().insert("service-worker-allowed", HeaderValue::from_static("/"));
+            }
+            if name.ends_with(".js") || name.ends_with(".webmanifest") {
                 res.headers_mut().insert("cache-control", HeaderValue::from_static("no-cache"));
             } else {
                 res.headers_mut().insert("cache-control", HeaderValue::from_static("public, max-age=86400"));

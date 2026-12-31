@@ -137,6 +137,11 @@
   select:focus { outline: none; border-color: var(--accent); }
   select:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
   .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
+  .bulkbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 10px; margin-bottom: 10px; border-radius: 10px; background: var(--accent-soft); color: var(--ink); font-size: 13px; font-weight: 650; }
+  .bulkbar[hidden] { display: none; }
+  .bulkbar span { flex: 1; }
+  .rowsel { width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer; }
+  .binchk { width: 16px; height: 16px; accent-color: var(--accent); flex: none; margin-right: 4px; }
   .toolbar input[type=search] { min-width: 140px; flex: 1; }
   .dropzone { border: 2px dashed var(--line); border-radius: var(--radius); padding: 22px; text-align: center; color: var(--muted); margin-bottom: 12px; display: none; }
   body.dragging .dropzone { display: block; border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
@@ -345,6 +350,11 @@
     <section class="view" id="view-files">
       <div class="dropzone" id="dropzone">Drop files here to import them into the selected account</div>
       <div class="panel">
+        <div class="bulkbar" id="filesBulkBar" hidden>
+          <span id="filesBulkCount">0 selected</span>
+          <button class="btn sm" id="filesBulkClear">Clear</button>
+          <button class="btn sm danger" id="filesBulkBin">Move to Bin</button>
+        </div>
         <div class="toolbar">
           <div class="tabs" id="kindTabs" style="margin:0"></div>
           <select id="accountSelect" aria-label="Filter by user"></select>
@@ -359,7 +369,7 @@
           </select>
         </div>
         <div class="tablewrap"><table>
-          <thead><tr><th style="width:52px"></th><th>File</th><th>Account</th><th>Size</th><th>Received</th><th></th></tr></thead>
+          <thead><tr><th style="width:36px"><input type="checkbox" id="filesSelAll" aria-label="Select all visible files"></th><th style="width:52px"></th><th>File</th><th>Account</th><th>Size</th><th>Received</th><th></th></tr></thead>
           <tbody id="filesBody"></tbody>
         </table></div>
         <div id="filesEmpty" class="empty">Nothing received yet.</div>
@@ -377,6 +387,12 @@
       <div class="panel">
         <h2>Bin</h2>
         <div class="meta" style="margin-bottom:10px">Deleted files stay in the bin for <b>30 days</b>. Restore them any time until then — after that they are deleted permanently.</div>
+        <div class="bulkbar" id="binBulkBar" hidden>
+          <span id="binBulkCount">0 selected</span>
+          <button class="btn sm" id="binBulkClear">Clear</button>
+          <button class="btn sm" id="binBulkRestore">Restore selected</button>
+          <button class="btn sm danger" id="binBulkPurge">Delete permanently</button>
+        </div>
         <div id="binBox"></div>
       </div>
     </section>
@@ -399,6 +415,7 @@
         </div>
         <div class="row">
           <button class="btn primary" id="saveSettingsBtn">Save &amp; restart server</button>
+          <button class="btn" id="discardSettingsBtn" disabled>Discard changes</button>
           <span class="meta" id="settingsDirty" style="display:none">Unsaved changes</span>
         </div>
       </div>
@@ -485,6 +502,21 @@
   if ($("deskTheme")) $("deskTheme").addEventListener("change", () => applyDeskTheme($("deskTheme").value));
 
   let state = { running: false, url: "", localUrl: "", dest: "", port: 443, certDir: "", https: false, version: "", autostart: true, freeBytes: null, certNotAfter: "", accounts: [], files: [], dupes: [], binItems: [] };
+  const fileSel = new Set();   // "device|stored_as"
+  const binSel = new Set();    // bin item ids
+  let binPurgeArmed = false;
+  const fileKeyOf = (f) => f.device + "|" + f.stored_as;
+  function updateFilesBulkBar() {
+    const n = fileSel.size;
+    $("filesBulkBar").hidden = n === 0;
+    $("filesBulkCount").textContent = `${n} selected`;
+  }
+  function updateBinBulkBar() {
+    const n = binSel.size;
+    $("binBulkBar").hidden = n === 0;
+    $("binBulkCount").textContent = `${n} selected`;
+    if (!n && binPurgeArmed) { binPurgeArmed = false; $("binBulkPurge").textContent = "Delete permanently"; }
+  }
   let accountFilter = "all";
   let kindFilter = "all";
   const KINDS = [
@@ -517,8 +549,12 @@
   }
   function syncSettingsInputs() {
     const ci = $("certDirInput"), pi = $("portInput");
+    // Only prefill from saved state when the user has no unsaved edits.
+    if (settingsDirty()) return;
     if (document.activeElement !== ci && state.certDir) ci.value = state.certDir;
     if (document.activeElement !== pi && state.port) pi.value = state.port;
+    if (document.activeElement !== $("autostartChk") && state.autostart != null) $("autostartChk").checked = !!state.autostart;
+    if (!pendingDest) $("settingsDest").textContent = state.dest || "—";
   }
 
   async function renderOverview() {
@@ -547,7 +583,6 @@
     $("certStatus").innerHTML = state.https
       ? `Certificate present — HTTPS and HTTP/3 active.${ne ? ` Expires <b>${esc(ne.toLocaleDateString())}</b>${expDays != null && expDays < 14 ? ` <span class="pill warn">renew soon (${expDays}d)</span>` : ""}` : ""}`
       : "No certificate found — server runs plain HTTP.";
-    if (state.autostart != null && document.activeElement !== $("autostartChk")) $("autostartChk").checked = !!state.autostart;
     dirtyCheck();
     const total = state.files.length;
     const bytes = state.files.reduce((s, f) => s + (f.size || 0), 0);
@@ -597,20 +632,48 @@
       .filter((f) => !q || f.name.toLowerCase().includes(q) || (f.device || "").toLowerCase().includes(q));
     const key = (f) => f.received || "";
     rows.sort((a, b) => sort === "name" ? a.name.localeCompare(b.name) : sort === "largest" ? (b.size || 0) - (a.size || 0) : sort === "oldest" ? key(a).localeCompare(key(b)) : key(b).localeCompare(key(a)));
-    const sig = JSON.stringify(rows.map((f) => [f.device, f.stored_as, f.name, f.received, f.size, f.category]));
-    if ($("filesBody")._sig === sig) return;
-    $("filesBody")._sig = sig;
-    $("filesBody").innerHTML = rows.map((f) => {
-      const thumb = isImg(f.name) ? `<img src="${state.localUrl}/api/download/${encodeURIComponent(f.stored_as)}?device=${encodeURIComponent(f.device)}" alt="" loading="lazy">` : (isVid(f.name) ? "▶" : "▤");
-      return `<tr style="cursor:pointer" data-open="${esc(f.device)}|${esc(f.stored_as)}"><td><div class="thumb">${thumb}</div></td><td><div class="nm">${esc(f.name)}</div><div class="meta">${esc(f.category || "")}</div></td><td><span class="pill">${esc(f.device)}</span></td><td>${fmtSize(f.size)}</td><td class="meta">${esc(f.received || "")}</td><td><button class="btn sm danger" aria-label="Move ${esc(f.name)} to Bin" data-del="${esc(f.stored_as)}" data-dev="${esc(f.device)}">Delete</button></td></tr>`;
-    }).join("");
+    // Drop selections that no longer exist in the current list.
+    const visibleKeys = new Set(rows.map(fileKeyOf));
+    for (const k of [...fileSel]) if (!visibleKeys.has(k)) fileSel.delete(k);
+    const sig = JSON.stringify([rows.map((f) => [f.device, f.stored_as, f.name, f.received, f.size, f.category]), [...fileSel].sort()]);
+    if ($("filesBody")._sig !== sig) {
+      $("filesBody")._sig = sig;
+      $("filesBody").innerHTML = rows.map((f) => {
+        const k = fileKeyOf(f);
+        const checked = fileSel.has(k) ? " checked" : "";
+        const thumb = isImg(f.name) ? `<img src="${state.localUrl}/api/download/${encodeURIComponent(f.stored_as)}?device=${encodeURIComponent(f.device)}" alt="" loading="lazy">` : (isVid(f.name) ? "▶" : "▤");
+        return `<tr style="cursor:pointer" data-open="${esc(k)}"><td><input type="checkbox" class="rowsel" data-sel="${esc(k)}"${checked} aria-label="Select ${esc(f.name)}"></td><td><div class="thumb">${thumb}</div></td><td><div class="nm">${esc(f.name)}</div><div class="meta">${esc(f.category || "")}</div></td><td><span class="pill">${esc(f.device)}</span></td><td>${fmtSize(f.size)}</td><td class="meta">${esc(f.received || "")}</td><td><button class="btn sm danger" aria-label="Move ${esc(f.name)} to Bin" data-del="${esc(f.stored_as)}" data-dev="${esc(f.device)}">Delete</button></td></tr>`;
+      }).join("");
+    }
     $("filesEmpty").style.display = rows.length ? "none" : "";
+    const allBox = $("filesSelAll");
+    allBox.checked = rows.length > 0 && rows.every((f) => fileSel.has(fileKeyOf(f)));
+    allBox.indeterminate = !allBox.checked && rows.some((f) => fileSel.has(fileKeyOf(f)));
+    allBox.onchange = () => {
+      if (allBox.checked) rows.forEach((f) => fileSel.add(fileKeyOf(f)));
+      else rows.forEach((f) => fileSel.delete(fileKeyOf(f)));
+      $("filesBody")._sig = "";
+      renderFiles(); updateFilesBulkBar();
+    };
+    $("filesBody").querySelectorAll("[data-sel]").forEach((cb) => {
+      cb.onclick = (ev) => ev.stopPropagation();
+      cb.onchange = () => {
+        if (cb.checked) fileSel.add(cb.dataset.sel); else fileSel.delete(cb.dataset.sel);
+        const f = rows.find((r) => fileKeyOf(r) === cb.dataset.sel);
+        if (f) f._sel = cb.checked;
+        allBox.checked = rows.length > 0 && rows.every((f2) => fileSel.has(fileKeyOf(f2)));
+        allBox.indeterminate = !allBox.checked && rows.some((f2) => fileSel.has(fileKeyOf(f2)));
+        updateFilesBulkBar();
+      };
+    });
+    updateFilesBulkBar();
     $("filesBody").querySelectorAll("[data-del]").forEach((b) => b.onclick = async (ev) => {
       ev.stopPropagation();
       const r = await ipc({ cmd: "delete_file", device: b.dataset.dev, stored: b.dataset.del });
       if (r && r.ok) { toast("Moved to Bin — restorable for 30 days"); await refresh(); } else toast("Delete failed");
     });
-    $("filesBody").querySelectorAll("[data-open]").forEach((tr) => tr.onclick = () => {
+    $("filesBody").querySelectorAll("[data-open]").forEach((tr) => tr.onclick = (ev) => {
+      if (ev.target.closest("input[type=checkbox]") || ev.target.closest("button")) return;
       const [dev, stored] = tr.dataset.open.split("|");
       const f = state.files.find((x) => x.device === dev && x.stored_as === stored);
       if (f) openViewer(f);
@@ -619,6 +682,23 @@
   $("accountSelect").onchange = () => { accountFilter = $("accountSelect").value; renderFiles(); };
   $("fileSearch").oninput = () => renderFiles();
   $("fileSort").onchange = () => renderFiles();
+  $("filesBulkClear").onclick = () => { fileSel.clear(); $("filesBody")._sig = ""; renderFiles(); };
+  $("filesBulkBin").onclick = async () => {
+    const keys = [...fileSel];
+    if (!keys.length) return;
+    const btn = $("filesBulkBin"); btn.disabled = true; btn.textContent = "Moving…";
+    let moved = 0, failed = 0;
+    for (const k of keys) {
+      const [dev, stored] = k.split("|");
+      const r = await ipc({ cmd: "delete_file", device: dev, stored });
+      if (r && r.ok) moved++; else failed++;
+    }
+    btn.disabled = false; btn.textContent = "Move to Bin";
+    fileSel.clear();
+    toast(failed ? `Moved ${moved} to Bin · ${failed} failed` : `Moved ${moved} file${moved === 1 ? "" : "s"} to Bin`);
+    $("filesBody")._sig = "";
+    await refresh();
+  };
 
   function renderDupes() {
     const box = $("dupesBox");
@@ -676,15 +756,22 @@
     const n = state.binItems.length;
     const badge = $("navBinCount");
     badge.style.display = n ? "" : "none"; badge.textContent = String(n);
-    if (!n) { box.innerHTML = `<div class="empty">Bin is empty. Deleted files show up here for 30 days and can be restored.</div>`; return; }
+    const ids = new Set(state.binItems.map((it) => it.id));
+    for (const id of [...binSel]) if (!ids.has(id)) binSel.delete(id);
+    if (!n) { box.innerHTML = `<div class="empty">Bin is empty. Deleted files show up here for 30 days and can be restored.</div>`; updateBinBulkBar(); return; }
     box.innerHTML = state.binItems.map((it) => {
       const thumb = isImg(it.name)
         ? `<img src="${state.localUrl}/api/bin/${encodeURIComponent(it.id)}/preview" alt="" loading="lazy">`
         : (isVid(it.name) ? "▶" : "▤");
-      return `<div class="group"><div class="ghead"><div class="thumb">${thumb}</div><div class="grow"><div class="nm">${esc(it.name)}</div><div class="meta">${fmtSize(it.size)} · from <b>${esc(it.device)}</b> · deleted ${esc(it.deleted_at)} · <span class="${it.days_left <= 3 ? "pill warn" : ""}" style="${it.days_left <= 3 ? "" : "font-weight:700"}">${it.days_left} day(s) left</span></div></div>
+      const checked = binSel.has(it.id) ? " checked" : "";
+      return `<div class="group"><div class="ghead"><input type="checkbox" class="binchk" data-binsel="${esc(it.id)}"${checked} aria-label="Select ${esc(it.name)}"><div class="thumb">${thumb}</div><div class="grow"><div class="nm">${esc(it.name)}</div><div class="meta">${fmtSize(it.size)} · from <b>${esc(it.device)}</b> · deleted ${esc(it.deleted_at)} · <span class="${it.days_left <= 3 ? "pill warn" : ""}" style="${it.days_left <= 3 ? "" : "font-weight:700"}">${it.days_left} day(s) left</span></div></div>
         <button class="btn sm" data-restore="${esc(it.id)}">Restore</button>
         <button class="btn sm danger" data-purge="${esc(it.id)}">Delete permanently</button></div></div>`;
     }).join("");
+    box.querySelectorAll("[data-binsel]").forEach((cb) => cb.onchange = () => {
+      if (cb.checked) binSel.add(cb.dataset.binsel); else binSel.delete(cb.dataset.binsel);
+      updateBinBulkBar();
+    });
     box.querySelectorAll("[data-restore]").forEach((b) => b.onclick = async () => {
       const r = await ipc({ cmd: "bin_restore", id: b.dataset.restore });
       if (r && r.ok) { toast("Restored"); await refresh(); } else toast("Restore failed");
@@ -695,7 +782,38 @@
       const r = await ipc({ cmd: "bin_purge", id: b.dataset.purge });
       if (r && r.ok) { toast("Deleted permanently"); await refresh(); } else { b.disabled = false; toast("Delete failed"); }
     });
+    updateBinBulkBar();
   }
+  $("binBulkClear").onclick = () => { binSel.clear(); renderBin(); };
+  $("binBulkRestore").onclick = async () => {
+    const ids = [...binSel];
+    if (!ids.length) return;
+    const btn = $("binBulkRestore"); btn.disabled = true; btn.textContent = "Restoring…";
+    let ok = 0, failed = 0;
+    for (const id of ids) { const r = await ipc({ cmd: "bin_restore", id }); if (r && r.ok) ok++; else failed++; }
+    btn.disabled = false; btn.textContent = "Restore selected";
+    binSel.clear();
+    toast(failed ? `Restored ${ok} · ${failed} failed` : `Restored ${ok} file${ok === 1 ? "" : "s"}`);
+    await refresh();
+  };
+  $("binBulkPurge").onclick = async () => {
+    const ids = [...binSel];
+    if (!ids.length) return;
+    if (!binPurgeArmed) {
+      binPurgeArmed = true;
+      $("binBulkPurge").textContent = "Confirm delete permanently?";
+      setTimeout(() => { if (binPurgeArmed) { binPurgeArmed = false; $("binBulkPurge").textContent = "Delete permanently"; } }, 4000);
+      return;
+    }
+    binPurgeArmed = false;
+    const btn = $("binBulkPurge"); btn.disabled = true; btn.textContent = "Deleting…";
+    let ok = 0, failed = 0;
+    for (const id of ids) { const r = await ipc({ cmd: "bin_purge", id }); if (r && r.ok) ok++; else failed++; }
+    btn.disabled = false; btn.textContent = "Delete permanently";
+    binSel.clear();
+    toast(failed ? `Deleted ${ok} · ${failed} failed` : `Deleted ${ok} permanently`);
+    await refresh();
+  };
 
   function showView(v) {
     document.querySelectorAll(".nav button").forEach((b) => { b.classList.toggle("on", b.dataset.view === v); if (b.dataset.view === v) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current"); });
@@ -716,19 +834,39 @@
   $("stopBtn").onclick = async () => { await ipc({ cmd: "stop_server" }); startError = ""; toast("Server stopped"); await refresh(); };
   $("copyBtn").onclick = async () => { if (!state.url) return toast("Start the server first"); await ipc({ cmd: "copy", text: state.url }); toast("Link copied"); };
   $("openBtn").onclick = async () => { if (!state.url) return toast("Start the server first"); await ipc({ cmd: "open_url", url: state.url }); };
-  $("pickFolderBtn").onclick = async () => { const r = await ipc({ cmd: "pick_folder" }); if (r && r.path) { state.dest = r.path; $("settingsDest").textContent = r.path; $("destPath").textContent = "Storage: " + r.path; } };
+  // Pending settings live in the form fields; state holds what is saved/running.
+  let pendingDest = "";
+  $("pickFolderBtn").onclick = async () => {
+    const r = await ipc({ cmd: "pick_folder" });
+    if (r && r.path) { pendingDest = r.path; $("settingsDest").textContent = r.path; dirtyCheck(); }
+  };
+  function resetSettingsForm() {
+    pendingDest = "";
+    $("portInput").value = state.port || 443;
+    $("certDirInput").value = state.certDir || "certs";
+    $("autostartChk").checked = state.autostart !== false;
+    $("settingsDest").textContent = state.dest || "—";
+    dirtyCheck();
+  }
+  $("discardSettingsBtn").onclick = () => { resetSettingsForm(); toast("Changes discarded"); };
   $("saveSettingsBtn").onclick = async () => {
     const btn = $("saveSettingsBtn");
     btn.disabled = true; btn.textContent = state.running ? "Restarting…" : "Saving…";
-    const r = await ipc({ cmd: "start_server", port: Number($("portInput").value) || 443, dest: state.dest || "", cert_dir: $("certDirInput").value, autostart: $("autostartChk").checked });
+    $("discardSettingsBtn").disabled = true;
+    const r = await ipc({ cmd: "start_server", port: Number($("portInput").value) || 443, dest: pendingDest || state.dest || "", cert_dir: $("certDirInput").value, autostart: $("autostartChk").checked });
     btn.disabled = false; btn.textContent = "Save & restart server";
-    if (r && r.ok) startError = ""; else startError = (r && r.error) || "unknown error";
+    if (r && r.ok) { startError = ""; pendingDest = ""; } else startError = (r && r.error) || "unknown error";
     toast(r && r.ok ? "Saved" : "Could not save: " + startError);
     await refresh();
   };
-  const dirtyCheck = () => { $("settingsDirty").style.display = settingsDirty() ? "" : "none"; };
+  const dirtyCheck = () => {
+    const dirty = settingsDirty();
+    $("settingsDirty").style.display = dirty ? "" : "none";
+    $("discardSettingsBtn").disabled = !dirty;
+  };
   $("portInput").addEventListener("input", dirtyCheck);
   $("certDirInput").addEventListener("input", dirtyCheck);
+  $("autostartChk").addEventListener("change", dirtyCheck);
   $("renewCertBtn").onclick = async () => {
     const b = $("renewCertBtn"); b.disabled = true; $("renewMsg").textContent = "Renewing…";
     const r = await ipc({ cmd: "renew_cert" });
@@ -943,7 +1081,10 @@
     }
   });
   function settingsDirty() {
-    return String(Number($("portInput").value) || 443) !== String(state.port) || $("certDirInput").value !== (state.certDir || "");
+    return String(Number($("portInput").value) || 443) !== String(state.port)
+      || $("certDirInput").value !== (state.certDir || "")
+      || (pendingDest && pendingDest !== state.dest)
+      || $("autostartChk").checked !== (state.autostart !== false);
   }
   document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
   setInterval(refresh, 4000);

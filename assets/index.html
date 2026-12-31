@@ -6,6 +6,11 @@
 <meta name="theme-color" content="#f4f1ea">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="apple-touch-icon" href="/icon-192.png">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Photo Sync">
+<meta name="mobile-web-app-capable" content="yes">
 <title>Photo Sync — send to this computer</title>
 <style>
   :root, html[data-theme="indigo"] {
@@ -365,7 +370,49 @@
   .mchip.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
   .mchip .cnt { font-size: 11px; opacity: .75; font-variant-numeric: tabular-nums; }
 
-  .uploadcard { display: flex; flex-direction: column; gap: 8px; padding: 0; }
+  .uploadcard { display: flex; flex-direction: column; gap: 10px; padding: 0; }
+  .tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .tile { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 14px 8px; min-height: 96px; border-radius: 14px; border: 1.5px solid var(--line); background: var(--card); color: var(--ink); box-shadow: var(--shadow); text-align: center; }
+  .tile:hover { border-color: var(--accent); }
+  .tile.on { border-color: var(--accent); background: var(--accent-soft); }
+  .tile:disabled { opacity: .5; }
+  .tile .tico { color: var(--accent); display: inline-grid; place-items: center; }
+  .tile .tico svg { width: 24px; height: 24px; }
+  .tile .tl { font-size: 13px; font-weight: 700; line-height: 1.2; }
+  .tile .ts { font-size: 11px; color: var(--muted); }
+  .tile .cnt { font-size: 11px; font-weight: 700; background: var(--accent); color: var(--on-accent); border-radius: 999px; padding: 1px 7px; }
+  .tile .cnt:empty { display: none; }
+  .picked { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; color: var(--muted); min-height: 34px; }
+  .picked b { color: var(--ink); }
+  .picked .linkbtn { min-height: 34px; padding: 4px 6px; }
+  .typerow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .typerow .tbtn { border: 1.5px solid var(--line); background: var(--field); color: var(--ink); border-radius: 999px; padding: 7px 12px; font-size: 13px; font-weight: 650; min-height: 38px; display: inline-flex; align-items: center; gap: 6px; }
+  .typerow .tbtn .cnt { font-size: 11px; color: var(--accent); font-weight: 700; }
+  .typerow .hint { font-size: 12px; color: var(--muted); }
+
+  /* right-side sheet (used for preview + types) */
+  .sheetback { position: fixed; inset: 0; background: rgba(20,17,15,.5); z-index: 80; display: flex; align-items: flex-end; justify-content: center; padding: 0; }
+  .sheetback[hidden] { display: none; }
+  .sheet { background: var(--card); width: 100%; max-width: 560px; max-height: 82vh; border-radius: 18px 18px 0 0; display: flex; flex-direction: column; box-shadow: var(--shadow-lg); }
+  .sheeted { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 14px 16px 10px; border-bottom: 1px solid var(--line); }
+  .sheeted b { font-size: 15px; }
+  .sheetclose { border: 1.5px solid var(--line); background: var(--field); border-radius: 10px; padding: 6px 11px; font-weight: 650; font-size: 13px; min-height: 36px; color: var(--ink); }
+  .sheetbody { overflow-y: auto; padding: 12px 16px 16px; display: flex; flex-direction: column; gap: 10px; }
+  .sheetfoot { display: flex; gap: 8px; padding: 10px 16px max(12px, env(safe-area-inset-bottom)); border-top: 1px solid var(--line); flex-wrap: wrap; }
+  .sheetfoot .btn-go { min-height: 48px; font-size: 15px; padding: 12px 14px; flex: 1; width: auto; }
+  .sheetfoot .btn-ghost { flex: none; }
+  .pvgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(90px, 1fr)); gap: 6px; }
+  .pvitem { position: relative; aspect-ratio: 1; border-radius: 10px; overflow: hidden; background: var(--thumb); border: 1px solid var(--line); }
+  .pvitem img, .pvitem video { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .pvitem .pvico { width: 100%; height: 100%; display: grid; place-items: center; color: var(--accent); }
+  .pvitem .rm { position: absolute; top: 3px; right: 3px; width: 24px; height: 24px; border-radius: 50%; border: 0; background: rgba(20,17,15,.72); color: #fff; font-size: 14px; line-height: 1; display: grid; place-items: center; }
+  .pvitem .nm { position: absolute; left: 0; right: 0; bottom: 0; padding: 2px 4px; font-size: 10px; color: #fff; background: linear-gradient(transparent, rgba(0,0,0,.72)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .checkrow { display: flex; align-items: center; gap: 10px; padding: 9px 2px; font-size: 14px; border-bottom: 1px solid var(--line); }
+  .checkrow:last-child { border-bottom: 0; }
+  .checkrow input { width: 20px; height: 20px; accent-color: var(--accent); }
+  .checkrow .cntm { margin-left: auto; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .fq .xc { flex: none; border: 1.5px solid var(--line); background: var(--field); color: var(--bad); border-radius: 8px; font-size: 11px; font-weight: 700; padding: 3px 8px; min-height: 26px; }
+  .fq .xc:disabled { opacity: .4; }
   .uc-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .uc-label-2 { margin-top: 4px; }
   .uc-label { font-size: 12px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .07em; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
@@ -491,22 +538,19 @@
   </header>
   <div class="offbar" id="offlineBar" role="alert" style="display:none">Can’t reach the computer — same Wi‑Fi? <button id="offlineRetry">Retry</button></div>
 
-  <div class="section-label">This device</div>
-  <div class="grid" id="statGrid">
-    <div class="cell" data-type="photos"><b id="cPhotos">0</b><span>Photos</span></div>
-    <div class="cell" data-type="videos"><b id="cVideos">0</b><span>Videos</span></div>
-    <div class="cell" data-type="documents"><b id="cDocs">0</b><span>Docs</span></div>
-    <div class="cell" data-type="other"><b id="cOther">0</b><span>Other</span></div>
-  </div>
-
   <div class="uploadcard">
-    <div class="uc-row">
-      <div class="uc-label"><span class="step">1</span> Choose photos to send</div>
-      <div class="uc-actions"><button class="linkbtn" id="pickMore">+ Folder</button><button class="linkbtn" id="clearAll">Clear</button></div>
+    <div class="tiles" id="sendTiles">
+      <button class="tile" data-tile="photos" id="tilePhotos"><span class="tico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 16l-5-5-9 9"/></svg></span><span class="tl">Photos &amp; videos</span><span class="cnt" id="cntPhotos"></span></button>
+      <button class="tile" data-tile="files" id="tileFiles"><span class="tico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4M9 12h6M9 16h6"/></svg></span><span class="tl">Files</span><span class="cnt" id="cntFiles"></span></button>
+      <button class="tile" data-tile="folder" id="tileFolder"><span class="tico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></span><span class="tl">Folder</span><span class="cnt" id="cntFolder"></span></button>
     </div>
-    <div class="chips scrolly" id="sourceChips"></div>
-    <div class="uc-label uc-label-2"><span class="step">2</span> Only show</div>
-    <div class="filters scrolly" id="typeFilters"></div>
+    <div class="picked" id="pickedRow"><span>Nothing picked yet — choose a tile above.</span></div>
+    <div class="typerow">
+      <button class="tbtn" id="typesBtn" aria-haspopup="dialog">Types: <b id="typesLabel">All files</b><span class="cnt" id="typesCount"></span></button>
+      <span class="hint" id="sendHint"></span>
+    </div>
+    <button class="btn-go" id="startBtn" disabled>Send</button>
+    <button class="btn-stop" id="stopBtn" style="display:none">Pause</button>
   </div>
 
   <div class="panel">
@@ -524,10 +568,7 @@
     </details>
   </div>
 
-  <button class="btn-go" id="startBtn" disabled>Start sync</button>
-  <button class="btn-stop" id="stopBtn" style="display:none">Pause</button>
-
-  <div class="panel">
+  <div class="panel" id="sendPanel">
     <div class="row">
       <div class="seg" role="tablist">
         <button class="segbtn on" id="tabFiles" role="tab" aria-selected="true">Files</button>
@@ -569,6 +610,13 @@
     <div class="vhead"><div class="grow"><div class="nm" id="vName">—</div><div class="meta" id="vMeta"></div></div><button class="vclose" id="vClose">Close</button></div>
     <div class="vbody" id="vBody"></div>
     <div class="vfoot" id="vFoot"></div>
+  </div>
+</div>
+<div class="sheetback" id="sheetBack" hidden>
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheetTitle">
+    <div class="sheeted"><b id="sheetTitle">—</b><button class="sheetclose" id="sheetClose">Close</button></div>
+    <div class="sheetbody" id="sheetBody"></div>
+    <div class="sheetfoot" id="sheetFoot"></div>
   </div>
 </div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
@@ -740,6 +788,13 @@
     renderFilters();
     renderQueue();
     refreshFiles();
+    if (pendingShared && pendingShared.length) {
+      const files = pendingShared; pendingShared = null;
+      addFiles("camera", files, "Shared", [...IMG, ...VID, "pdf"]);
+      renderSources(); renderFilters(); renderQueue();
+      toast(`Shared ${files.length} file${files.length === 1 ? "" : "s"} ready — tap Send`, 4000);
+    }
+    consumeShared();
   }
 
   function logout() {
@@ -789,118 +844,130 @@
     renderQueue();
   }
 
-  // On Android, showDirectoryPicker forces the SAF folder picker (whole DCIM, with
-  // two confirmations). Photo/file chips should let you pick individual items
-  // through the system photo/file picker; "+ Add folder…" still walks a folder.
+  // Browser pickers: the Photos tile asks for images/videos (system photo picker on
+  // Android/iOS), the Files tile asks for documents/any file, the Folder tile walks a
+  // directory where showDirectoryPicker exists.
   const isAndroid = /Android/i.test(navigator.userAgent);
 
-  async function pickSource(src) {
-    if (!supportsPicker || isAndroid) { fallbackFolderPick(src); return; }
-    try {
-      const dir = await window.showDirectoryPicker({ id: "sync-" + src.key, mode: "read", startIn: src.startIn || undefined });
-      const files = [];
-      await walk(dir, src.exts, files, 0);
-      if (!files.length) { toast(`No matching files in “${dir.name}”`); return; }
-      addFiles(src.key, files, dir.name, src.exts);
-      log(`Scanned ${src.label}: ${files.length} file${files.length === 1 ? "" : "s"} from “${dir.name}”`);
-      toast(`Found ${files.length} file${files.length === 1 ? "" : "s"} in ${src.label}`);
-    } catch (e) {
-      if (e && e.name === "AbortError") return;
-      log(`Scan failed for ${src.label}: ${e.name}: ${e.message}`, "bad");
-      toast("Could not read that folder: " + (e.message || e.name));
-    }
-  }
-
-  // Android Chrome over plain HTTP has no showDirectoryPicker, and Android's folder
-  // picker refuses the storage root ("Can't use this folder"), so fall back to a
-  // plain multi-file picker: photo/video sources get the system photo picker.
-  function acceptFor(src) {
-    if (src.key === "camera") return "image/*,video/*";
-    if (src.key === "screenshots") return "image/*";
-    if (src.key === "videos") return "video/*";
-    if (src.exts) return src.exts.map((e) => "." + e).join(",");
+  function acceptForTile(tile) {
+    if (tile === "photos") return "image/*,video/*";
+    if (tile === "files") return "";
     return "";
   }
 
-  function fallbackFolderPick(src) {
+  function openFilePicker(tile, label) {
     const inp = document.createElement("input");
     inp.type = "file";
     inp.multiple = true;
-    const acc = acceptFor(src);
+    const acc = acceptForTile(tile);
     if (acc) inp.accept = acc;
     inp.className = "hidden";
     inp.addEventListener("change", () => {
       const all = [...inp.files];
       if (!all.length) return;
-      const files = all.filter((f) => {
-        if (SKIP_FILES.test(f.name)) return false;
-        if (src.exts && !src.exts.includes(extOf(f.name))) return false;
-        return true;
-      });
-      if (!files.length) { toast("No matching files in that selection"); return; }
-      addFiles(src.key, files, src.label, src.exts);
-      log(`Picked ${src.label}: ${files.length} file${files.length === 1 ? "" : "s"}`);
-      toast(`Found ${files.length} file${files.length === 1 ? "" : "s"} in ${src.label}`);
+      const files = all.filter((f) => !SKIP_FILES.test(f.name));
+      if (!files.length) { toast("No usable files in that selection"); return; }
+      const key = tile === "photos" ? "camera" : "documents";
+      addFiles(key, files, label, null);
+      log(`Picked ${label}: ${files.length} file${files.length === 1 ? "" : "s"}`);
+      toast(`Added ${files.length} file${files.length === 1 ? "" : "s"}`);
     });
     document.body.appendChild(inp);
     inp.click();
   }
 
-  async function pickAnything() {
-    if (!supportsPicker) return fallbackFolderPick({ key: "everything", label: "Everything", exts: null });
+  async function pickTile(tile) {
+    if (state.running) return;
+    if (tile === "photos") { openFilePicker("photos", "Photos & videos"); return; }
+    if (tile === "files") { openFilePicker("files", "Files"); return; }
+    // Folder tile: directory picker when available and not Android (Android's SAF
+    // folder picker refuses most roots); otherwise fall back to a file picker.
+    if (!supportsPicker || isAndroid) { openFilePicker("files", "Folder"); return; }
     try {
       const dir = await window.showDirectoryPicker({ mode: "read" });
       const files = [];
       await walk(dir, null, files, 0);
       if (!files.length) { toast(`No files in “${dir.name}”`); return; }
-      addFiles("custom-" + dir.name, files, dir.name, null);
+      addFiles("folder-" + dir.name, files, dir.name, null);
       log(`Scanned folder “${dir.name}”: ${files.length} file${files.length === 1 ? "" : "s"}`);
-      toast(`Found ${files.length} file${files.length === 1 ? "" : "s"}`);
+      toast(`Added ${files.length} file${files.length === 1 ? "" : "s"} from ${dir.name}`);
     } catch (e) {
       if (e && e.name === "AbortError") return;
       log(`Scan failed: ${e.name}: ${e.message}`, "bad");
+      toast("Could not read that folder: " + (e.message || e.name));
     }
   }
 
-  // ---------- rendering ----------
-  function renderSources() {
-    const wrap = $("sourceChips");
-    wrap.innerHTML = "";
-    for (const src of SOURCES) {
-      const entry = state.picked.get(src.key);
-      const n = entry ? entry.files.length : 0;
-      const el = document.createElement("button");
-      el.className = "chip" + (n ? " on" : "");
-      el.disabled = state.running;
-      el.innerHTML = escapeHtml(src.label) + (n ? `<span class="cnt">${n}</span>` : "");
-      el.title = src.sub;
-      el.addEventListener("click", () => pickSource(src));
-      wrap.appendChild(el);
+  // ---------- rendering (Send card) ----------
+  const lsGet = (k, d) => { try { const v = localStorage.getItem(k); return v == null ? d : v; } catch (e) { return d; } };
+  const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} };
+
+  function allPickedFiles() {
+    const seen = new Set(); const out = [];
+    for (const [key, entry] of state.picked) for (const f of entry.files) {
+      const k = fileKey(f);
+      if (seen.has(k)) continue;
+      seen.add(k); out.push({ file: f, key, entry });
     }
-    for (const [key, entry] of state.picked) {
-      if (SOURCES.some((s) => s.key === key)) continue;
-      const el = document.createElement("button");
-      el.className = "chip on";
-      el.disabled = state.running;
-      el.innerHTML = escapeHtml(entry.label) + `<span class="cnt">${entry.files.length}</span>`;
-      el.title = "Tap to remove";
-      el.addEventListener("click", () => { if (!state.running) { state.picked.delete(key); renderSources(); renderFilters(); renderQueue(); } });
-      wrap.appendChild(el);
+    return out;
+  }
+  function typeCounts() {
+    const counts = { all: 0, photos: 0, videos: 0, documents: 0, pdf: 0 };
+    for (const { file } of allPickedFiles()) {
+      counts.all++;
+      const t = typeOf(file.name);
+      if (t === "photos") counts.photos++;
+      else if (t === "videos") counts.videos++;
+      else if (t === "documents") counts.documents++;
+      if (extOf(file.name) === "pdf") counts.pdf++;
     }
+    return counts;
   }
 
-  function renderFilters() {
-    const wrap = $("typeFilters");
-    wrap.innerHTML = "";
-    for (const tf of TYPE_FILTERS) {
-      const el = document.createElement("button");
-      el.className = "chip" + (state.typeFilter === tf.key ? " on" : "");
-      el.disabled = state.running;
-      el.textContent = tf.label;
-      el.addEventListener("click", () => { if (state.running) return; state.typeFilter = tf.key; renderFilters(); renderQueue(); });
-      wrap.appendChild(el);
+  function renderSendCard() {
+    const picked = allPickedFiles();
+    const q = queuedItems();
+    const counts = typeCounts();
+    // Tiles: counts per source bucket
+    let nPhotos = 0, nFiles = 0, nFolder = 0;
+    for (const { key } of picked) {
+      if (key === "camera" || key === "shared") nPhotos++;
+      else if (key.startsWith("folder-")) nFolder++;
+      else nFiles++;
     }
+    $("cntPhotos").textContent = nPhotos ? String(nPhotos) : "";
+    $("cntFiles").textContent = nFiles ? String(nFiles) : "";
+    $("cntFolder").textContent = nFolder ? String(nFolder) : "";
+    $("tilePhotos").classList.toggle("on", nPhotos > 0);
+    $("tileFiles").classList.toggle("on", nFiles > 0);
+    $("tileFolder").classList.toggle("on", nFolder > 0);
+    document.querySelectorAll("#sendTiles .tile").forEach((t) => { t.disabled = state.running; });
+    // Picked summary row
+    const row = $("pickedRow");
+    if (!picked.length) {
+      row.innerHTML = '<span>Nothing picked yet — choose a tile above.</span>';
+    } else {
+      const totalBytes = picked.reduce((a, x) => a + x.file.size, 0);
+      const shown = q.length !== picked.length ? ` · sending ${q.length} of ${picked.length}` : "";
+      row.innerHTML = `<span><b>${picked.length}</b> file${picked.length === 1 ? "" : "s"} · <b>${fmtSize(totalBytes)}</b>${shown}</span>`
+        + `<button class="linkbtn" id="pvBtn">View</button><button class="linkbtn" id="clearAll">Clear</button>`;
+      $("pvBtn").onclick = () => openPreviewSheet();
+      $("clearAll").onclick = () => { if (state.running) return; state.picked.clear(); renderSendCard(); renderQueue(); $("log").textContent = ""; };
+    }
+    // Types
+    const tf = TYPE_FILTERS.find((t) => t.key === state.typeFilter) || TYPE_FILTERS[0];
+    $("typesLabel").textContent = tf.label;
+    $("typesCount").textContent = state.typeFilter === "all" ? (counts.all ? String(counts.all) : "") : `${q.length}/${picked.length}`;
+    const hint = $("sendHint");
+    if (state.running) hint.textContent = "";
+    else if (!picked.length) hint.textContent = "Pick photos, files or a folder";
+    else if (!q.length) hint.textContent = "No files match the chosen types";
+    else hint.textContent = `${q.length} file${q.length === 1 ? "" : "s"} ready · ${fmtSize(q.reduce((a, x) => a + x.file.size, 0))}`;
   }
+
+  // Back-compat aliases used by existing call sites
+  function renderSources() { renderSendCard(); }
+  function renderFilters() { renderSendCard(); }
 
   function matchTypeFilter(file) {
     const tf = TYPE_FILTERS.find((t) => t.key === state.typeFilter) || TYPE_FILTERS[0];
@@ -917,27 +984,15 @@
         if (seen.has(k)) continue;
         seen.add(k);
         if (!matchTypeFilter(f)) continue;
-        out.push({ file: f, category: key, label: entry.label });
+        out.push({ file: f, category: key === "camera" || key === "shared" ? "camera" : key.startsWith("folder-") ? "folder" : "documents", label: entry.label });
       }
     }
     return out;
   }
 
-  function renderStats() {
-    const counts = { photos: 0, videos: 0, documents: 0, other: 0 };
-    for (const item of queuedItems()) counts[typeOf(item.file.name, item.category)]++;
-    $("cPhotos").textContent = counts.photos;
-    $("cVideos").textContent = counts.videos;
-    $("cDocs").textContent = counts.documents;
-    $("cOther").textContent = counts.other;
-    document.querySelectorAll("#statGrid .cell").forEach((c) => {
-      c.classList.toggle("on", c.dataset.type === state.typeFilter && counts[c.dataset.type] > 0);
-    });
-  }
-
   function renderQueue() {
     const q = queuedItems();
-    renderStats();
+    renderSendCard();
     if (!state.running) {
       state.totalFiles = q.length;
       state.totalBytes = q.reduce((s, x) => s + x.file.size, 0);
@@ -949,9 +1004,9 @@
       $("statSpeed").textContent = "—";
       $("barFill").style.width = "0%";
       renderQueueList();
-      $("nowText").textContent = q.length ? `${q.length} files ready — ${fmtSize(state.totalBytes)}` : "Pick a source above to begin.";
+      $("nowText").textContent = q.length ? `${q.length} file${q.length === 1 ? "" : "s"} ready — ${fmtSize(state.totalBytes)}` : "Pick a tile above to begin.";
       $("startBtn").disabled = q.length === 0;
-      $("startBtn").textContent = q.length ? `Start sync (${q.length})` : "Start sync";
+      $("startBtn").textContent = q.length ? `Send ${q.length} file${q.length === 1 ? "" : "s"}` : "Send";
     }
   }
 
@@ -971,7 +1026,13 @@
     const box = $("fileQueue");
     if (!state.items.length) { box.innerHTML = ""; return; }
     box.innerHTML = "";
-    for (const it of state.items) {
+    state.items.forEach((it, idx) => {
+      // While sending, only show active files plus the last few finished; when
+      // paused or done, show the whole list so cancelled/failed files are visible.
+      const active = it.status === "uploading";
+      const finished = it.status !== "queued";
+      if (state.running && !state.paused && !active && !(finished && idx >= state.items.length - 3)) return;
+      if (!state.running && it.status === "queued") return;
       const row = document.createElement("div");
       row.className = "fq";
       const nm = document.createElement("span");
@@ -986,14 +1047,115 @@
         const st = document.createElement("span");
         st.className = "st up"; st.textContent = `${fmtSize(it.sent)} / ${fmtSize(it.size)}`;
         row.appendChild(st);
+        const x = document.createElement("button");
+        x.className = "xc"; x.textContent = "Cancel"; x.dataset.cancel = String(idx);
+        row.appendChild(x);
       } else {
         const st = document.createElement("span");
-        st.className = "st " + (it.status === "done" ? "ok" : it.status === "failed" ? "bad" : "");
-        st.textContent = it.status === "done" ? "sent" : it.status === "duplicate" ? "already here" : it.status === "failed" ? "failed" : "queued";
+        st.className = "st " + (it.status === "done" ? "ok" : it.status === "failed" || it.status === "cancelled" ? "bad" : "");
+        st.textContent = it.status === "done" ? "sent" : it.status === "duplicate" ? "already here" : it.status === "failed" ? "failed" : it.status === "cancelled" ? "cancelled" : "queued";
         row.appendChild(st);
       }
       box.appendChild(row);
+    });
+    box.querySelectorAll("[data-cancel]").forEach((b) => b.onclick = () => cancelItem(Number(b.dataset.cancel)));
+    const done = state.items.filter((i) => i.status === "done" || i.status === "duplicate" || i.status === "failed" || i.status === "cancelled").length;
+    if (state.items.length > 3) {
+      const more = document.createElement("div");
+      more.className = "meta"; more.style.cssText = "font-size:11px;color:var(--muted)";
+      more.textContent = state.showAllQueue ? "" : `${done} of ${state.items.length} finished · showing active files`;
+      if (more.textContent) box.appendChild(more);
     }
+  }
+
+  // ---------- sheets: preview picked files / choose types ----------
+  function openSheet(title, bodyEl, footEl) {
+    $("sheetTitle").textContent = title;
+    $("sheetBody").innerHTML = "";
+    if (bodyEl) $("sheetBody").appendChild(bodyEl);
+    $("sheetFoot").innerHTML = "";
+    if (footEl) $("sheetFoot").appendChild(footEl);
+    $("sheetBack").hidden = false;
+    $("sheetClose").focus();
+  }
+  function closeSheet() { $("sheetBack").hidden = true; }
+  $("sheetClose").onclick = closeSheet;
+  $("sheetBack").onclick = (e) => { if (e.target === $("sheetBack")) closeSheet(); };
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("sheetBack").hidden) closeSheet(); });
+
+  const previewUrls = [];
+  function revokePreviewUrls() { while (previewUrls.length) { try { URL.revokeObjectURL(previewUrls.pop()); } catch (e) {} } }
+
+  function openPreviewSheet() {
+    const wrap = document.createElement("div");
+    wrap.className = "pvgrid";
+    const picked = allPickedFiles();
+    for (const { file, key } of picked) {
+      const item = document.createElement("div");
+      item.className = "pvitem";
+      const t = typeOf(file.name);
+      if (t === "photos") {
+        const u = URL.createObjectURL(file); previewUrls.push(u);
+        const im = document.createElement("img"); im.src = u; im.alt = ""; im.loading = "lazy";
+        item.appendChild(im);
+      } else if (t === "videos") {
+        const u = URL.createObjectURL(file); previewUrls.push(u);
+        const v = document.createElement("video"); v.src = u; v.muted = true; v.preload = "metadata";
+        item.appendChild(v);
+      } else {
+        const d = document.createElement("div"); d.className = "pvico"; d.innerHTML = ico(file.name);
+        item.appendChild(d);
+      }
+      const nm = document.createElement("span"); nm.className = "nm"; nm.textContent = file.name; item.appendChild(nm);
+      const rm = document.createElement("button"); rm.className = "rm"; rm.textContent = "×"; rm.setAttribute("aria-label", "Remove " + file.name);
+      rm.onclick = () => {
+        const entry = state.picked.get(key);
+        if (!entry) return;
+        entry.files = entry.files.filter((f) => fileKey(f) !== fileKey(file));
+        entry.keys.delete(fileKey(file));
+        if (!entry.files.length) state.picked.delete(key);
+        renderSendCard(); renderQueue();
+        closePreviewSheet(); openPreviewSheet();
+      };
+      item.appendChild(rm);
+      wrap.appendChild(item);
+    }
+    if (!picked.length) { const e2 = document.createElement("div"); e2.className = "empty"; e2.textContent = "Nothing picked."; wrap.appendChild(e2); }
+    const foot = document.createElement("div");
+    foot.style.cssText = "display:flex;gap:8px;flex:1;flex-wrap:wrap";
+    const rmAll = document.createElement("button"); rmAll.className = "btn-ghost"; rmAll.textContent = "Remove all";
+    rmAll.onclick = () => { state.picked.clear(); renderSendCard(); renderQueue(); closePreviewSheet(); openPreviewSheet(); };
+    const doneBtn = document.createElement("button"); doneBtn.className = "btn-go"; doneBtn.textContent = "Done";
+    doneBtn.onclick = closeSheet;
+    foot.append(rmAll, doneBtn);
+    openSheet(`Picked files (${picked.length})`, wrap, foot);
+  }
+  function closePreviewSheet() { revokePreviewUrls(); }
+
+  function openTypesSheet() {
+    const counts = typeCounts();
+    const wrap = document.createElement("div");
+    let sel = state.typeFilter;
+    const rows = TYPE_FILTERS.map((tf) => {
+      const lab = document.createElement("label"); lab.className = "checkrow";
+      const inp = document.createElement("input"); inp.type = "radio"; inp.name = "tf"; inp.value = tf.key; inp.checked = tf.key === sel;
+      inp.onchange = () => { sel = tf.key; };
+      const span = document.createElement("span"); span.textContent = tf.label;
+      const c = document.createElement("span"); c.className = "cntm"; c.textContent = String(counts[tf.key] == null ? counts.all : counts[tf.key]);
+      lab.append(inp, span, c); return lab;
+    });
+    rows.forEach((r) => wrap.appendChild(r));
+    const foot = document.createElement("button"); foot.className = "btn-go"; foot.textContent = "Apply";
+    foot.onclick = () => { state.typeFilter = sel; lsSet("ps_types", sel); renderTypesSheetClose(); };
+    openSheet("Only send these types", wrap, foot);
+    function renderTypesSheetClose() { closeSheet(); renderSendCard(); renderQueue(); }
+  }
+
+  function wireSendCard() {
+    document.querySelectorAll("#sendTiles .tile").forEach((t) => {
+      t.addEventListener("click", () => { if (state.running) return; pickTile(t.dataset.tile); });
+    });
+    $("typesBtn").addEventListener("click", openTypesSheet);
   }
 
   // ---------- transport: gRPC-Web chunked upload with HTTP fallback ----------
@@ -1096,12 +1258,20 @@
     } catch (e) { return ""; }
   }
 
-  async function grpcUploadChunk(m) {
+  function encodeCancelUpload(m) {
+    const parts = [];
+    parts.push(...pbString(1, m.device || ""));
+    parts.push(...pbString(2, m.upload_id || ""));
+    return new Uint8Array(parts);
+  }
+
+  async function grpcUploadChunk(m, signal) {
     const frame = grpcFrame(encodeUploadChunk(m));
     const res = await fetch("/fs.Files/UploadChunk", {
       method: "POST",
       headers: { "content-type": "application/grpc-web+proto", "x-grpc-web": "1" },
       body: frame,
+      signal,
     });
     if (!res.ok) throw new Error("HTTP " + res.status);
     const ver = res.headers.get("x-http-version");
@@ -1110,13 +1280,25 @@
     return decodeUploadReply(new Uint8Array(buf));
   }
 
-  async function httpUploadOne(item) {
+  async function cancelUploadSession(uploadId) {
+    if (!uploadId) return;
+    try {
+      const frame = grpcFrame(encodeCancelUpload({ device: state.device, upload_id: uploadId }));
+      await fetch("/fs.Files/CancelUpload", {
+        method: "POST",
+        headers: { "content-type": "application/grpc-web+proto", "x-grpc-web": "1" },
+        body: frame,
+      });
+    } catch (e) { /* best effort */ }
+  }
+
+  async function httpUploadOne(item, signal) {
     const fd = new FormData();
     fd.append("file", item.file, item.file.name);
     fd.append("category", item.category);
     fd.append("source", item.label);
     fd.append("size", String(item.file.size));
-    const res = await fetch("/api/upload", { method: "POST", body: fd, headers: { "X-Device": encodeURIComponent(state.device) } });
+    const res = await fetch("/api/upload", { method: "POST", body: fd, headers: { "X-Device": encodeURIComponent(state.device) }, signal });
     const body = await res.json().catch(() => null);
     if (!res.ok || !body || !body.ok) throw new Error((body && body.error) || ("HTTP " + res.status));
     if (item.onProgress) item.onProgress(item.file.size);
@@ -1138,15 +1320,16 @@
 
   async function uploadItem(item, useGrpc) {
     if (!useGrpc) {
-      return httpUploadOne(item);
+      return httpUploadOne(item, item.signal);
     }
     const file = item.file;
     const sha = file.size <= HASH_LIMIT ? await sha256Hex(file) : "";
-    const uploadId = "web-" + Math.random().toString(36).slice(2, 10) + "-" + Date.now();
-    let offset = 0;
+    const uploadId = item.uploadId || (item.uploadId = "web-" + Math.random().toString(36).slice(2, 10) + "-" + Date.now());
+    let offset = item.offset || 0;
     let last = null;
     while (offset < file.size) {
       if (state.paused) throw new Error("paused");
+      if (item.aborted) throw new Error("cancelled");
       const end = Math.min(offset + CHUNK, file.size);
       const isFinal = end === file.size;
       const data = new Uint8Array(await file.slice(offset, end).arrayBuffer());
@@ -1159,23 +1342,28 @@
       for (let attempt = 0; attempt < 30 && !replied; attempt++) {
         if (state.paused) throw new Error("paused");
         try {
-          const r = await grpcUploadChunk(msg);
+          const r = await grpcUploadChunk(msg, item.signal);
           if (r.ok) { replied = r; }
           else if (r.received > 0) { replied = { ok: true, done: false, received: r.received }; }
           else {
             // Server lost the session — restart from zero with a fresh id.
+            item.uploadId = null; item.offset = 0;
             return uploadItemFresh(item);
           }
         } catch (e) {
+          if (e && e.name === "AbortError") throw new Error("cancelled");
+          if (item.aborted) throw new Error("cancelled");
+          if (state.paused) throw new Error("paused");
           log(`Retry ${file.name} at ${fmtSize(offset)} (${e.message})`, "bad");
           await sleep(Math.min(500 * Math.pow(2, Math.min(attempt, 5)), 15000));
         }
       }
       if (!replied) throw new Error("upload gave up");
       last = replied;
+      offset = replied.received;
+      item.offset = offset;
       if (item.onProgress) item.onProgress(replied.received);
       if (replied.done) break;
-      offset = replied.received;
     }
     return { ok: true, done: true, duplicate: !!(last && last.duplicate), stored_as: (last && last.stored_as) || "", hash: (last && last.hash) || "" };
   }
@@ -1184,7 +1372,8 @@
     // Same file, new upload id (handles server restarts / session loss).
     const file = item.file;
     const sha = file.size <= HASH_LIMIT ? await sha256Hex(file) : "";
-    const uploadId = "web-" + Math.random().toString(36).slice(2, 10) + "-" + Date.now();
+    const uploadId = item.uploadId = "web-" + Math.random().toString(36).slice(2, 10) + "-" + Date.now();
+    item.offset = 0;
     let offset = 0;
     let last = null;
     while (offset < file.size) {
@@ -1194,9 +1383,12 @@
       let replied = null;
       for (let attempt = 0; attempt < 30 && !replied; attempt++) {
         try {
-          const r = await grpcUploadChunk({ device: state.device, upload_id: uploadId, offset, final: isFinal, category: item.category, source: item.label, name: file.name, mime: mimeFor(file.name), sha256: isFinal ? sha : "", size: file.size, data });
+          const r = await grpcUploadChunk({ device: state.device, upload_id: uploadId, offset, final: isFinal, category: item.category, source: item.label, name: file.name, mime: mimeFor(file.name), sha256: isFinal ? sha : "", size: file.size, data }, item.signal);
           replied = r.ok ? r : { ok: false, done: false, received: r.received || 0 };
         } catch (e) {
+          if (e && e.name === "AbortError") throw new Error("cancelled");
+          if (item.aborted) throw new Error("cancelled");
+          if (state.paused) throw new Error("paused");
           if (attempt === 29) throw e;
           await sleep(Math.min(500 * Math.pow(2, Math.min(attempt, 5)), 15000));
         }
@@ -1259,25 +1451,49 @@
   }
 
   // ---------- sync loop ----------
+  let itemCtl = [];       // per-queue-item control objects (abort, uploadId, offset, aborted)
+  let activeUploads = 0;
+
+  function cancelItem(i) {
+    const qi = state.items[i];
+    const ctl = itemCtl[i];
+    if (!qi || !ctl || qi.status === "done" || qi.status === "duplicate" || qi.status === "cancelled") return;
+    ctl.aborted = true;
+    if (ctl.controller) { try { ctl.controller.abort(); } catch (e) {} }
+    if (ctl.uploadId) cancelUploadSession(ctl.uploadId);
+    qi.status = "cancelled";
+    log(`Cancelled ${qi.name}`, "bad");
+    updateProgress();
+  }
+
   async function startSync() {
     if (state.running) return;
     const queue = queuedItems();
     if (!queue.length) return;
     const useGrpc = !!state.grpcWeb;
+    const resuming = state.paused && state.items.length === queue.length && state.items.some((it) => it.status === "queued" || it.status === "uploading");
+    if (!resuming) {
+      state.items = queue.map((it) => ({ name: it.file.name, size: it.file.size, status: "queued", sent: 0 }));
+      itemCtl = queue.map(() => ({ aborted: false, uploadId: null, offset: 0, controller: null }));
+      state.doneFiles = 0; state.doneBytes = 0; state.skipped = 0; state.failed = 0; state.cancelled = 0;
+      state.totalBytes = queue.reduce((s, x) => s + x.file.size, 0);
+      state.startedAt = Date.now();
+    } else {
+      // Resuming: any item that was mid-upload goes back to the queue and continues
+      // from its saved uploadId/offset — nothing already sent is re-sent.
+      state.items.forEach((qi, i) => { if (qi.status === "uploading") { qi.status = "queued"; if (itemCtl[i]) itemCtl[i].controller = null; } });
+    }
     state.running = true;
     state.paused = false;
-    state.doneFiles = 0; state.doneBytes = 0; state.skipped = 0; state.failed = 0;
     state.totalFiles = queue.length;
-    state.totalBytes = queue.reduce((s, x) => s + x.file.size, 0);
-    state.startedAt = Date.now();
-    state.items = queue.map((it) => ({ name: it.file.name, size: it.file.size, status: "queued", sent: 0 }));
+    state.cancelled = state.cancelled || 0;
     renderQueueList();
     $("startBtn").disabled = true;
-    $("startBtn").textContent = "Syncing…";
+    $("startBtn").textContent = "Sending…";
     $("stopBtn").style.display = "";
     $("stopBtn").textContent = "Pause";
     renderSources(); renderFilters();
-    log(`Sync started: ${queue.length} file${queue.length === 1 ? "" : "s"}, ${fmtSize(state.totalBytes)} via ${useGrpc ? "gRPC-Web" : "HTTP"}`);
+    log(`${resuming ? "Resumed" : "Sync started"}: ${queue.length} file${queue.length === 1 ? "" : "s"}, ${fmtSize(state.totalBytes)} via ${useGrpc ? "gRPC-Web" : "HTTP"}`);
 
     const existing = new Map();
     try {
@@ -1294,44 +1510,59 @@
         if (state.paused) return;
         const i = idx++;
         if (i >= queue.length) return;
-        const item = queue[i];
         const qi = state.items[i];
-        qi.status = "uploading"; qi.sent = 0;
+        if (!qi || qi.status === "done" || qi.status === "duplicate" || qi.status === "cancelled" || qi.status === "failed") continue;
+        const ctl = itemCtl[i];
+        const item = queue[i];
+        qi.status = "uploading"; if (!resuming) qi.sent = 0;
         item.onProgress = (sent) => { qi.sent = sent; };
+        item.signal = (ctl.controller = new AbortController()).signal;
+        item.aborted = false;
+        item.uploadId = ctl.uploadId;
+        item.offset = ctl.offset;
         $("nowText").textContent = `Uploading ${item.file.name} (${fmtSize(item.file.size)})`;
+        activeUploads++;
         updateProgress();
         let res = null, err = null;
         for (let attempt = 0; attempt < 3 && !res; attempt++) {
           try {
-            if (useGrpc && item.file.size <= HASH_LIMIT && window.crypto && crypto.subtle) {
+            if (ctl.aborted) { err = new Error("cancelled"); break; }
+            if (useGrpc && !item.uploadId && item.file.size <= HASH_LIMIT && window.crypto && crypto.subtle) {
               const h = await sha256Hex(item.file);
               if (existing.has(h)) { res = { ok: true, duplicate: true, hash: h }; break; }
             }
             res = await uploadItem(item, useGrpc);
           } catch (e) {
-            if (e.message === "paused") return;
+            ctl.uploadId = item.uploadId; ctl.offset = item.offset;
+            if (e.message === "paused") { qi.status = "queued"; ctl.controller = null; activeUploads--; return; }
+            if (ctl.aborted || e.message === "cancelled") { err = new Error("cancelled"); break; }
             err = e;
             if (useGrpc && attempt === 0 && /HTTP 404|HTTP 405|network/i.test(e.message)) {
               // Fall back to plain HTTP for this file if gRPC-Web is unavailable.
-              try { res = await httpUploadOne(item); err = null; } catch (e2) { err = e2; }
+              try { res = await httpUploadOne(item, item.signal); err = null; } catch (e2) { err = e2; }
             }
             if (!res && attempt < 2) await sleep(800 * (attempt + 1));
           }
         }
+        activeUploads--;
+        ctl.controller = null;
         if (res) {
           if (res.duplicate) { state.skipped++; qi.status = "duplicate"; log(`Skip (already here): ${item.file.name}`); }
           else { qi.status = "done"; log(`✓ ${item.file.name} (${fmtSize(item.file.size)})`, "ok"); }
           if (res.hash) existing.set(res.hash, true);
           state.doneFiles++;
           state.doneBytes += item.file.size;
+          qi.sent = item.file.size;
           updateTransportBadge(useGrpc ? undefined : "http");
           if (i % 4 === 0 || state.doneFiles === state.totalFiles) refreshFiles();
+        } else if (ctl.aborted || (err && err.message === "cancelled")) {
+          qi.status = "cancelled";
+          state.cancelled++;
+          log(`Cancelled ${item.file.name}`, "bad");
         } else {
           state.failed++;
           qi.status = "failed";
           log(`✗ ${item.file.name}: ${err && err.message}`, "bad");
-          state.doneFiles++;
-          state.doneBytes += item.file.size;
         }
         updateProgress();
       }
@@ -1344,14 +1575,19 @@
     $("stopBtn").style.display = "none";
     $("startBtn").disabled = false;
     renderSources(); renderFilters();
-    $("startBtn").textContent = state.paused ? "Resume sync" : (state.failed ? "Retry failed / sync again" : "Sync again");
+    const remaining = state.items.filter((it) => it.status === "queued" || it.status === "uploading").length;
     if (state.paused) {
-      $("nowText").textContent = "Paused — resume when ready.";
+      $("startBtn").textContent = remaining ? `Resume (${remaining} left)` : "Send";
+      $("nowText").textContent = `Paused — ${remaining} file${remaining === 1 ? "" : "s"} left. Resume when ready.`;
       $("transportBadge").textContent = "paused";
     } else {
-      $("nowText").textContent = `Done — ${state.doneFiles - state.failed - state.skipped} new, ${state.skipped} already present, ${state.failed} failed`;
+      $("startBtn").textContent = state.failed || state.cancelled || state.skipped ? "Send again" : "Send";
+      const fresh = state.items.filter((it) => it.status === "done").length;
+      $("nowText").textContent = `Done — ${fresh} sent, ${state.skipped} already present, ${state.cancelled} cancelled, ${state.failed} failed`;
       log($("nowText").textContent, state.failed ? "bad" : "ok");
-      toast(state.failed ? `Finished with ${state.failed} failure(s)` : "Sync complete");
+      if (state.failed) toast(`Finished with ${state.failed} failure${state.failed === 1 ? "" : "s"}`);
+      else if (state.cancelled) toast(`${state.cancelled} cancelled, ${fresh} sent`);
+      else toast("Sync complete");
     }
     refreshFiles();
     updateTransportBadge(useGrpc ? undefined : "http");
@@ -1361,6 +1597,8 @@
     if (!state.running) return;
     state.paused = true;
     $("stopBtn").textContent = "Pausing…";
+    $("stopBtn").disabled = true;
+    setTimeout(() => { $("stopBtn").disabled = false; }, 800);
   }
 
   // ---------- files list ----------
@@ -1768,20 +2006,85 @@
   };
 
   // ---------- wire up ----------
+  // ---------- PWA: service worker + Android share target ----------
+  function registerServiceWorker() {
+    if (!("serviceWorker" in navigator)) return;
+    navigator.serviceWorker.register("/sw.js").then((reg) => {
+      reg.addEventListener("updatefound", () => {
+        const nw = reg.installing;
+        if (!nw) return;
+        nw.addEventListener("statechange", () => {
+          if (nw.state === "installed" && navigator.serviceWorker.controller) toast("New version ready — reopen to update", 4000);
+        });
+      });
+    }).catch(() => {});
+  }
+
+  const SHARE_DB = "photosync-share";
+  const SHARE_LIMIT = 200 * 1024 * 1024;
+  function readSharedFiles() {
+    return new Promise((resolve) => {
+      if (!("indexedDB" in window)) return resolve({ files: [], skipped: 0 });
+      let req;
+      try { req = indexedDB.open(SHARE_DB, 1); } catch (e) { return resolve({ files: [], skipped: 0 }); }
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains("files")) db.createObjectStore("files", { keyPath: "id", autoIncrement: true });
+      };
+      req.onerror = () => resolve({ files: [], skipped: 0 });
+      req.onsuccess = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains("files")) { db.close(); return resolve({ files: [], skipped: 0 }); }
+        const tx = db.transaction("files", "readwrite");
+        const st = tx.objectStore("files");
+        const out = []; let skipped = 0;
+        st.openCursor().onsuccess = (ev) => {
+          const cur = ev.target.result;
+          if (!cur) return;
+          const v = cur.value;
+          if (v.meta === "skipped") skipped += v.skipped || 0;
+          else if (v.blob) {
+            const f = new File([v.blob], v.name || "shared", { type: v.type || "application/octet-stream", lastModified: v.time || Date.now() });
+            out.push(f);
+          }
+          cur.delete();
+          cur.continue();
+        };
+        tx.oncomplete = () => { db.close(); resolve({ files: out, skipped }); };
+        tx.onerror = () => { db.close(); resolve({ files: out, skipped }); };
+      };
+    });
+  }
+
+  let pendingShared = null; // files from the Android Share sheet waiting for login
+  async function consumeShared() {
+    if (state.running) return;
+    const params = new URLSearchParams(location.search);
+    if (params.get("share_unsupported") === "1") {
+      toast("This browser cannot share into Photo Sync — open the app and pick files", 4500);
+      history.replaceState(null, "", "/");
+      return;
+    }
+    if (params.get("shared") !== "1") return;
+    history.replaceState(null, "", "/");
+    const { files, skipped } = await readSharedFiles();
+    if (skipped) toast(`${skipped} shared file(s) over ${fmtSize(SHARE_LIMIT)} skipped`, 4000);
+    if (!files.length) return;
+    if (!state.slug) { pendingShared = files; toast("Log in to send the shared files", 4000); return; }
+    addFiles("camera", files, "Shared", [...IMG, ...VID, "pdf"]);
+    renderSources(); renderFilters(); renderQueue();
+    toast(`Shared ${files.length} file${files.length === 1 ? "" : "s"} ready — tap Send`, 4000);
+  }
+
   function init() {
+    registerServiceWorker();
     $("themeSelect").addEventListener("change", () => applyTheme($("themeSelect").value));
     $("loginBtn").addEventListener("click", doLogin);
     $("tabLogin").addEventListener("click", () => setAuthMode("login"));
     $("tabRegister").addEventListener("click", () => setAuthMode("register"));
     $("pinInput").addEventListener("keydown", (e) => { if (e.key === "Enter") doLogin(); });
     $("deviceInput").addEventListener("keydown", (e) => { if (e.key === "Enter") $("pinInput").focus(); });
-    $("pickMore").addEventListener("click", pickAnything);
-    $("clearAll").addEventListener("click", () => {
-      if (state.running) return;
-      state.picked.clear();
-      renderSources(); renderFilters(); renderQueue();
-      $("log").textContent = "";
-    });
+    wireSendCard();
     $("startBtn").addEventListener("click", startSync);
     $("stopBtn").addEventListener("click", stopSync);
     $("refreshBtn").addEventListener("click", () => { if (filesTab === "dupes") refreshDuplicates(); else if (filesTab === "bin") refreshBin(); else refreshFiles(); });
@@ -1791,6 +2094,9 @@
     $("logoutBtn").addEventListener("click", logout);
 
     setAuthMode("login");
+    const savedType = lsGet("ps_types", "all");
+    if (TYPE_FILTERS.some((t) => t.key === savedType)) state.typeFilter = savedType;
+    renderSendCard();
     detectTransport().then(() => {
       const savedUser = state.device;
       const savedPass = localStorage.getItem("ps_pin");
@@ -1803,9 +2109,9 @@
           body: JSON.stringify({ username: savedUser, password: savedPass }),
         }).then((r) => r.json()).then((j) => {
           if (j.ok) { state.slug = j.slug; enterApp(j.folder); }
-          else { localStorage.removeItem("ps_pin"); }
-        }).catch(() => {});
-      }
+          else { localStorage.removeItem("ps_pin"); consumeShared(); }
+        }).catch(() => { consumeShared(); });
+      } else { consumeShared(); }
     });
   }
 

@@ -30,6 +30,9 @@ All routes are served by the same Salvo router (TCP + QUIC listeners and the opt
 | `POST` | `/fs.Files/CancelUpload` | gRPC / gRPC-Web |
 | `POST` | `/fs.Files/ListFiles` | gRPC / gRPC-Web |
 | `GET` | `/favicon.svg`, `/icon-192.png`, `/icon-512.png`, `/apple-touch-icon.png`, `/photo-editor.js` | static UI assets |
+| `GET` | `/manifest.webmanifest` | PWA manifest (install, share_target) |
+| `GET` | `/sw.js` | Service worker: app-shell cache, offline fallback, share-target handler |
+| `POST` | `/share` | Share-target fallback when no service worker intercepts (303 → `/?share_unsupported=1`) |
 
 gRPC messages: `UploadChunkRequest {device, upload_id, offset, final, category, source, name, mime, sha256, size, data}`,
 `UploadChunkReply {ok, done, duplicate, stored_as, hash, received, error}`; `ListFiles` → files list.

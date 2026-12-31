@@ -89,13 +89,21 @@ Other ways to run:
 1. Open the printed URL (or scan the QR code shown in the desktop app).
 2. **Create account** (username + password) or log in. Every account has its own
    folder on the computer.
-3. Pick a source chip — Camera & Photos, Screenshots, Bluetooth, Downloads,
-   Documents, Videos — or **+ Folder** to walk a folder.
-4. Narrow the selection with **Only show** (All files / Photos / Videos /
-   Documents / PDFs), then press **Start sync**. Progress, speed and per-file
-   status appear live; a dropped connection resumes where it stopped.
+3. Pick a tile: **Photos & videos** (system photo picker on Android/iOS),
+   **Files** (documents and any file), or **Folder** (whole folder, where the
+   browser supports folder picking).
+4. Optionally narrow with **Types** (All files / Photos / Videos / Documents /
+   PDFs — remembered on that device), then press **Send N files**. Progress,
+   speed and per-file rows appear live with a **Cancel** button on active files.
+   Pause stops after the current chunk and **Resume** continues without
+   re-sending anything already uploaded; a dropped connection resumes the same way.
 5. Switch to **Files**, **Duplicates** or **Bin** below to browse what is on the
    computer. Tap a file to open the viewer/editor.
+
+**Install and Share**: the page is a PWA — on Android Chrome use *Add to Home
+screen / Install app*; on Android you can also share photos from the Gallery to
+**Photo Sync** (Share sheet) and they arrive pre-picked in the Send card. On
+iPhone, save to Files and pick with the Files tile.
 
 The **Theme** selector at the top-right switches Paper / Midnight / Ocean /
 Forest / Sunset; the choice is remembered on that device.
