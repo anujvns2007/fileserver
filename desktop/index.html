@@ -182,6 +182,15 @@
   .pill.ok { background: var(--ok-soft); color: var(--ok); }
   .pill.warn { background: var(--warn-soft); color: var(--warn); }
   .empty { color: var(--muted); padding: 16px 4px; }
+  .reellist { display: flex; flex-direction: column; gap: 8px; }
+  .reelcard { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--card-2); }
+  .reelcard .grow { flex: 1; min-width: 180px; }
+  .reelcard .nm { font-weight: 700; overflow-wrap: anywhere; }
+  .reelcard .acts { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .reelsform textarea { width: 100%; min-height: 70px; resize: vertical; font: 12px/1.5 ui-monospace, Menlo, monospace; padding: 8px 10px; border: 1.5px solid var(--field-border); border-radius: 10px; background: var(--field); color: var(--ink); }
+  .reelsform textarea:focus { outline: none; border-color: var(--accent); }
+  .reelsform .chk { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; }
+  .reelsform input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--accent); }
   .tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
   .kindtab { border: 1.5px solid var(--field-border); background: var(--field); border-radius: 10px; padding: 7px 12px; font-size: 12px; font-weight: 650; color: var(--muted); display: inline-flex; align-items: center; gap: 6px; }
   .kindtab .ico { font-size: 12px; }
@@ -367,6 +376,13 @@
         <div class="card"><div class="k">Accounts</div><div class="v" id="accountCount">0</div><div class="s">people sending to this computer</div></div>
         <div class="card"><div class="k">Duplicates found</div><div class="v" id="dupeCount">0</div><div class="s">same photo from another device</div></div>
       </div>
+      <div class="panel" id="reelsOverviewPanel">
+        <div class="panelhead">
+          <h2>Today's reels</h2>
+          <button class="btn sm" id="reelsSettingsBtn" type="button">Manage in Settings → Reels &amp; music</button>
+        </div>
+        <div id="reelsOverviewBox" style="margin-top:10px"><div class="meta">Start the server to see today's reels.</div></div>
+      </div>
       <div class="panel">
         <h2>Accounts</h2>
         <div class="tablewrap" id="accountsWrap"><div id="accountsBox" class="empty">No accounts yet — create one on the phone page.</div></div>
@@ -468,6 +484,34 @@
           <span class="meta" id="quotaUsed"></span>
         </div>
       </div>
+      <div class="panel reelsform" id="reelsPanel">
+        <h2>Reels &amp; music</h2>
+        <div class="meta" style="margin-bottom:10px">Every day the server builds a few themed memory reels from the photos and videos that arrived that day. Play them on the phone, or open one from Today's reels on the Overview.</div>
+        <div class="row">
+          <label class="chk"><input type="checkbox" id="reelsEnabledChk"> Generate daily memory reels</label>
+        </div>
+        <div class="row">
+          <label class="meta" for="reelsPerDaySel">Reels per day</label>
+          <select id="reelsPerDaySel"><option value="3">3</option><option value="2">2</option></select>
+        </div>
+        <div class="row">
+          <label class="chk"><input type="checkbox" id="reelsOnlineMusicChk"> Suggest online music (catalogue)</label>
+        </div>
+        <div class="row">
+          <div class="grow">
+            <label class="meta" for="reelsSourcesTa">Music catalogue URLs (one per line)</label>
+            <textarea id="reelsSourcesTa" rows="3" placeholder="https://example.com/reels-music.json" style="margin-top:4px"></textarea>
+          </div>
+        </div>
+        <div class="row">
+          <label class="chk"><input type="checkbox" id="reelsAutoExportChk"> Automatically export MP4 when ffmpeg is installed</label>
+        </div>
+        <div class="row" style="margin-top:12px">
+          <button class="btn primary sm" id="reelsSaveBtn" type="button">Save</button>
+          <button class="btn sm" id="reelsGenBtn" type="button">Generate now</button>
+          <span class="meta" id="reelsStatusLine" role="status"></span>
+        </div>
+      </div>
       <div class="panel" id="searchPanel">
         <h2>Search &amp; AI</h2>
         <div class="meta" style="margin-bottom:8px">Local semantic search over your photos, videos and documents. Models download on demand and are stored in the models folder — nothing leaves this computer.</div>
@@ -534,6 +578,23 @@
       { id: "fxb1", name: "deleted-1.jpg", size: 91000, device: "alex", deleted_at: "2026-12-28", days_left: 2 },
       { id: "fxb2", name: "old-notes.txt", size: 1200, device: "bob", deleted_at: "2026-12-10", days_left: 9 },
     ];
+    // Preview reels: dated "today" locally so the Overview card list renders in the mock harness.
+    const fxToday = (() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; })();
+    const fxFfmpeg = !/[?&]ffmpeg=0\b/.test(location.search);
+    const fxReels = [
+      { id: `${fxToday}-beach-trip`, date: fxToday, title: "Saturday · Beach trip", subtitle: "3 photos · 1 video", tags: ["beach"], items: [
+        { device: "alex", stored_as: "fix0_sample-1.jpg", name: "sample-1.jpg", kind: "photo", mime: "image/jpeg", size: 180000, added_by: "auto", url: "/api/download/fix0_sample-1.jpg?device=alex&inline=1" },
+        { device: "bob", stored_as: "fix3_sample-4.mp4", name: "sample-4.mp4", kind: "video", mime: "video/mp4", size: 8400000, added_by: "auto", url: "/api/download/fix3_sample-4.mp4?device=bob&inline=1" },
+        { device: "alex", stored_as: "fix6_sample-7.jpg", name: "sample-7.jpg", kind: "photo", mime: "image/jpeg", size: 426000, added_by: "auto", url: "/api/download/fix6_sample-7.jpg?device=alex&inline=1" },
+        { device: "bob", stored_as: "fix9_sample-10.jpg", name: "sample-10.jpg", kind: "photo", mime: "image/jpeg", size: 549000, added_by: "auto", url: "/api/download/fix9_sample-10.jpg?device=bob&inline=1" },
+      ], audio: null, created_at: `${fxToday} 09:12:00`, status: "ready", mp4: null, cover: { device: "alex", stored_as: "fix0_sample-1.jpg" }, mp4_url: null, audio_url: null },
+      { id: `${fxToday}-food`, date: fxToday, title: "Saturday · Food", subtitle: "3 photos", tags: ["food"], items: [
+        { device: "bob", stored_as: "fix1_sample-2.jpg", name: "sample-2.jpg", kind: "photo", mime: "image/jpeg", size: 221000, added_by: "auto", url: "/api/download/fix1_sample-2.jpg?device=bob&inline=1" },
+        { device: "alex", stored_as: "fix4_sample-5.png", name: "sample-5.png", kind: "photo", mime: "image/png", size: 262000, added_by: "auto", url: "/api/download/fix4_sample-5.png?device=alex&inline=1" },
+        { device: "bob", stored_as: "fix2_sample-3.png", name: "sample-3.png", kind: "photo", mime: "image/png", size: 262000, added_by: "auto", url: "/api/download/fix2_sample-3.png?device=bob&inline=1" },
+      ], audio: null, created_at: `${fxToday} 09:12:00`, status: "ready", mp4: null, cover: { device: "bob", stored_as: "fix1_sample-2.jpg" }, mp4_url: null, audio_url: null },
+    ];
+    const fxReelsState = { config: { enabled: true, per_day: 3, allow_online_music: true, music_sources: [], export_mp4_auto: false, tz_offset_hours: null }, generated: `${fxToday} 09:12:00` };
     const fx = (cmd, msg) => {
       if (cmd === "status") return { running: true, url: "https://192-168-1-10.my.local-ip.co", local_url: "http://127.0.0.1:44790", dest: "/Users/preview/PhotoSync", port: 443, cert_dir: "/certs", https: true, version: "0.1.0", free_bytes: 128849018880, autostart: true, cert_not_after: "Jul  3 12:00:00 2027 GMT", accounts: [{ device: "alex", count: 6, bytes: 8790000, folder: "/Users/preview/PhotoSync/devices/alex/files" }, { device: "bob", count: 4, bytes: 8650000, folder: "/Users/preview/PhotoSync/devices/bob/files" }] };
       if (cmd === "admin_files") return { ok: true, items: fxFiles };
@@ -567,6 +628,22 @@
       if (cmd === "search_pick_folder") return { ok: true, path: "/Users/preview/models-existing" };
       if (cmd === "search_external_test") return { ok: true, result: { reachable: true, embed_ok: true, dim: 768 } };
       if (cmd === "choose_models_folder") return { ok: true, path: "/Users/preview/models" };
+      if (cmd === "reels_list") return { ok: true, count: fxReels.length, reels: fxReels };
+      if (cmd === "reels_status") return { ok: true, enabled: fxReelsState.config.enabled, last_generated: fxReelsState.generated, reels_today: fxReels.length, ffmpeg: fxFfmpeg, worker_alive: true, per_day: fxReelsState.config.per_day };
+      if (cmd === "reels_config_get") return { ok: true, config: fxReelsState.config };
+      if (cmd === "reels_config_set") {
+        for (const k of ["enabled", "per_day", "allow_online_music", "music_sources", "export_mp4_auto"]) if (k in msg) fxReelsState.config[k] = msg[k];
+        return { ok: true, config: fxReelsState.config };
+      }
+      if (cmd === "reels_generate") { fxReelsState.generated = new Date().toISOString().slice(0, 19).replace("T", " "); return { ok: true, generated: fxReels.length }; }
+      if (cmd === "reels_export") {
+        const r = fxReels.find((x) => x.id === msg.id);
+        if (!fxFfmpeg) return { ok: false, error: "ffmpeg not installed" };
+        if (!r) return { ok: false, error: "not found" };
+        r.status = "rendering";
+        setTimeout(() => { r.status = "ready"; r.mp4 = "reel.mp4"; }, 900);
+        return { ok: true, status: "rendering" };
+      }
       if (cmd === "copy" || cmd === "open_url") return { ok: true };
       if (cmd === "show_logs") return { ok: true, path: "/Users/preview/Library/Logs/PhotoSync/fileserver.log", log: "[preview] server log tail\nsearch: ready\nfileserver listening on 443" };
       if (cmd === "open_logs_folder") return { ok: true };
@@ -925,7 +1002,8 @@
         } catch (e) { /* server not reachable yet */ }
       } else { state.files = []; state.dupes = []; state.binItems = []; if (searchActive()) { searchResults = null; $("fileSearch").value = ""; $("searchHint").textContent = ""; } }
       await renderOverview(); renderFiles(); renderDupes(); renderBin();
-      if ($("view-settings").classList.contains("on")) { await refreshSearchPanel(); await refreshQuota(); }
+      if (currentView === "overview") await refreshReelsOverview();
+      if ($("view-settings").classList.contains("on")) { await refreshSearchPanel(); await refreshQuota(); await refreshReelsPanel(); }
     } finally { refreshing = false; }
   }
 
@@ -1025,7 +1103,8 @@
     document.querySelectorAll(".view").forEach((s) => s.classList.toggle("on", s.id === "view-" + v));
     const titles = { overview: ["Overview", "Start the server and sync from your phone"], files: ["Files", "Everything received on this computer"], dupes: ["Duplicates", "Same photo or video uploaded more than once"], bin: ["Bin", "Deleted files — kept for 30 days, restorable"], settings: ["Settings", "Storage folder, port and certificates"] };
     $("pageTitle").textContent = titles[v][0]; $("pageSub").textContent = titles[v][1];
-    if (v === "settings") refreshSearchPanel();
+    if (v === "settings") { refreshSearchPanel(); refreshReelsPanel(); }
+    if (v === "overview" && state.running) refreshReelsOverview();
   }
 
   $("nav").addEventListener("click", (e) => { const b = e.target.closest("button[data-view]"); if (b) showView(b.dataset.view); });
@@ -1516,6 +1595,123 @@
   $("micBtn").onclick = () => {
     if (!micSupported()) { toast("Voice search needs the desktop window served over http://127.0.0.1 — start the server first"); return; }
     if (mic.state === "listening") stopMic(true); else if (mic.state === "idle") startMic();
+  };
+
+  // ---------- Today's reels (Overview) + Reels & music (Settings) ----------
+  let reelsAll = [];               // last reels_list payload (reels array, newest first)
+  let reelsStatusData = null;      // last reels_status payload
+  let reelExportPoll = 0;
+  const localToday = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+  const reelExportable = (r) => !!(reelsStatusData && reelsStatusData.ffmpeg) && r.status !== "rendering" && !(r.status === "ready" && r.mp4);
+  const reelExportLabel = (r) => r.status === "rendering" ? "Rendering…" : (r.status === "ready" && r.mp4 ? "MP4 ready" : (r.status === "failed" ? "Retry export" : "Export MP4"));
+
+  async function refreshReelsOverview() {
+    const box = $("reelsOverviewBox");
+    if (!state.running) { box.innerHTML = `<div class="meta">Start the server to see today's reels.</div>`; box._sig = ""; reelsAll = []; reelsStatusData = null; return; }
+    const [rl, rs] = await Promise.all([ipc({ cmd: "reels_list" }), ipc({ cmd: "reels_status" })]);
+    if (rl && rl.ok) reelsAll = rl.reels || [];
+    if (rs && rs.ok) reelsStatusData = rs;
+    const today = localToday();
+    const todays = reelsAll.filter((r) => r.date === today).slice(0, 3);
+    const ffmpeg = !!(reelsStatusData && reelsStatusData.ffmpeg);
+    // Only rewrite the DOM when something visible changed (poll runs every 4 s).
+    const sig = JSON.stringify([todays.map((r) => [r.id, r.status, r.mp4, r.title, r.subtitle, (r.items || []).length]), ffmpeg]);
+    if (box._sig === sig) return;
+    box._sig = sig;
+    if (!todays.length) {
+      box.innerHTML = `<div class="empty" style="padding:4px 0">No reels yet today — they appear automatically as photos and videos arrive.</div>`;
+      return;
+    }
+    box.innerHTML = `<div class="reellist">` + todays.map((r) => {
+      const items = (r.items || []).length;
+      const exportBtn = reelExportable(r)
+        ? `<button class="btn sm" data-reel-export="${esc(r.id)}"${!ffmpeg ? " disabled" : ""}>${esc(reelExportLabel(r))}</button>`
+        : `<span class="meta">${esc(reelExportLabel(r))}</span>`;
+      return `<div class="reelcard" data-reel-id="${esc(r.id)}">
+        <div class="grow"><div class="nm">${esc(r.title || r.id)}</div><div class="meta">${esc(r.subtitle || "")} · ${items} item${items === 1 ? "" : "s"}</div></div>
+        <div class="acts"><button class="btn sm primary" data-reel-open="${esc(r.id)}">Open in browser</button>${exportBtn}</div>
+      </div>`;
+    }).join("") + `</div>` + (!ffmpeg ? `<div class="meta" style="margin-top:8px">MP4 export needs ffmpeg on this computer</div>` : "");
+    box.querySelectorAll("[data-reel-open]").forEach((b) => b.onclick = async (ev) => {
+      if (!state.url) return toast("Start the server first");
+      await ipc({ cmd: "open_url", url: `${state.url}/?reel=${encodeURIComponent(b.dataset.reelOpen)}` });
+    });
+    box.querySelectorAll("[data-reel-export]").forEach((b) => b.onclick = async () => {
+      b.disabled = true; b.textContent = "Starting…";
+      const r = await ipc({ cmd: "reels_export", id: b.dataset.reelExport });
+      if (r && r.ok) {
+        toast("Exporting MP4…", 2500);
+        await refreshReelsOverview();
+        scheduleReelExportPoll();
+      } else {
+        toast("Could not export: " + ((r && r.error) || "unknown"));
+        await refreshReelsOverview();
+      }
+    });
+  }
+  function scheduleReelExportPoll() {
+    if (reelExportPoll) return;
+    let ticks = 0;
+    reelExportPoll = setInterval(async () => {
+      ticks++;
+      const busy = reelsAll.some((r) => r.status === "rendering");
+      if (!busy || ticks > 45 || currentView !== "overview" || !state.running) {
+        clearInterval(reelExportPoll); reelExportPoll = 0;
+        if (busy) await refreshReelsOverview();
+        return;
+      }
+      await refreshReelsOverview();
+    }, 2000);
+  }
+  $("reelsSettingsBtn").onclick = () => showView("settings");
+
+  async function refreshReelsPanel() {
+    const line = $("reelsStatusLine");
+    if (!state.running) { line.textContent = "Start the server to manage reels."; return; }
+    const [cg, rs] = await Promise.all([ipc({ cmd: "reels_config_get" }), ipc({ cmd: "reels_status" })]);
+    if (!cg || !cg.ok) { line.textContent = "Could not load reels settings."; return; }
+    const cfg = cg.config || {};
+    // Don't clobber unsaved edits when the 4 s poll re-reads the config.
+    if (!reelsFormDirty) {
+      $("reelsEnabledChk").checked = !!cfg.enabled;
+      $("reelsPerDaySel").value = String(cfg.per_day === 2 ? 2 : 3);
+      $("reelsOnlineMusicChk").checked = !!cfg.allow_online_music;
+      $("reelsSourcesTa").value = (cfg.music_sources || []).join("\n");
+      $("reelsAutoExportChk").checked = !!cfg.export_mp4_auto;
+    }
+    renderReelsStatusLine(rs);
+  }
+  let reelsFormDirty = false;
+  ["input", "change"].forEach((ev) => $("reelsPanel").addEventListener(ev, () => { reelsFormDirty = true; }));
+  function renderReelsStatusLine(rs) {
+    const line = $("reelsStatusLine");
+    if (!rs || !rs.ok) { line.textContent = ""; return; }
+    const last = rs.last_generated ? String(rs.last_generated).replace("T", " ").slice(0, 16) : "never";
+    line.textContent = `${rs.reels_today || 0} reel(s) today · last generated ${last} · ffmpeg ${rs.ffmpeg ? "detected" : "not installed"} · worker ${rs.worker_alive ? "alive" : "stopped"}`;
+    reelsStatusData = rs;
+  }
+  $("reelsSaveBtn").onclick = async () => {
+    const b = $("reelsSaveBtn"); b.disabled = true;
+    const payload = {
+      enabled: $("reelsEnabledChk").checked,
+      per_day: Number($("reelsPerDaySel").value) === 2 ? 2 : 3,
+      allow_online_music: $("reelsOnlineMusicChk").checked,
+      music_sources: $("reelsSourcesTa").value.split("\n").map((s) => s.trim()).filter(Boolean),
+      export_mp4_auto: $("reelsAutoExportChk").checked,
+    };
+    const r = await ipc({ cmd: "reels_config_set", ...payload });
+    b.disabled = false;
+    if (r && r.ok) reelsFormDirty = false;
+    toast(r && r.ok ? "Reels settings saved" : "Could not save: " + ((r && r.error) || "unknown"));
+    await refreshReelsPanel();
+  };
+  $("reelsGenBtn").onclick = async () => {
+    const b = $("reelsGenBtn"); b.disabled = true; b.textContent = "Generating…";
+    const r = await ipc({ cmd: "reels_generate" });
+    b.disabled = false; b.textContent = "Generate now";
+    toast(r && r.ok ? `Generated ${r.generated || 0} reel(s)` : "Generate failed: " + ((r && r.error) || "unknown"));
+    await refreshReelsPanel();
+    await refreshReelsOverview();
   };
 
   // ---------- Settings: Search & AI card ----------

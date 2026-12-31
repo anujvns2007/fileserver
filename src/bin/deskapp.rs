@@ -430,6 +430,28 @@ fn http_get(_ctx: &Ctx, path: &str) -> String {
         .unwrap_or_default()
 }
 
+fn http_post_json(path: &str, payload: &serde_json::Value) -> String {
+    let tmp = std::env::temp_dir().join(format!("ps-post-{}.json", uuid_like()));
+    let _ = std::fs::write(&tmp, payload.to_string());
+    let out = Command::new("curl")
+        .args([
+            "-s",
+            "-m",
+            "30",
+            "-X",
+            "POST",
+            "-H",
+            "content-type: application/json",
+            "--data-binary",
+            &format!("@{}", tmp.display()),
+            &format!("http://127.0.0.1:44790{}", path),
+        ])
+        .output();
+    let _ = std::fs::remove_file(&tmp);
+    out.map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+        .unwrap_or_default()
+}
+
 fn uuid_like() -> String {
     use std::time::{SystemTime, UNIX_EPOCH};
     let n = SystemTime::now()
@@ -583,6 +605,69 @@ fn handle_ipc(ctx: &Ctx, body: &str) -> (String, String) {
                 .unwrap_or_default();
             serde_json::from_str(&body)
                 .unwrap_or_else(|_| serde_json::json!({"ok": false, "error": "quota save failed"}))
+        }
+        "reels_list" => {
+            let body = http_get(ctx, "/api/reels?all=1&limit=30");
+            serde_json::from_str(&body)
+                .unwrap_or_else(|_| serde_json::json!({"ok": false, "reels": []}))
+        }
+        "reels_status" => {
+            let body = http_get(ctx, "/api/reels/status");
+            serde_json::from_str(&body).unwrap_or_else(|_| serde_json::json!({"ok": false}))
+        }
+        "reels_generate" => {
+            let body = http_post_json("/api/reels/generate", &serde_json::json!({}));
+            serde_json::from_str(&body)
+                .unwrap_or_else(|_| serde_json::json!({"ok": false, "error": "generation failed"}))
+        }
+        "reels_config_get" => {
+            let body = http_get(ctx, "/api/admin/reels/config");
+            serde_json::from_str(&body).unwrap_or_else(|_| serde_json::json!({"ok": false}))
+        }
+        "reels_config_set" => {
+            // Partial update: forward only the keys the UI edits.
+            let mut payload = serde_json::Map::new();
+            for k in [
+                "enabled",
+                "per_day",
+                "allow_online_music",
+                "music_sources",
+                "export_mp4_auto",
+            ] {
+                if let Some(x) = v.get(k) {
+                    payload.insert(k.into(), x.clone());
+                }
+            }
+            let body = http_post_json(
+                "/api/admin/reels/config",
+                &serde_json::Value::Object(payload),
+            );
+            serde_json::from_str(&body).unwrap_or_else(
+                |_| serde_json::json!({"ok": false, "error": "reels config save failed"}),
+            )
+        }
+        "reels_export" => {
+            let id = v["id"].as_str().unwrap_or("");
+            if id.is_empty() || id.contains('/') || id.contains('\\') || id.contains("..") {
+                serde_json::json!({"ok": false, "error": "not found"})
+            } else {
+                let enc: String = id
+                    .bytes()
+                    .map(|b| {
+                        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+                            (b as char).to_string()
+                        } else {
+                            format!("%{:02X}", b)
+                        }
+                    })
+                    .collect();
+                let body = http_post_json(
+                    &format!("/api/reels/{}/export", enc),
+                    &serde_json::json!({}),
+                );
+                serde_json::from_str(&body)
+                    .unwrap_or_else(|_| serde_json::json!({"ok": false, "error": "export failed"}))
+            }
         }
         "bin_list" => {
             let body = http_get(ctx, "/api/bin");
