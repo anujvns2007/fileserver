@@ -2620,6 +2620,12 @@
     if (audioUnlocked) return;
     audioUnlocked = true;
     $("reelHint").hidden = true;
+    // Videos start muted (mobile autoplay rule); the first gesture unmutes the current one.
+    const v = reelPlayer.videoEl;
+    if (v && !reelPlayer.muted) {
+      v.muted = false;
+      if (!reelPlayer.paused && !reelPlayer.hold && v.paused) { const p = v.play(); if (p && p.catch) p.catch(() => {}); }
+    }
     startReelAudio();
   }
   function buildReelAudio() {
@@ -2665,7 +2671,8 @@
     reelPlayer.barElapsed = 0; reelPlayer.barDur = it.kind === "video" ? VIDEO_CAP_S * 1000 : PHOTO_MS;
     if (it.kind === "video") {
       const v = reelItemMedia(it);
-      v.muted = false; v.volume = 1;
+      // Muted until a user gesture (audioUnlocked) so mobile autoplay/play() is not rejected.
+      v.muted = !audioUnlocked; v.volume = 1;
       reelPlayer.videoEl = v;
       stage.appendChild(v);
       const capAt = VIDEO_CAP_S;
@@ -2702,7 +2709,6 @@
     if (next >= n) { closeReel(); return; }
     if (next < 0) next = 0;
     reelPlayer.idx = next;
-    if (reelPlayer.audioEl && delta > 0 && reelPlayer.idx >= n) { /* closeReel handles */ }
     showReelItem();
   }
 
@@ -2808,13 +2814,17 @@
   async function saveAllReelItems() {
     const reel = reelPlayer.reel; if (!reel) return;
     unlockReelAudio();
-    const items = reel.items || [];
+    const total = (reel.items || []).length;
+    const keys = (reel.items || []).map((x) => x.device + "|" + x.stored_as);
     reelPlayer.saveAllCancel = false;
-    for (let i = 0; i < items.length; i++) {
+    for (let i = 0; i < keys.length; i++) {
       if (reelPlayer.saveAllCancel || !reelPlayer.active || reelPlayer.reel !== reel) break;
-      toast(`Saving ${i + 1} of ${items.length}…`, 1200);
-      saveReelItem(items[i], reel.id);
-      if (i < items.length - 1) await new Promise((r) => setTimeout(r, 1000));
+      // re-read each time: a Remove mid-loop must not download the removed item
+      const it = (reel.items || []).find((x) => x.device + "|" + x.stored_as === keys[i]);
+      if (!it) continue;
+      toast(`Saving ${i + 1} of ${total}…`, 1200);
+      saveReelItem(it, reel.id);
+      if (i < keys.length - 1) await new Promise((r) => setTimeout(r, 1000));
     }
     if (reelPlayer.reel === reel) toast("Save all started", 2000);
   }
@@ -2831,11 +2841,10 @@
     if (!reel || !it) return;
     unlockReelAudio();
     if (reelRemoveConfirm) {
-      reelRemoveConfirm = false; // asked once per session
       if (!confirm("Remove from this reel? It won't show in future reels.")) return;
+      reelRemoveConfirm = false; // asked once per session, counted only once accepted
     }
     const idx = reelPlayer.idx;
-    const snapshot = reel.items.slice();
     try {
       const r = await fetch(`/api/reels/${safeReelId(reel.id)}/remove`, { method: "POST", headers: reelHeaders({ "Content-Type": "application/json" }), body: JSON.stringify({ device: it.device, stored_as: it.stored_as }) });
       const j = await r.json().catch(() => ({}));
@@ -3029,10 +3038,10 @@
         return;
       }
       if (moved || dt > 700) return;
-      // tap: a video item toggles sound if music is playing; otherwise thirds navigate
+      // tap: the first tap on a video unlocks sound; later taps toggle the video's sound if music is playing
       if (reelPlayer.videoEl) {
+        if (!audioUnlocked) { unlockReelAudio(); return; }
         const hasMusic = !!(reelPlayer.reel && reelPlayer.reel.audio && reelPlayer.audioEl);
-        if (hasMusic && !audioUnlocked) { unlockReelAudio(); setReelAudioVolume(); return; }
         if (hasMusic) {
           reelPlayer.muted = !reelPlayer.muted;
           reelPlayer.videoEl.muted = reelPlayer.muted;
