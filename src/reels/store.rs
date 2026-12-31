@@ -200,6 +200,11 @@ impl ReelStore {
                 at,
             });
         }
+        // A rendered reel.mp4 no longer matches the reel's items: drop it
+        // (a "rendering" export is left to finish and republish).
+        if reel.mp4.take().is_some() && reel.status == "ready" {
+            self.remove_reel_dir(id);
+        }
         let out = reel.clone();
         self.save_memory(&mem);
         self.save_index(&idx);
@@ -235,6 +240,9 @@ impl ReelStore {
                 reel.items.push(it);
                 added = true;
             }
+        }
+        if added && reel.mp4.take().is_some() && reel.status == "ready" {
+            self.remove_reel_dir(id);
         }
         let out = reel.clone();
         if added {
@@ -830,6 +838,30 @@ mod tests {
         let g = s.get("2026-12-31-beach").unwrap();
         assert_eq!(g.status, "ready");
         assert_eq!(g.mp4.as_deref(), Some("reel.mp4"));
+    }
+
+    #[test]
+    fn remove_item_clears_rendered_mp4() {
+        let (td, s) = store();
+        let r = reel(
+            "2026-12-31-beach",
+            "2026-12-31",
+            vec![item("alex", "a1"), item("alex", "a2")],
+        );
+        s.upsert(r);
+        let dir = td.path().join("reels").join("2026-12-31-beach");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("reel.mp4"), b"x").unwrap();
+        s.set_status("2026-12-31-beach", "ready", Some("reel.mp4".into()));
+        let removed = s.remove_item("2026-12-31-beach", "alex", "a1").unwrap();
+        assert!(removed.mp4.is_none());
+        assert!(!dir.exists());
+        // rendering reels keep their work dir until they finish
+        s.set_status("2026-12-31-beach", "rendering", None);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("reel.mp4.tmp"), b"x").unwrap();
+        s.remove_item("2026-12-31-beach", "alex", "a2").unwrap();
+        assert!(dir.exists());
     }
 
     #[test]
