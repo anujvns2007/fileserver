@@ -362,6 +362,9 @@
   .bulkbar .btn-ghost { padding: 7px 11px; font-size: 12px; min-height: 36px; }
   .filehead .selchk { width: 22px; height: 22px; accent-color: var(--accent); flex: none; }
   .librow { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
+  .iconbtn.mic-listen { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+  .badge-s { display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 999px; background: var(--accent-soft, #fff2ec); color: var(--accent); font-size: 11px; font-weight: 700; white-space: nowrap; vertical-align: 1px; }
+  .snippet { font-size: 12px; color: var(--muted); margin-top: 2px; overflow-wrap: anywhere; }
   .librow input[type=search] { flex: 1; min-width: 0; background: var(--field); padding: 9px 12px; border: 1.5px solid var(--field-border); border-radius: 10px; font: inherit; font-size: 13px; background: var(--card); color: var(--ink); min-height: 40px; }
   .librow select { background: var(--field); padding: 9px 8px; border: 1.5px solid var(--field-border); border-radius: 10px; font: inherit; font-size: 12px; background: var(--card); color: var(--ink); min-height: 40px; }
   .mfilters { display: flex; gap: 6px; overflow-x: auto; padding: 2px 0 6px; scrollbar-width: none; }
@@ -580,7 +583,8 @@
     <div class="mfilters" id="mKindFilters"></div>
     <div class="mfilters" id="mUserFilters"></div>
     <div class="librow" id="libTools">
-      <input type="search" id="mSearch" placeholder="Search files…" aria-label="Search files">
+      <input type="search" id="mSearch" placeholder="Search by meaning or voice…" aria-label="Search files">
+      <button class="iconbtn" id="mMicBtn" type="button" aria-label="Voice search" title="Voice search">🎤</button>
       <select id="mSort" aria-label="Sort files">
         <option value="newest">Newest</option>
         <option value="oldest">Oldest</option>
@@ -589,6 +593,7 @@
       </select>
       <button class="iconbtn" id="mSelectBtn" aria-label="Select files" title="Select">☑</button>
     </div>
+    <div class="meta" id="mSearchHint" role="status" aria-live="polite" style="margin:2px 2px 8px;min-height:16px"></div>
     <div class="bulkbar" id="bulkBar">
       <span class="grow" id="bulkCount">0 selected</span>
       <button class="btn-ghost" id="bulkCancel">Cancel</button>
@@ -1840,9 +1845,194 @@
     }
   }
 
+  // ---------- AI search (semantic + voice) ----------
+  let mSearchResults = null;   // null = normal list; array = semantic results
+  let mSearchMode = "";
+  let mSearchMissing = [];
+  let mSearchSeq = 0;
+  let mSearchTimer = null;
+  function semanticsOn() { return mSearchResults !== null; }
+  function mSearchKindParam() { return mKind || "all"; }
+  async function runSearch(query) {
+    const q = (query || "").trim();
+    const seq = ++mSearchSeq;
+    if (!q) { mSearchResults = null; mSearchMode = ""; mSearchMissing = []; $("mSearchHint").textContent = ""; refreshFiles(); return; }
+    $("mSearchHint").textContent = "Searching…";
+    try {
+      const r = await fetch(`/api/search?q=${encodeURIComponent(q)}&all=1&kind=${encodeURIComponent(mSearchKindParam())}&limit=50&_=${Date.now()}`, { cache: "no-store" });
+      if (seq !== mSearchSeq) return;
+      const j = await r.json();
+      if (!j.ok) throw new Error(j.error || "search failed");
+      if (j.mode === "disabled") { mSearchResults = null; $("mSearchHint").textContent = "Search is disabled on the computer."; refreshFiles(); return; }
+      mSearchResults = j.results || [];
+      mSearchMode = j.mode || "";
+      mSearchMissing = j.models_missing || [];
+      let rows = mSearchResults;
+      if (mUser !== "all") rows = rows.filter((it) => it.device === mUser);
+      const n = rows.length;
+      let hint = n + (n === 1 ? " result" : " results");
+      if (mSearchMode === "filename") hint += " · file name only";
+      else if (mSearchMode === "hybrid") hint += " · meaning + name";
+      if (mSearchMissing.includes("embed") && mSearchMode !== "hybrid") hint += " — search limited to file names; ask the owner to install AI models.";
+      $("mSearchHint").textContent = hint;
+      renderSearchResults(rows);
+    } catch (e) {
+      if (seq === mSearchSeq) { $("mSearchHint").textContent = "Search failed: " + e.message; }
+    }
+  }
+  function renderSearchResults(rows) {
+    const box = $("files");
+    box.innerHTML = "";
+    if (!rows.length) {
+      box.innerHTML = `<div class="empty">No matches${mSearchMissing.includes("embed") ? " — search is limited to file names until AI models are installed on the computer" : ""}.</div>`;
+      return;
+    }
+    for (const it of rows) {
+      const dev = it.device || state.slug || state.device;
+      const row = document.createElement("div");
+      row.className = "filehead";
+      const th = document.createElement("div");
+      th.className = "thumb";
+      if (isViewImg(it.name)) {
+        const im = document.createElement("img");
+        im.src = fileUrl(it, dev); im.alt = ""; im.loading = "lazy";
+        th.appendChild(im);
+      } else {
+        th.innerHTML = ico(it.name);
+        th.style.color = "var(--accent)";
+      }
+      const mid = document.createElement("div");
+      mid.className = "grow";
+      const nm = document.createElement("div");
+      nm.className = "nm";
+      nm.textContent = it.name;
+      for (const b of (it.badges || [])) {
+        const badge = document.createElement("span");
+        badge.className = "badge-s"; badge.textContent = b;
+        nm.appendChild(badge);
+      }
+      const meta = document.createElement("div");
+      meta.className = "meta"; meta.textContent = `${fmtSize(it.size)} · ${dev}${it.chunk_ts ? " · spoken " + fmtClock(it.chunk_ts[0]) + "–" + fmtClock(it.chunk_ts[1]) : ""}`;
+      mid.append(nm, meta);
+      if (it.snippet && it.snippet !== it.name) {
+        const sn = document.createElement("div");
+        sn.className = "snippet"; sn.textContent = it.snippet;
+        mid.appendChild(sn);
+      }
+      row.append(th, mid);
+      row.onclick = () => openFileViewer({ ...it, device: dev });
+      box.appendChild(row);
+    }
+  }
+  function fmtClock(sec) { const s = Math.max(0, sec || 0); return Math.floor(s / 60) + ":" + String(Math.floor(s % 60)).padStart(2, "0"); }
+
+  // Voice capture: WebAudio -> 16 kHz mono 16-bit WAV -> POST /api/search/voice
+  function encodeWav16k(samples) {
+    const len = samples.length;
+    const buf = new ArrayBuffer(44 + len * 2);
+    const dv = new DataView(buf);
+    const w = (o, str) => { for (let i = 0; i < str.length; i++) dv.setUint8(o + i, str.charCodeAt(i)); };
+    w(0, "RIFF"); dv.setUint32(4, 36 + len * 2, true); w(8, "WAVE");
+    w(12, "fmt "); dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
+    dv.setUint32(24, 16000, true); dv.setUint32(28, 32000, true); dv.setUint16(32, 2, true); dv.setUint16(34, 16, true);
+    w(36, "data"); dv.setUint32(40, len * 2, true);
+    for (let i = 0; i < len; i++) dv.setInt16(44 + i * 2, Math.max(-1, Math.min(1, samples[i])) * 32767, true);
+    return new Uint8Array(buf);
+  }
+  function to16kMono(input, ctxRate) {
+    const ratio = ctxRate / 16000;
+    const outLen = Math.floor(input.length / ratio);
+    const out = new Float32Array(outLen);
+    for (let i = 0; i < outLen; i++) {
+      const pos = i * ratio; const p0 = Math.floor(pos); const frac = pos - p0;
+      const a = input[p0] || 0; const b = input[p0 + 1] || a;
+      out[i] = a + (b - a) * frac;
+    }
+    return out;
+  }
+  const mMic = { stream: null, ctx: null, src: null, proc: null, chunks: [], state: "idle", timer: null, startedAt: 0 };
+  function mMicSupported() { return !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && (window.AudioContext || window.webkitAudioContext)); }
+  function renderMMic() {
+    const b = $("mMicBtn");
+    if (!mMicSupported()) { b.style.display = "none"; return; }
+    b.classList.toggle("mic-listen", mMic.state === "listening");
+    b.disabled = mMic.state === "transcribing";
+    b.textContent = mMic.state === "listening" ? "⏹" : "🎤";
+    b.setAttribute("aria-label", mMic.state === "listening" ? "Stop voice search" : "Voice search");
+  }
+  async function startMMic() {
+    try {
+      mMic.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+    } catch (e) { toast("Microphone unavailable"); return; }
+    const AC = window.AudioContext || window.webkitAudioContext;
+    mMic.ctx = new AC();
+    mMic.src = mMic.ctx.createMediaStreamSource(mMic.stream);
+    mMic.proc = mMic.ctx.createScriptProcessor(4096, 1, 1);
+    mMic.chunks = [];
+    mMic.proc.onaudioprocess = (ev) => { if (mMic.state !== "listening") return; mMic.chunks.push(new Float32Array(ev.inputBuffer.getChannelData(0))); };
+    mMic.src.connect(mMic.proc);
+    mMic.proc.connect(mMic.ctx.destination);
+    mMic.state = "listening";
+    mMic.startedAt = Date.now();
+    renderMMic();
+    $("mSearchHint").textContent = "Listening… 0:00";
+    mMic.timer = setInterval(() => {
+      const s = Math.floor((Date.now() - mMic.startedAt) / 1000);
+      $("mSearchHint").textContent = "Listening… " + fmtClock(s) + " — tap ⏹ to search";
+      if (s >= 30) stopMMic(true);
+    }, 250);
+  }
+  async function stopMMic(send) {
+    if (mMic.state !== "listening") return;
+    mMic.state = "transcribing";
+    clearInterval(mMic.timer);
+    renderMMic();
+    try { mMic.proc.disconnect(); mMic.src.disconnect(); } catch (e) {}
+    const rate = mMic.ctx.sampleRate;
+    try { mMic.stream.getTracks().forEach((t) => t.stop()); } catch (e) {}
+    try { mMic.ctx.close(); } catch (e) {}
+    const chunks = mMic.chunks; mMic.chunks = [];
+    if (!send) { mMic.state = "idle"; renderMMic(); $("mSearchHint").textContent = ""; return; }
+    const total = chunks.reduce((n, c) => n + c.length, 0);
+    const merged = new Float32Array(total);
+    let off = 0; for (const c of chunks) { merged.set(c, off); off += c.length; }
+    const pcm = to16kMono(merged, rate);
+    if (pcm.length < 1600) { mMic.state = "idle"; renderMMic(); toast("Didn't catch that — try again."); $("mSearchHint").textContent = ""; return; }
+    const wav = encodeWav16k(pcm);
+    if (wav.length > 2 * 1024 * 1024) { mMic.state = "idle"; renderMMic(); toast("Recording too long — keep it under 30 seconds"); return; }
+    $("mSearchHint").textContent = "Transcribing…";
+    try {
+      const r = await fetch(`/api/search/voice?all=1&kind=${encodeURIComponent(mSearchKindParam())}`, { method: "POST", headers: { "content-type": "audio/wav" }, body: wav });
+      const j = await r.json();
+      mMic.state = "idle";
+      renderMMic();
+      if (!j.ok) { $("mSearchHint").textContent = ""; toast(j.error || "Voice search failed"); return; }
+      const tr = (j.transcript || "").trim();
+      if (!tr) { $("mSearchHint").textContent = ""; toast("Didn't catch that — try again."); return; }
+      $("mSearch").value = tr;
+      mQuery = tr;
+      mSearchResults = j.results || [];
+      mSearchMode = j.mode || "";
+      mSearchMissing = j.models_missing || [];
+      let rows = mSearchResults;
+      if (mUser !== "all") rows = rows.filter((it) => it.device === mUser);
+      $("mSearchHint").textContent = "“" + tr + "” · " + rows.length + (rows.length === 1 ? " result" : " results");
+      renderSearchResults(rows);
+    } catch (e) {
+      mMic.state = "idle";
+      renderMMic();
+      $("mSearchHint").textContent = "";
+      toast("Voice search failed");
+    }
+  }
+  $("mMicBtn").onclick = () => { if (mMic.state === "listening") stopMMic(true); else if (mMic.state === "idle") startMMic(); };
+  renderMMic();
+
   async function refreshFiles() {
     if (filesTab === "dupes") { return refreshDuplicates(); }
     if (filesTab === "bin") { return refreshBin(); }
+    if (mQuery.trim()) { return runSearch(mQuery); }
+    mSearchResults = null;
     const box = $("files");
     refreshBinBadge();
     fetch("/api/duplicates").then((r) => r.json()).then((d) => {
@@ -1985,7 +2175,13 @@
     } catch (e) { setOffline(true); }
   }
   setInterval(() => { if (document.visibilityState === "visible" && !$("login").offsetParent) checkHealth(); }, 15000);
-  $("mSearch").addEventListener("input", () => { mQuery = $("mSearch").value; mShown = 100; refreshFiles(); });
+  $("mSearch").addEventListener("input", () => {
+    mQuery = $("mSearch").value; mShown = 100;
+    clearTimeout(mSearchTimer);
+    if (filesTab === "files") {
+      mSearchTimer = setTimeout(() => { if (mQuery.trim()) runSearch(mQuery); else refreshFiles(); }, 300);
+    } else refreshFiles();
+  });
   $("mSort").addEventListener("change", () => { mSort = $("mSort").value; mShown = 100; refreshFiles(); });
   $("mSelectBtn").onclick = () => { if (filesTab !== "files") setFilesTab("files"); selectMode = !selectMode; if (!selectMode) selected.clear(); refreshFiles(); };
   $("bulkCancel").onclick = () => { exitSelect(); refreshFiles(); };
