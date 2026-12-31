@@ -347,8 +347,15 @@ impl ReelsEngine {
                 .cloned()
                 .collect();
             let chosen = if fresh.len() >= 4 { fresh } else { kept };
+            let saved = self.rstore.saved_counts();
             let mut day_ids: Vec<String> = Vec::new();
-            for d in split_themes(&day, &chosen, &tags_for, cfg.per_day, MAX_ITEMS) {
+            for mut d in split_themes(&day, &chosen, &tags_for, cfg.per_day, MAX_ITEMS) {
+                // R14: saved items move to the front of the reel (highest count first, then
+                // original order); the chosen set is unchanged.
+                d.items.sort_by(|a, b| {
+                    let count = |m: &DayMedia| saved.get(&m.entry.hash).copied().unwrap_or(0);
+                    count(b).cmp(&count(a))
+                });
                 let n_photos = d
                     .items
                     .iter()
@@ -668,6 +675,37 @@ mod tests {
             status: "ready".into(),
             mp4: None,
         }
+    }
+
+    #[test]
+    fn saved_item_moves_to_front_on_regeneration() {
+        let (_td, store, eng, slug) = engine();
+        record_photos(&store, &slug, 5);
+        let today = local_today();
+        assert_eq!(eng.generate_once(&today), 1);
+        let r0 = eng.reels_store().list(None).remove(0);
+        let originally_first = r0.items[0].stored_as.clone();
+        // Pick an item that was not first; save it 3 times (R14).
+        let target = r0
+            .items
+            .iter()
+            .find(|it| it.stored_as != originally_first)
+            .unwrap()
+            .clone();
+        let hash = store
+            .list(&slug)
+            .into_iter()
+            .find(|e| e.stored_as == target.stored_as)
+            .unwrap()
+            .hash;
+        eng.reels_store().record_save(&hash);
+        eng.reels_store().record_save(&hash);
+        eng.reels_store().record_save(&hash);
+        assert_eq!(eng.generate_once(&today), 1);
+        let r1 = eng.reels_store().get(&r0.id).unwrap();
+        assert_eq!(r1.items.len(), 5);
+        assert_eq!(r1.items[0].stored_as, target.stored_as);
+        assert!(r1.items.iter().any(|it| it.stored_as == originally_first));
     }
 
     #[test]

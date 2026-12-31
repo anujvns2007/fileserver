@@ -35,7 +35,7 @@ All routes are served by the same Salvo router (TCP + QUIC listeners and the opt
 | `POST` | `/api/search/reindex` | loopback-only: clear the index and re-enqueue every file |
 | `GET` | `/api/reels` | `?device=&all=1&limit=30` — today's + recent (30-day window) reels over the shared family library; `device=<slug>` narrows items to one account; stale (binned/deleted) items are dropped at serve time; each item carries `url` (`/api/download/<stored_as>?device=<slug>&inline=1`) |
 | `GET` | `/api/reels/{id}` | one reel (`?device=&all=1`): items, `audio_url`, `mp4_url` when exported |
-| `POST` | `/api/reels/{id}/save` | `{device, hash, stored_as}` fire-and-forget save event (boosts the item in later reels) |
+| `POST` | `/api/reels/{id}/save` | `{device, hash, stored_as}` fire-and-forget save event; saved items are moved to the front of the reel on the next generation (count desc) |
 | `POST` | `/api/reels/{id}/remove` | `{device, stored_as}` — drops the item from this reel and hides it from reels for 90 days; library file untouched |
 | `POST` | `/api/reels/{id}/restore` | Undo a removal: `{device, stored_as, item?}` |
 | `GET`/`POST` | `/api/reels/{id}/audio` | POST `{source:"library"\|"online"\|"none", sha?/stored_as?, track_id?}` picks music (online = server-side download into `<reels>/audio/`); GET serves the picked track with Range/206 |

@@ -234,6 +234,11 @@ impl ReelStore {
         self.save_memory(&mem);
     }
 
+    /// Snapshot of saved counts by hash (`memory.saved`).
+    pub fn saved_counts(&self) -> std::collections::HashMap<String, u32> {
+        lock(&self.memory).saved.clone()
+    }
+
     pub fn is_removed(&self, device: &str, stored_as: &str, now: NaiveDateTime) -> bool {
         let mem = lock(&self.memory);
         removed_recent(&mem, device, stored_as, now.date())
@@ -510,6 +515,19 @@ mod tests {
         let mem = read_memory(&td);
         assert_eq!(mem["saved"]["hash1"], 2);
         assert_eq!(mem["saved"]["hash2"], 1);
+    }
+
+    #[test]
+    fn saved_counts_returns_snapshot() {
+        let (_td, s) = store();
+        assert!(s.saved_counts().is_empty());
+        s.record_save("h1");
+        s.record_save("h1");
+        s.record_save("h2");
+        let counts = s.saved_counts();
+        assert_eq!(counts.get("h1").copied(), Some(2));
+        assert_eq!(counts.get("h2").copied(), Some(1));
+        assert_eq!(counts.len(), 2);
     }
 
     #[test]
