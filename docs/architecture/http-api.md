@@ -22,6 +22,13 @@ All routes are served by the same Salvo router (TCP + QUIC listeners and the opt
 | `GET` | `/api/duplicates` | grouped duplicate report |
 | `GET` | `/api/accounts` | loopback-only account summary |
 | `GET` | `/api/server/info` | loopback-only server info + accounts |
+| `GET` | `/api/search` | `?q=&device=&all=1&kind=all\|photos\|videos\|documents\|audio&limit=` — semantic + lexical search (`mode`: `hybrid`/`lexical`/`filename`) |
+| `POST` | `/api/search/voice` | `?device=&all=1&kind=` — `audio/wav` body (≤ 2 MB) → `{transcript, results, mode}` |
+| `GET` | `/api/search/status` | public: model states (`ready`/`missing`/`invalid`/`downloading`) + index counts |
+| `GET` | `/api/search/models` | loopback-only: model manifest, installed state, progress, models folder, owned flag |
+| `POST` | `/api/search/models/{id}/download` | loopback-only: start a model download (embed/rerank/asr) |
+| `DELETE` | `/api/search/models/{id}` | loopback-only: remove a model (default models folder only) |
+| `POST` | `/api/search/reindex` | loopback-only: clear the index and re-enqueue every file |
 | `GET` | `/api/admin/files` | loopback-only all files (desktop) |
 | `POST` | `/api/admin/save` | loopback-only base64 save (edited copies) |
 | `POST` | `/api/admin/import` | loopback-only streaming import (drag-drop, Add files) |

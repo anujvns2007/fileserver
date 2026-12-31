@@ -31,6 +31,11 @@ to install on the phone, nothing goes through the cloud.
   (All / Photos / Videos / Documents / PDFs). Uploads are resumable and parallel.
 - **Library** — every file received, grouped by kind (Photos, Videos, Documents)
   and by account; search, sort, open, download.
+- **AI search** — local semantic search over photos, videos, audio and documents,
+  plus voice search (type or speak "beach at sunset"). Runs in the same binary
+  with small on-device models (EmbeddingGemma-2 text+vision, MiniLM reranker,
+  TinyASR speech) downloaded on demand into a configurable models folder; with
+  no models installed, search falls back to file names.
 - **Viewers &amp; editor** — view photos, play videos, preview PDFs/text. The photo
   viewer is a full editor: zoom/pan, fullscreen, rotate, flip, crop, brightness /
   contrast / saturation / warmth / hue / sharpen, filters &amp; presets (Vivid,
@@ -83,6 +88,8 @@ Other ways to run:
 | `--no-quic` | off | Bind QUIC/UDP only (plain TCP listener off) |
 | `--index FILE` | `assets/index.html` | Phone web UI file |
 | `--local-http PORT` | — | Extra loopback HTTP listener (used by the desktop app) |
+| `--models-dir DIR` | app data `PhotoSync/models` | AI search models folder (can point at an external folder) |
+| `--no-search` | off | Disable the AI search engine (filename-only search) |
 
 ### On the phone
 
@@ -126,8 +133,9 @@ scripts/build-appimage.sh   # Linux (needs appimagetool) -> dist/PhotoSync-<arch
 Open **PhotoSync.app**: the server starts automatically. From the window you can
 start/stop it, change the storage folder and port, copy or open the link, show
 the QR code, drag files onto the Files view to import them, browse files,
-duplicates and the bin, view/edit photos and videos, and check or renew the
-certificate. Settings (folder, port, certs, autostart) are remembered in
+duplicates and the bin, view/edit photos and videos, search by meaning or voice
+(model download and models folder live in Settings → Search & AI), and check or
+renew the certificate. Settings (folder, port, certs, autostart) are remembered in
 `config.json`. Shortcuts: `⌘1`–`⌘5` switch views, `⌘F` searches files, `Esc`
 closes the viewer.
 

@@ -71,12 +71,22 @@ Linux AppImage script). Native CLI `fsclient` negotiates QUIC → gRPC → HTTP.
 | 34 | Improvement plans (desktop + browser) created in parallel for review | done | `docs/superpowers/plans/2026-12-31-desktop-improvement-plan.md` (37 KB, 17 tasks), `docs/superpowers/plans/2026-12-31-browser-improvement-plan.md` (61 KB, 17 tasks) |
 | 35 | UI redesign pass: mobile overflow fixed at 390px (scrollWidth 390), calm numbered upload steps (1 Choose photos → scroll chips, 2 Only show → scroll chips), icon-only refresh, tabs with counts | done (this change) | headless Chrome 390×844 audit |
 
+### AI search (2026-12-31)
+| # | Requirement | Status | Where / verification |
+|---|---|---|---|
+| 36 | In-process semantic search over photos/videos/audio/documents (EmbeddingGemma-2 q4 text+vision 256-d, MiniLM-L6 reranker, TinyASR English+Silero VAD) | done | `src/search/*`; `tests/search_api.rs`; live e2e: "a cat" → `cats_photo.jpg` (hybrid), spoken WAV "find photos of a cat" → transcript + `cats_photo.jpg`, transcribed m4a "mangoes at the market" → `voice_note.m4a` with timestamps |
+| 37 | Voice search via browser microphone (WebAudio → 16 kHz WAV → `/api/search/voice`) on phone and desktop | done | `assets/index.html` `#mMicBtn`, `desktop/index.html` `#micBtn`; `POST /api/search/voice`; desktop WKWebView mic capture unverified on macOS |
+| 38 | Models are a folder, not bundled: on-demand download (sha256 pinned), external `--models-dir`, `sources.json` mirror base, removable only in the app-owned default folder | done | `src/search/models.rs`; Settings → Search & AI card; degraded filename search when models missing |
+| 39 | Background worker indexes new uploads and backfills existing files; append-only `<dest>/search/index.jsonl`; two-stage extract→embed so partial work is kept | done | `SearchEngine::process/backfill`; worker test with empty models dir |
+| 40 | Search API + CLI flags `--models-dir`, `--no-search`; kinds photos/videos/documents/audio; bin-excluded results | done | `/api/search*` routes in `http_api.rs`; `tests/search_api.rs` (6 tests) |
+
 ## Known limits / open items
 - No real authentication (by design); admin endpoints localhost-only.
 - Video trim uses MediaRecorder → `.webm` (no ffmpeg transcode); HEIC display depends on platform decoder.
 - Wildcard cert expires 2027-07-03; `scripts/renew-cert.sh` (cron monthly) rotates it.
 - Linux AppImage script is provided but untested (needs Linux + appimagetool).
 - Phone page uses gRPC-Web over HTTPS (HTTP/3 negotiated by browser where available); QUIC direct is used by native CLI.
+- AI search: models (~375 MB English) are not bundled — download in Settings → Search & AI or point `--models-dir` at an existing folder. Video is searchable by spoken words + filename only (no visual frame embedding). HEIC photos are filename-only. First backfill after installing models runs sequentially (minutes for large libraries). Desktop microphone capture inside WKWebView on macOS is unverified; the phone browser is the primary voice surface.
 
 ## Verification artifacts (in /tmp during session, not committed)
 - `mobile_files_list.png`, `mobile_viewer_img.png`, `mobile_bin.png`, `mobile_kind_user.png`,
