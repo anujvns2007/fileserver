@@ -182,6 +182,10 @@
   .vclose { margin-left: auto; border: 1.5px solid var(--field-border); border-radius: 10px; padding: 7px 12px; font-weight: 650; font-size: 13px; background: var(--field); color: var(--ink); }
   .vbody { position: relative; background: var(--viewer-body); display: grid; place-items: center; overflow: hidden; min-height: 0; }
   .vbody img, .vbody video, .vbody canvas { max-width: 100%; max-height: 100%; display: block; }
+  .overlay.vimg { padding: 0; }
+  .overlay.vimg .viewer { max-width: none; width: 100vw; height: 100vh; border-radius: 0; }
+  .vhead { display: flex; }
+  .pe-host .pe-root { flex: 1; }
   .vbody video { width: 100%; height: 100%; object-fit: contain; background: #000; }
   .vbody .doc { width: 100%; height: 100%; background: var(--doc-bg); }
   .vbody iframe { width: 100%; height: 100%; border: 0; background: var(--doc-bg); }
@@ -194,6 +198,47 @@
   .vfoot .sep { width: 1px; height: 22px; background: var(--line); margin: 0 4px; }
   .vfoot .spacer { flex: 1; }
 
+  /* ---------- shared photo editor ---------- */
+  .pe-root { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; background: var(--viewer-body, #0d1220); color: #e8ecf8; }
+  .pe-stage { position: relative; flex: 1; min-height: 0; display: grid; place-items: center; overflow: hidden; touch-action: none; background: var(--viewer-body, #0d1220); }
+  .pe-canvas { display: block; max-width: none; max-height: none; background: transparent; cursor: grab; user-select: none; -webkit-user-drag: none; }
+  .pe-stage:active .pe-canvas { cursor: grabbing; }
+  .pe-msg { position: absolute; inset: 0; display: grid; place-items: center; color: #9aa3b8; font-size: 14px; }
+  .pe-cropbox { position: absolute; border: 2px solid #fff; box-shadow: 0 0 0 9999px rgba(0, 0, 0, .55); touch-action: none; cursor: move; background: transparent; }
+  .pe-handle { position: absolute; width: 22px; height: 22px; border-radius: 50%; background: #fff; border: 2px solid var(--accent, #4f46e5); box-shadow: 0 1px 4px rgba(0,0,0,.4); }
+  .pe-handle[data-h="nw"] { left: -11px; top: -11px; cursor: nwse-resize; }
+  .pe-handle[data-h="ne"] { right: -11px; top: -11px; cursor: nesw-resize; }
+  .pe-handle[data-h="sw"] { left: -11px; bottom: -11px; cursor: nesw-resize; }
+  .pe-handle[data-h="se"] { right: -11px; bottom: -11px; cursor: nwse-resize; }
+  .pe-toolbar { display: flex; align-items: center; gap: 6px; padding: 8px 12px; background: #121a2e; border-top: 1px solid rgba(255,255,255,.08); flex-wrap: wrap; }
+  .pe-btn { border: 1px solid rgba(255,255,255,.16); background: rgba(255,255,255,.06); color: #e8ecf8; border-radius: 9px; padding: 7px 10px; font: inherit; font-size: 12px; font-weight: 650; min-height: 36px; display: inline-flex; align-items: center; gap: 4px; text-decoration: none; cursor: pointer; }
+  .pe-btn:hover { border-color: #8b8cff; color: #fff; }
+  .pe-btn.on { background: #8b8cff; color: #0e1322; border-color: transparent; }
+  .pe-btn:disabled { opacity: .5; }
+  .pe-btn:focus-visible { outline: 2px solid #8b8cff; outline-offset: 2px; }
+  .pe-primary { background: linear-gradient(135deg, var(--accent, #4f46e5), var(--accent-2, #7c3aed)); border-color: transparent; color: var(--on-accent, #fff); }
+  .pe-primary:hover { color: var(--on-accent, #fff); filter: brightness(1.06); }
+  .pe-zoom { font-size: 12px; font-weight: 700; min-width: 44px; text-align: center; font-variant-numeric: tabular-nums; color: #cfd6e6; }
+  .pe-sep { width: 1px; height: 22px; background: rgba(255,255,255,.14); margin: 0 4px; }
+  .pe-spacer { flex: 1; }
+  .pe-panel { background: #101728; border-top: 1px solid rgba(255,255,255,.08); padding: 8px 12px 10px; max-height: 34vh; overflow-y: auto; }
+  .pe-tabs { display: flex; gap: 4px; margin-bottom: 8px; }
+  .pe-tab { border: 1px solid rgba(255,255,255,.14); background: transparent; color: #9aa6c4; border-radius: 8px; padding: 6px 12px; font: inherit; font-size: 12px; font-weight: 650; min-height: 34px; }
+  .pe-tab.on { background: rgba(139,140,255,.22); color: #fff; border-color: #8b8cff; }
+  .pe-row { display: flex; align-items: center; gap: 10px; padding: 3px 0; font-size: 12px; color: #cfd6e6; }
+  .pe-row span { width: 78px; flex: none; }
+  .pe-row input[type=range] { flex: 1; min-width: 0; accent-color: #8b8cff; }
+  .pe-row output { width: 42px; text-align: right; font-size: 11px; color: #9aa6c4; font-variant-numeric: tabular-nums; }
+  .pe-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .pe-chip { border: 1px solid rgba(255,255,255,.16); background: rgba(255,255,255,.05); color: #e8ecf8; border-radius: 999px; padding: 7px 11px; font: inherit; font-size: 12px; font-weight: 650; min-height: 34px; cursor: pointer; }
+  .pe-chip.on { background: #8b8cff; color: #0e1322; border-color: transparent; }
+  .pe-meta { font-size: 11px; color: #9aa6c4; margin-top: 6px; }
+  .pe-actions { display: flex; align-items: center; gap: 6px; padding: 8px 12px; background: #121a2e; border-top: 1px solid rgba(255,255,255,.08); flex-wrap: wrap; }
+  @media (max-width: 560px) {
+    .pe-toolbar, .pe-actions { gap: 4px; padding: 6px 8px; }
+    .pe-btn { padding: 6px 8px; font-size: 11px; }
+    .pe-row span { width: 64px; }
+  }
 </style>
 </head>
 <body>
@@ -359,6 +404,7 @@
   </div>
 </div>
 <div class="toast" id="toast"></div>
+<script src="http://127.0.0.1:44790/photo-editor.js"></script>
 <script>
 (() => {
   "use strict";
@@ -719,6 +765,7 @@
 
   function closeViewer() {
     const v = $("vBody");
+    if (activeEditor) { try { activeEditor.destroy(); } catch (e) {} activeEditor = null; }
     v.querySelectorAll("video").forEach((x) => { try { x.pause(); x.src = ""; } catch (e) {} });
     $("overlay").classList.remove("on");
     v.innerHTML = "";
@@ -734,6 +781,8 @@
     $("vName").textContent = f.name;
     $("vMeta").textContent = `${fmtSize(f.size)} · ${f.device} · ${f.received || ""}`;
     $("overlay").classList.add("on");
+    $("overlay").classList.toggle("vimg", isImg(f.name));
+    if (!isImg(f.name) && activeEditor) { try { activeEditor.destroy(); } catch (e) {} activeEditor = null; }
     $("vBody").innerHTML = "";
     foot("");
     if (isImg(f.name)) openImageViewer(f);
@@ -742,49 +791,32 @@
   }
 
   // ----- photo -----
+  let activeEditor = null;
   function openImageViewer(f) {
+    if (activeEditor) { try { activeEditor.destroy(); } catch (e) {} activeEditor = null; }
     const body = $("vBody");
-    const canvas = document.createElement("canvas");
-    const ctx = canvas.getContext("2d");
-    const img = new Image();
-    const st = { zoom: 1, rot: 0, bright: 100, contrast: 100 };
-    const draw = () => {
-      const cw = img.naturalWidth, ch = img.naturalHeight;
-      const swapped = st.rot % 180 !== 0;
-      canvas.width = swapped ? ch : cw;
-      canvas.height = swapped ? cw : ch;
-      ctx.save();
-      ctx.filter = `brightness(${st.bright}%) contrast(${st.contrast}%)`;
-      ctx.translate(canvas.width / 2, canvas.height / 2);
-      ctx.rotate((st.rot * Math.PI) / 180);
-      ctx.scale(st.zoom, st.zoom);
-      ctx.drawImage(img, -cw / 2, -ch / 2);
-      ctx.restore();
-    };
-    img.onload = () => { body.innerHTML = ""; body.appendChild(canvas); draw(); };
-    img.onerror = () => { body.innerHTML = `<div class="empty">Could not load image</div>`; };
-    img.src = mediaUrl(f);
-    const ft = foot(`
-      <button class="btn sm" id="vRot">Rotate 90°</button>
-      <button class="btn sm" id="vZoomIn">+</button>
-      <button class="btn sm" id="vZoomOut">−</button>
-      <span class="sep"></span>
-      <label>Brightness <input type="range" id="vBright" min="50" max="150" value="100"></label>
-      <label>Contrast <input type="range" id="vContrast" min="50" max="150" value="100"></label>
-      <button class="btn sm" id="vReset">Reset</button>
-      <span class="spacer"></span>
-      <button class="btn sm" id="vDownload">Download</button>
-      <button class="btn primary sm" id="vSave">Save edited copy</button>`);
-    ft.querySelector("#vRot").onclick = () => { st.rot = (st.rot + 90) % 360; draw(); };
-    ft.querySelector("#vZoomIn").onclick = () => { st.zoom = Math.min(4, st.zoom * 1.25); draw(); };
-    ft.querySelector("#vZoomOut").onclick = () => { st.zoom = Math.max(0.25, st.zoom / 1.25); draw(); };
-    ft.querySelector("#vBright").oninput = (e) => { st.bright = +e.target.value; draw(); };
-    ft.querySelector("#vContrast").oninput = (e) => { st.contrast = +e.target.value; draw(); };
-    ft.querySelector("#vReset").onclick = () => { Object.assign(st, { zoom: 1, rot: 0, bright: 100, contrast: 100 }); ft.querySelector("#vBright").value = 100; ft.querySelector("#vContrast").value = 100; draw(); };
-    ft.querySelector("#vDownload").onclick = () => { window.open(mediaUrl(f, false), "_blank"); };
-    ft.querySelector("#vSave").onclick = () => {
-      canvas.toBlob((blob) => { if (blob) saveEdited(f, blob, editedName(f.name, "_edited", "jpg"), "image/jpeg"); }, "image/jpeg", 0.92);
-    };
+    foot("");
+    const host = document.createElement("div");
+    host.className = "pe-host";
+    host.style.cssText = "position:absolute;inset:0;display:flex;flex-direction:column;min-height:0";
+    body.innerHTML = "";
+    body.appendChild(host);
+    if (!window.PhotoEditor) { body.innerHTML = `<div class="empty">Editor script not loaded</div>`; return; }
+    fetch(mediaUrl(f, false)).then((r) => r.blob()).then((b) => {
+      if (!window.PhotoEditor) return;
+      const url = URL.createObjectURL(b);
+      activeEditor = window.PhotoEditor.mount(host, {
+        url,
+        downloadHref: mediaUrl(f, false),
+        saveLabel: "Save edited copy",
+        onSave: async (blob, ext, mime) => {
+          const outName = editedName(f.name, "_edited", ext);
+          await saveEdited(f, blob, outName, mime);
+        },
+      });
+      const origDestroy = activeEditor.destroy;
+      activeEditor.destroy = () => { try { origDestroy(); } catch (e) {} try { URL.revokeObjectURL(url); } catch (e) {} };
+    }).catch(() => { host.innerHTML = '<div class="empty">Could not load image</div>'; });
   }
 
   // ----- video -----

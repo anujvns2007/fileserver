@@ -119,6 +119,7 @@ pub fn router(state: AppState) -> Router {
                 .push(Router::with_path("icon-192.png").get(static_asset_handler))
                 .push(Router::with_path("icon-512.png").get(static_asset_handler))
                 .push(Router::with_path("apple-touch-icon.png").get(static_asset_handler))
+                .push(Router::with_path("photo-editor.js").get(static_asset_handler))
                 .push(Router::with_path("api/register").post(register_handler))
                 .push(Router::with_path("api/login").post(login_handler))
                 .push(Router::with_path("api/upload").post(upload_handler))
@@ -199,7 +200,7 @@ async fn health_handler(req: &mut Request, depot: &mut Depot, res: &mut Response
 #[handler]
 async fn static_asset_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let name = req.uri().path().trim_start_matches('/').to_string();
-    let allowed = ["favicon.svg", "icon-192.png", "icon-512.png", "apple-touch-icon.png"];
+    let allowed = ["favicon.svg", "icon-192.png", "icon-512.png", "apple-touch-icon.png", "photo-editor.js"];
     if !allowed.contains(&name.as_str()) {
         return json_resp(res, StatusCode::NOT_FOUND, json!({"ok": false, "error": "not found"}));
     }
@@ -207,7 +208,7 @@ async fn static_asset_handler(req: &mut Request, depot: &mut Depot, res: &mut Re
     let dir = st.index_path.parent().unwrap_or(std::path::Path::new("."));
     match tokio::fs::read(dir.join(&name)).await {
         Ok(bytes) => {
-            let ct = if name.ends_with(".svg") { "image/svg+xml" } else { "image/png" };
+            let ct = if name.ends_with(".svg") { "image/svg+xml" } else if name.ends_with(".js") { "application/javascript; charset=utf-8" } else { "image/png" };
             res.headers_mut().insert("content-type", HeaderValue::from_static(ct));
             res.headers_mut().insert("cache-control", HeaderValue::from_static("public, max-age=86400"));
             res.render(Bytes::from(bytes));
