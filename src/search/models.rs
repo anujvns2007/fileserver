@@ -40,8 +40,31 @@ const fn f(
 
 pub const MODELS: &[ModelSpec] = &[
     ModelSpec {
+        id: "embed-gguf",
+        label: "EmbeddingGemma-2 (text + vision, llama.cpp GPU)",
+        repo: "ggml-org/embeddinggemma-2-GGUF",
+        revision: "6ea3e3a309d12a4779cfda98b8c19800d2d5da71",
+        license: "Apache-2.0",
+        files: &[
+            f(
+                "embeddinggemma-2-Q8_0.gguf",
+                "embeddinggemma-2-Q8_0.gguf",
+                309855456,
+                "2188ac1deca4b77dffefd603c2776a9d76d9d74ec01841392982ebb840b09135",
+                false,
+            ),
+            f(
+                "mmproj-embeddinggemma-2-Q8_0.gguf",
+                "mmproj-embeddinggemma-2-Q8_0.gguf",
+                554821056,
+                "0531309472a6bc6f4b146c3736eee7795ec9db1903c25490d3c937490cef6dd8",
+                false,
+            ),
+        ],
+    },
+    ModelSpec {
         id: "embed",
-        label: "EmbeddingGemma-2 (text + vision)",
+        label: "EmbeddingGemma-2 ONNX (CPU fallback)",
         repo: "onnx-community/embeddinggemma-2-ONNX",
         revision: "daa72c51243991dfcaf9f9137d2c573d8f7790c0",
         license: "Apache-2.0",
@@ -111,6 +134,7 @@ pub const MODELS: &[ModelSpec] = &[
             ),
         ],
     },
+
     ModelSpec {
         id: "rerank",
         label: "MiniLM-L6 reranker",
@@ -171,29 +195,7 @@ pub const MODELS: &[ModelSpec] = &[
             ),
         ],
     },
-    ModelSpec {
-        id: "embed-gguf",
-        label: "EmbeddingGemma-2 GGUF (text + vision, GPU)",
-        repo: "ggml-org/embeddinggemma-2-GGUF",
-        revision: "6ea3e3a309d12a4779cfda98b8c19800d2d5da71",
-        license: "Apache-2.0",
-        files: &[
-            f(
-                "embeddinggemma-2-Q8_0.gguf",
-                "embeddinggemma-2-Q8_0.gguf",
-                309855456,
-                "2188ac1deca4b77dffefd603c2776a9d76d9d74ec01841392982ebb840b09135",
-                false,
-            ),
-            f(
-                "mmproj-embeddinggemma-2-Q8_0.gguf",
-                "mmproj-embeddinggemma-2-Q8_0.gguf",
-                554821056,
-                "0531309472a6bc6f4b146c3736eee7795ec9db1903c25490d3c937490cef6dd8",
-                false,
-            ),
-        ],
-    },
+
 ];
 
 pub fn hf_url(base: &str, spec: &ModelSpec, file: &ManifestFile) -> String {
@@ -459,9 +461,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn default_embedding_model_is_the_gguf_llama_cpp_one() {
+        assert_eq!(MODELS[0].id, "embed-gguf");
+        assert_eq!(spec("embed").unwrap().id, "embed");
+        assert!(MODELS[0].label.contains("llama.cpp"));
+    }
+
+    #[test]
     fn hf_url_uses_revision_and_base_override() {
         assert_eq!(
-            hf_url("http://m/hf", &MODELS[0], &MODELS[0].files[0]),
+            hf_url("http://m/hf", spec("embed").unwrap(), &spec("embed").unwrap().files[0]),
             "http://m/hf/onnx-community/embeddinggemma-2-ONNX/resolve/daa72c51243991dfcaf9f9137d2c573d8f7790c0/onnx/model_q4.onnx"
         );
     }
@@ -487,7 +496,7 @@ mod tests {
             ModelState::Missing
         ));
         std::fs::create_dir_all(d.path().join("rerank-minilm-l6")).unwrap();
-        for f in MODELS[1].files {
+        for f in spec("rerank").unwrap().files {
             let p = d.path().join("rerank-minilm-l6").join(f.local);
             std::fs::write(&p, vec![0u8; f.size as usize]).unwrap();
         }
@@ -495,7 +504,7 @@ mod tests {
         std::fs::write(
             d.path()
                 .join("rerank-minilm-l6")
-                .join(MODELS[1].files[0].local),
+                .join(spec("rerank").unwrap().files[0].local),
             b"x",
         )
         .unwrap();
@@ -638,13 +647,13 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(d.path().join("tinyasr")).unwrap();
         // manifest sizes are the *gzip* upload sizes; the gunzipped file can be larger
-        for f in MODELS[2].files {
+        for f in spec("asr").unwrap().files {
             let p = d.path().join("tinyasr").join(f.local);
             std::fs::write(&p, vec![1u8; (f.size + 1000) as usize]).unwrap();
         }
         assert!(matches!(model_state(d.path(), "asr"), ModelState::Ready));
         // an empty gunzipped file is invalid
-        std::fs::write(d.path().join("tinyasr").join(MODELS[2].files[0].local), b"").unwrap();
+        std::fs::write(d.path().join("tinyasr").join(spec("asr").unwrap().files[0].local), b"").unwrap();
         assert!(matches!(
             model_state(d.path(), "asr"),
             ModelState::Invalid(_)

@@ -81,6 +81,7 @@ Linux AppImage script). Native CLI `fsclient` negotiates QUIC → gRPC → HTTP.
 | 40 | Search API + CLI flags `--models-dir`, `--no-search`; kinds photos/videos/documents/audio; bin-excluded results | done | `/api/search*` routes in `http_api.rs`; `tests/search_api.rs` (11 tests) |
 | 41 | Privacy / index control: per-file Forget (`POST /api/search/forget`, desktop search-row button) and global indexing toggle (`GET/POST /api/search/settings`, persisted to `<dest>/search/settings.json`) | done | `SearchIndex::remove`; `SearchEngine::forget/set_indexing_enabled/load_settings`; `desktop/index.html`; unit test `indexing_toggle_and_forget`; integration test `settings_mirror_and_forget_endpoints` |
 | 42 | Model management polish: download Cancel button (keeps `.part`, next download resumes), error/resumed hints, `sources.json` mirror field in Settings | done | `models::download` cancel predicate; `POST /api/search/models/{id}/cancel`; `SearchEngine::mirror_url/set_mirror_url`; `desktop/index.html` Search & AI card |
+| 43 | llama.cpp GGUF embedding is the default backend (ONNX is the CPU fallback); model list shows the default first | done | `src/search/models.rs` (embed-gguf first, labels), `src/search/embed.rs`; unit test `default_embedding_model_is_the_gguf_llama_cpp_one`; desktop Settings shows backend and Default pill |
 
 ## Known limits / open items
 - No real authentication (by design); admin endpoints localhost-only.

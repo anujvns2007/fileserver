@@ -35,7 +35,16 @@ to install on the phone, nothing goes through the cloud.
   plus voice search (type or speak "beach at sunset"). Runs in the same binary
   with small on-device models (EmbeddingGemma-2 text+vision, MiniLM reranker,
   TinyASR speech) downloaded on demand into a configurable models folder; with
-  no models installed, search falls back to file names.
+  no models installed, search falls back to file names. Embedding defaults to the
+  GPU-accelerated **llama.cpp GGUF** model; ONNX Runtime (CPU, with an optional
+  CoreML vision path) is the fallback. Manage models in **Settings → Search & AI**:
+  download, **Cancel** an in-progress download (it resumes from the partial file
+  next time), remove a model, or point downloads at a **Download mirror**
+  (`sources.json`'s `hf_base_url`) when the model host is unreachable.
+- **Search privacy controls** — per-file **Forget** on a search result removes
+  that file from the search index without touching the file itself (a rebuild
+  re-adds it); the **Index uploaded files automatically** toggle pauses all
+  indexing while keeping filename search. Both are in the desktop app.
 - **Viewers &amp; editor** — view photos, play videos, preview PDFs/text. The photo
   viewer is a full editor: zoom/pan, fullscreen, rotate, flip, crop, brightness /
   contrast / saturation / warmth / hue / sharpen, filters &amp; presets (Vivid,
@@ -90,6 +99,14 @@ Other ways to run:
 | `--local-http PORT` | — | Extra loopback HTTP listener (used by the desktop app) |
 | `--models-dir DIR` | app data `PhotoSync/models` | AI search models folder (can point at an external folder) |
 | `--no-search` | off | Disable the AI search engine (filename-only search) |
+
+AI search environment variables: `FILESERVER_EMBED_BACKEND=gguf|onnx` forces the
+embedding backend (default: llama.cpp GGUF when installed, else ONNX),
+`FILESERVER_LLAMA_CPU=1` keeps llama.cpp on CPU, `FILESERVER_VISION_GPU=1` uses
+CoreML for the ONNX vision encoder, and `FILESERVER_GGUF_IMAGE_TOKENS` caps the
+GGUF image token budget. Indexing settings (toggle) live in
+`<dest>/search/settings.json`; the model mirror is `hf_base_url` in
+`<models-dir>/sources.json` (also editable from Settings).
 
 ### On the phone
 
@@ -163,6 +180,28 @@ Example monthly cron:
 ```
 0 4 1 * * /path/to/fileserver/scripts/renew-cert.sh /path/to/fileserver/certs >> /tmp/fileserver-cert.log 2>&1
 ```
+
+---
+
+## Known limits
+
+- **Search**: video is searchable by spoken words and file name only (no visual
+  frame embedding); HEIC photos are filename-only; the first backfill after
+  installing models runs sequentially and can take minutes on a large library.
+  Without models, search matches file names only. Models are never bundled —
+  download them in Settings → Search & AI, or copy a models folder and point
+  `--models-dir` at it.
+- **Voice search**: English only (TinyASR English pack). Desktop microphone
+  capture inside the macOS webview should be checked by hand after a launch; the
+  phone browser is the primary voice surface.
+- **Model downloads**: cancelled or interrupted downloads keep a `.part` file and
+  resume with HTTP Range on the next attempt. If huggingface.co is unreachable,
+  set a mirror in Settings → Search & AI (or `hf_base_url` in
+  `<models-dir>/sources.json`); there is no CLI flag or environment variable for
+  the mirror yet.
+- **Auth**: accounts name and separate folders on the local network; they are not
+  a security boundary against someone on the same Wi-Fi. Keep the server on a
+  trusted home network or use the HTTPS certificate.
 
 ---
 

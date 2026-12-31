@@ -547,11 +547,12 @@
       if (cmd === "quota_get") return { ok: true, total_quota_bytes: 0, account_quota_bytes: 0, used_bytes: 17600000 };
       if (cmd === "quota_set") return { ok: true, total_quota_bytes: 0, account_quota_bytes: 0 };
       if (cmd === "search_models") return { ok: true, owned: true, models_dir: "/Users/preview/Library/Application Support/PhotoSync/models", models: [
-        { id: "embed", label: "EmbeddingGemma-2 (text + vision)", license: "Apache-2.0", bytes: 315816126, state: "ready", progress: null },
+        { id: "embed-gguf", label: "EmbeddingGemma-2 (text + vision, llama.cpp GPU)", license: "Apache-2.0", bytes: 864676512, state: "missing", progress: null },
+        { id: "embed", label: "EmbeddingGemma-2 ONNX (CPU fallback)", license: "Apache-2.0", bytes: 315816126, state: "ready", progress: null },
         { id: "rerank", label: "MiniLM-L6 reranker", license: "Apache-2.0", bytes: 23861961, state: "missing", progress: null },
         { id: "asr", label: "TinyASR English pack + Silero VAD", license: "Apache-2.0", bytes: 34138702, state: "missing", progress: null },
       ] };
-      if (cmd === "search_status") return { ready: true, models: { embed: "ready", rerank: "missing", asr: "missing" }, indexed: 6, skipped: 1, failed: 0, pending: 0, dim: 256 };
+      if (cmd === "search_status") return { ready: true, models: { embed: "ready", rerank: "missing", asr: "missing" }, embed_backend: "onnx", indexed: 6, skipped: 1, failed: 0, pending: 0, dim: 256, indexing_enabled: true };
       if (cmd === "search") {
         const q = (msg.q || "").toLowerCase();
         const hits = fxFiles.filter((f) => !q || f.name.toLowerCase().includes(q) || (q === "beach" && f.name.includes("sample-1"))).map((f) => ({ ...f, score: 0.9, snippet: "a warm beach at sunset with waves", badges: ["in photo"], chunk_ts: null }));
@@ -1544,7 +1545,8 @@
           : `<button class="btn sm primary" data-download="${esc(m.id)}">Download</button>`);
       const err = m.error && m.state !== "downloading" ? `<div class="meta" style="color:var(--danger,#c00)">Last attempt failed: ${esc(m.error)}${/network|connect|dns|timed out|resolve/i.test(m.error) ? " — no connection to the model host. Check your internet, or set a Download mirror below." : ""}</div>` : "";
       const resumed = m.resumed && m.state === "ready" ? `<div class="meta">Resumed from an earlier partial download.</div>` : "";
-      return `<div class="modelrow"><div class="grow"><div class="nm">${esc(m.label)} <span class="pill ${m.state === "ready" ? "ok" : ""}">${esc(stateLabel)}</span></div><div class="meta">${fmtSize(m.bytes)} · ${esc(m.license || "")} · ${esc(m.id)}</div>${err}${resumed}</div>${prog}${action}</div>`;
+      const def = m.id === "embed-gguf" ? ` <span class="pill">Default</span>` : "";
+      return `<div class="modelrow"><div class="grow"><div class="nm">${esc(m.label)} <span class="pill ${m.state === "ready" ? "ok" : ""}">${esc(stateLabel)}</span>${def}</div><div class="meta">${fmtSize(m.bytes)} · ${esc(m.license || "")} · ${esc(m.id)}</div>${err}${resumed}</div>${prog}${action}</div>`;
     }).join("") || `<div class="meta">No model definitions available.</div>`;
     box.querySelectorAll("[data-download]").forEach((b) => b.onclick = async () => {
       const m = models.find((x) => x.id === b.dataset.download);
@@ -1579,9 +1581,10 @@
     $("searchIndexLine").textContent = `Index: ${s.indexed || 0} indexed · ${s.pending || 0} pending · ${s.skipped || 0} skipped` + (s.failed ? ` · ${s.failed} failed` : "");
     const mm = s.models || {};
     const ready = Object.entries(mm).filter(([, v]) => v === "ready").map(([k]) => k);
+    const backend = s.embed_backend === "llama.cpp" ? " · embedding via llama.cpp (GPU)" : (ready.length ? " · embedding via ONNX (CPU fallback)" : "");
     $("searchRuntimeLine").textContent = ready.length
-      ? `Search models ready: ${ready.join(", ")} · vectors ${s.dim || 256}-d`
-      : "No AI models installed — search works on file names only. Download EmbeddingGemma-2 for meaning search, TinyASR for voice search.";
+      ? `Search models ready: ${ready.join(", ")} · vectors ${s.dim || 256}-d${backend}`
+      : "No AI models installed — search works on file names only. Download EmbeddingGemma-2 (default) for meaning search, TinyASR for voice search.";
   }
   $("chooseModelsBtn").onclick = async () => {
     const r = await ipc({ cmd: "choose_models_folder" });

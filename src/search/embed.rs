@@ -312,8 +312,9 @@ impl OnnxEmbedder {
     }
 }
 
-/// Which embedding backend the models folder selects: GGUF (llama.cpp, GPU) when
-/// installed or forced by `FILESERVER_EMBED_BACKEND=gguf`; ONNX otherwise.
+/// Which embedding backend the models folder selects: llama.cpp GGUF (GPU) is the
+/// default — selected when installed or forced by `FILESERVER_EMBED_BACKEND=gguf`;
+/// ONNX is the CPU fallback when GGUF is not installed or forced with `onnx`.
 pub fn chosen_backend_is_gguf(models_dir: &Path) -> bool {
     match std::env::var("FILESERVER_EMBED_BACKEND").ok().as_deref() {
         Some("gguf") => true,
@@ -349,10 +350,11 @@ pub enum Embedder {
 
 impl Embedder {
     /// Load the embedder from the models folder. Backend selection:
-    /// `FILESERVER_EMBED_BACKEND=gguf|onnx` forces one; otherwise llama.cpp is used
-    /// when the GGUF files are installed, else ONNX.
+    /// llama.cpp GGUF is the default; `FILESERVER_EMBED_BACKEND=gguf|onnx` forces one;
+    /// otherwise GGUF is used when installed, else ONNX (CPU fallback).
     /// `models_dir` is the models root (contains `embeddinggemma-2/` and/or
     /// `embeddinggemma-2-gguf/`); the backend picks its own subfolder.
+    /// If GGUF files are present but fail to load, ONNX is tried next.
     pub fn load(models_dir: &Path) -> Result<Self, Fail> {
         let requested = std::env::var("FILESERVER_EMBED_BACKEND").ok();
         let gguf_dir = models_dir.join(super::embed_llama::GGUF_DIR);

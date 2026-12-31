@@ -6,6 +6,13 @@ All notable changes to Photo Sync are documented here. Format follows
 
 ## [Unreleased]
 
+### Changed
+- AI search embedding defaults to llama.cpp GGUF (GPU) when installed, with ONNX
+  Runtime as the CPU fallback; Settings shows the active backend.
+- Search privacy controls (per-file Forget, indexing toggle), model download
+  Cancel / error / resume hints, Download mirror setting; live voice transcript
+  no longer flickers the search box.
+
 ### Added
 - Built-in local AI search: semantic text + photo search (EmbeddingGemma-2),
   MiniLM reranker, speech search (TinyASR), on-demand model downloads, phone and
