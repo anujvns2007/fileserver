@@ -7,6 +7,7 @@ pub mod embed;
 pub mod extract;
 pub mod index;
 pub mod models;
+pub mod rerank;
 
 use std::path::PathBuf;
 
