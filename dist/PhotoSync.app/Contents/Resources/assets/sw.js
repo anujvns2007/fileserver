@@ -1,6 +1,6 @@
 // Photo Sync service worker: app-shell cache, offline fallback, and the Android
 // share target (POST /share → files parked in IndexedDB → redirect to /?shared=1).
-const VERSION = "v6";
+const VERSION = "v7";
 const CACHE = "ps-shell-" + VERSION;
 const SHELL = [
   "/",

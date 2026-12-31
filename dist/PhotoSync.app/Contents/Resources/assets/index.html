@@ -313,6 +313,9 @@
   .vhead .nm { font-weight: 700; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .vhead .meta { font-size: 12px; color: var(--muted); }
   .vclose#vPrev, .vclose#vNext { margin-left: 0; padding: 8px 14px; font-size: 20px; line-height: 1; }
+  .vclose#vFacesBtn { margin-left: 0; }
+  .vclose#vFacesBtn[hidden] { display: none; }
+  .vclose#vFacesBtn[aria-pressed="true"] { border-color: #22c55e; color: #15803d; background: rgba(34,197,94,.12); }
   #vPrev[hidden], #vNext[hidden] { display: none; }
   .vclose { margin-left: auto; border: 1.5px solid var(--line); border-radius: 10px; padding: 8px 12px; font-weight: 650; font-size: 13px; background: var(--field); min-height: 40px; color: var(--ink); }
   .vbody { position: relative; background: #14110f; display: grid; place-items: center; overflow: hidden; }
@@ -448,7 +451,7 @@
   .pe-stage.pe-grabbing { cursor: grabbing; }
   .pe-canvas { position: absolute; left: 0; top: 0; display: block; max-width: none; max-height: none; background: transparent; user-select: none; -webkit-user-drag: none; pointer-events: none; }
   .pe-faces { position: absolute; inset: 0; pointer-events: none; z-index: 3; }
-  .pe-face { position: absolute; border: 2px solid rgba(255,255,255,.85); border-radius: 8px; pointer-events: auto; cursor: pointer; box-sizing: border-box; }
+  .pe-face { position: absolute; border: 2px solid rgba(255,255,255,.85); border-radius: 8px; pointer-events: auto; cursor: pointer; box-sizing: border-box; background: transparent; padding: 0; }
   .pe-face.named { border-color: #22c55e; }
   .pe-face .pe-facename { position: absolute; left: 0; top: -22px; background: rgba(0,0,0,.72); color: #fff; font-size: 11px; font-weight: 700; padding: 2px 6px; border-radius: 6px; white-space: nowrap; }
   .pe-face.named .pe-facename { background: rgba(34,197,94,.9); color: #06240f; }
@@ -640,7 +643,7 @@
 
 <div class="voverlay" id="vOverlay">
   <div class="vbox" role="dialog" aria-modal="true" aria-label="File viewer">
-    <div class="vhead"><div class="grow"><div class="nm" id="vName">—</div><div class="meta" id="vMeta"></div></div><button class="vclose" id="vDel" aria-label="Move to Bin" title="Move to Bin">🗑</button><button class="vclose" id="vPrev" aria-label="Previous photo" title="Previous (←)">‹</button><button class="vclose" id="vNext" aria-label="Next photo" title="Next (→)">›</button><button class="vclose" id="vClose">Close</button></div>
+    <div class="vhead"><div class="grow"><div class="nm" id="vName">—</div><div class="meta" id="vMeta"></div></div><button class="vclose" id="vFacesBtn" aria-pressed="false" aria-label="Show face tags" title="Show faces" hidden>Faces</button><button class="vclose" id="vDel" aria-label="Move to Bin" title="Move to Bin">🗑</button><button class="vclose" id="vPrev" aria-label="Previous photo" title="Previous (←)">‹</button><button class="vclose" id="vNext" aria-label="Next photo" title="Next (→)">›</button><button class="vclose" id="vClose">Close</button></div>
     <div class="vbody" id="vBody"></div>
     <div class="vfaces" id="vFaces" hidden></div>
     <div class="vfoot" id="vFoot"></div>
@@ -1870,12 +1873,36 @@
   }
   let lastFaceNatural = null;
   let lastFaceList = [];
+  // Face tagging is opt-in per photo: boxes and name chips stay hidden until the
+  // Faces button in the viewer header is pressed (off again on every open).
+  let faceShow = false;
+  function setFaceToggle(show, enabled) {
+    faceShow = !!show;
+    const btn = $("vFacesBtn");
+    if (!btn) return;
+    btn.hidden = !enabled;
+    btn.setAttribute("aria-pressed", faceShow ? "true" : "false");
+    btn.textContent = "Faces";
+    btn.title = faceShow ? "Hide face tags" : "Show face tags";
+  }
+  function showFaces() { return faceShow && lastFaceList.length > 0; }
+  function applyFaces() {
+    const box = $("vFaces");
+    if (showFaces()) {
+      renderFaceBar(lastFaceList, lastFaceNatural);
+      drawFaceOverlay(lastFaceList.map((x) => ({ ...x, hash: viewerList[viewerIdx] && viewerList[viewerIdx].hash })), lastFaceNatural);
+    } else {
+      if (box) { box.hidden = true; box.innerHTML = ""; }
+      document.querySelectorAll(".pe-faces").forEach((el) => el.remove());
+    }
+  }
+  $("vFacesBtn").onclick = (e) => { e.stopPropagation(); setFaceToggle(!faceShow, true); applyFaces(); };
   function renderFaceBar(faces, natural) {
     lastFaceNatural = natural || lastFaceNatural;
     lastFaceList = faces || [];
     const box = $("vFaces");
     if (!box) return;
-    if (!faces.length) { box.hidden = true; box.innerHTML = ""; return; }
+    if (!showFaces()) { box.hidden = true; box.innerHTML = ""; return; }
     box.hidden = false;
     const hash = viewerList[viewerIdx] && viewerList[viewerIdx].hash;
     box.innerHTML = faces.map((f) => {
@@ -1897,6 +1924,7 @@
   }
   async function loadFaces(it) {
     clearFaces();
+    setFaceToggle(false, false);
     lastFaceNatural = null;
     if (!it || !it.hash) return;
     const hash = it.hash;
@@ -1904,20 +1932,21 @@
       const r = await fetch(`/api/faces?hash=${encodeURIComponent(hash)}`, { headers: authHeaders() });
       const j = await r.json();
       if (!j.ok || !j.faces || !j.faces.length || !viewerList[viewerIdx] || viewerList[viewerIdx].hash !== hash) return;
+      lastFaceList = (j.faces || []).map((x) => ({ ...x, hash }));
+      setFaceToggle(false, true);
       // Natural size of the photo for mapping bbox pixels -> canvas.
       const img = new Image();
       img.onload = () => {
         if (!viewerList[viewerIdx] || viewerList[viewerIdx].hash !== hash) return;
         lastFaceNatural = { w: img.naturalWidth, h: img.naturalHeight };
-        renderFaceBar((j.faces || []).map((x) => ({ ...x, hash })), lastFaceNatural);
-        drawFaceOverlay(j.faces.map((x) => ({ ...x, hash })), lastFaceNatural);
+        if (faceShow) applyFaces();
       };
       img.src = viewUrl(it);
       // Redraw boxes when the stage resizes / zooms (canvas size changes).
       clearTimeout(faceTimer);
       const tick = () => {
-        if (!lastFaceNatural || !$("vFaces") || $("vFaces").hidden) return;
-        drawFaceOverlay(lastFaceList, lastFaceNatural);
+        if (!lastFaceList.length) return;
+        if (showFaces() && lastFaceNatural) drawFaceOverlay(lastFaceList, lastFaceNatural);
         faceTimer = setTimeout(tick, 500);
       };
       faceTimer = setTimeout(tick, 500);
