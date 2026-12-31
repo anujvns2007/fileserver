@@ -1397,7 +1397,16 @@
     }).join("") || `<div class="meta">No model definitions available.</div>`;
     box.querySelectorAll("[data-download]").forEach((b) => b.onclick = async () => {
       const m = models.find((x) => x.id === b.dataset.download);
-      if (m && m.bytes > 50 * 1024 * 1024 && !confirm(`Download ${m.label} (${fmtSize(m.bytes)})? It is saved into the models folder on this computer.`)) return;
+      // Two-step confirm instead of window.confirm(): the macOS webview (wry) does
+      // not implement the JS confirm panel, so confirm() returns false and the click
+      // would silently do nothing for large models.
+      if (m && m.bytes > 50 * 1024 * 1024 && !b.dataset.armed) {
+        b.dataset.armed = "1";
+        const orig = b.textContent;
+        b.textContent = `Download ${fmtSize(m.bytes)}? Click again`;
+        setTimeout(() => { if (b.isConnected) { delete b.dataset.armed; b.textContent = orig; } }, 4000);
+        return;
+      }
       b.disabled = true; b.textContent = "Starting…";
       const r = await ipc({ cmd: "search_model_download", id: b.dataset.download });
       if (!r || !r.ok) toast((r && r.error) || "Download failed");

@@ -364,11 +364,23 @@ pub async fn download<F: FnMut(usize, u64, u64) + Send>(
             use futures_util::StreamExt;
             use sha2::Digest;
             use tokio::io::AsyncWriteExt;
-            // When resuming we cannot hash the already-written prefix; hash the whole file after.
+            // When resuming, hash the already-written prefix (streamed, not loaded
+            // into memory: a .part can be hundreds of MB).
             let mut hasher = sha2::Sha256::new();
             if resume_from > 0 {
-                let prefix = std::fs::read(&part)?;
-                hasher.update(&prefix[..resume_from as usize]);
+                use std::io::Read;
+                let mut pf = std::fs::File::open(&part)?;
+                let mut buf = [0u8; 1 << 20];
+                let mut left = resume_from;
+                while left > 0 {
+                    let want = (left as usize).min(buf.len());
+                    let n = pf.read(&mut buf[..want])?;
+                    if n == 0 {
+                        break;
+                    }
+                    hasher.update(&buf[..n]);
+                    left -= n as u64;
+                }
             }
             let mut stream = resp.bytes_stream();
             let mut written: u64 = resume_from;
