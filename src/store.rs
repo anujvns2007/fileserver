@@ -502,7 +502,7 @@ impl Store {
             completed: Mutex::new(HashMap::new()),
             bin: Mutex::new(bin),
         };
-        store.purge_expired();
+        let _ = store.purge_expired();
         if migrated {
             let devs = store.devices.lock().unwrap();
             store.save_devices_locked(&devs);
@@ -994,20 +994,18 @@ impl Store {
     }
 
     /// Soft-delete: move a stored file into the bin for 30 days (restorable).
-    pub fn delete_file(&self, slug: &str, stored_as: &str) -> bool {
+    /// Returns the content hash of the removed file (None when nothing was moved).
+    pub fn delete_file(&self, slug: &str, stored_as: &str) -> Option<String> {
         if safe_filename(stored_as).as_deref() != Some(stored_as) {
-            return false;
+            return None;
         }
         let entry = self
             .list(slug)
             .into_iter()
-            .find(|e| e.stored_as == stored_as);
-        let Some(entry) = entry else {
-            return false;
-        };
+            .find(|e| e.stored_as == stored_as)?;
         let path = self.files_dir(slug).join(stored_as);
         let Ok(_meta) = std::fs::metadata(&path) else {
-            return false;
+            return None;
         };
         let _ = std::fs::create_dir_all(self.bin_dir());
         let id = format!(
@@ -1023,7 +1021,7 @@ impl Store {
         let moved = std::fs::rename(&path, &bin_path).is_ok()
             || (std::fs::copy(&path, &bin_path).is_ok() && std::fs::remove_file(&path).is_ok());
         if !moved {
-            return false;
+            return None;
         }
         let now = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
@@ -1048,12 +1046,12 @@ impl Store {
         let mut bin = self.bin.lock().unwrap();
         bin.push(rec);
         self.save_bin_locked(&bin);
-        true
+        Some(entry.hash)
     }
 
     /// Bin contents, optionally filtered to one account slug. Purges expired items first.
     pub fn bin_list(&self, slug_filter: Option<&str>) -> Vec<serde_json::Value> {
-        self.purge_expired();
+        let _ = self.purge_expired();
         let bin = self.bin.lock().unwrap();
         let now = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
@@ -1096,7 +1094,7 @@ impl Store {
 
     /// Restore a bin item; returns the restored (slug, hash, stored_as).
     pub fn restore_bin_entry(&self, id: &str) -> Option<(String, String, String)> {
-        self.purge_expired();
+        let _ = self.purge_expired();
         let mut bin = self.bin.lock().unwrap();
         let pos = bin.iter().position(|r| r.id == id)?;
         let rec = bin.remove(pos);
@@ -1138,20 +1136,20 @@ impl Store {
         Some(restored)
     }
 
-    /// Delete a bin item permanently right now.
-    pub fn purge_bin(&self, id: &str) -> bool {
+    /// Delete a bin item permanently right now. Returns the content hash of the
+    /// purged item (None when the id was unknown).
+    pub fn purge_bin(&self, id: &str) -> Option<String> {
         let mut bin = self.bin.lock().unwrap();
-        let Some(pos) = bin.iter().position(|r| r.id == id) else {
-            return false;
-        };
+        let pos = bin.iter().position(|r| r.id == id)?;
         let rec = bin.remove(pos);
         let _ = std::fs::remove_file(self.bin_dir().join(&rec.bin_file));
         self.save_bin_locked(&bin);
-        true
+        Some(rec.hash)
     }
 
-    /// Permanently remove bin items whose retention window has passed. Returns count purged.
-    pub fn purge_expired(&self) -> usize {
+    /// Permanently remove bin items whose retention window has passed. Returns the
+    /// content hashes of the purged items.
+    pub fn purge_expired(&self) -> Vec<String> {
         let now = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .map(|d| d.as_secs())
@@ -1159,9 +1157,11 @@ impl Store {
         let mut bin = self.bin.lock().unwrap();
         let before = bin.len();
         let mut kept: Vec<BinRecord> = Vec::with_capacity(bin.len());
+        let mut purged: Vec<String> = Vec::new();
         for r in bin.drain(..) {
             if parse_unix(&r.expires_at) <= now {
                 let _ = std::fs::remove_file(self.bin_dir().join(&r.bin_file));
+                purged.push(r.hash);
             } else {
                 kept.push(r);
             }
@@ -1171,7 +1171,7 @@ impl Store {
         if removed > 0 {
             self.save_bin_locked(&bin);
         }
-        removed
+        purged
     }
 
     /// Enriched account list for the desktop UI.
@@ -1906,10 +1906,10 @@ mod tests {
             )
             .unwrap();
         assert!(s.files_dir(&a.slug).join(&r.stored_as).exists());
-        assert!(s.delete_file(&a.slug, &r.stored_as));
+        assert!(s.delete_file(&a.slug, &r.stored_as).is_some());
         assert!(!s.files_dir(&a.slug).join(&r.stored_as).exists());
         assert!(s.list(&a.slug).is_empty());
-        assert!(!s.delete_file(&a.slug, "../etc/passwd"));
+        assert!(s.delete_file(&a.slug, "../etc/passwd").is_none());
     }
 
     #[test]
@@ -1931,7 +1931,7 @@ mod tests {
                 "text/plain",
             )
             .unwrap();
-        assert!(s.delete_file(&a.slug, &r.stored_as));
+        assert!(s.delete_file(&a.slug, &r.stored_as).is_some());
         assert!(s.list(&a.slug).is_empty(), "not in files after delete");
         assert!(!s.files_dir(&a.slug).join(&r.stored_as).exists());
         let bin = s.bin_list(Some(&a.slug));
@@ -1966,15 +1966,15 @@ mod tests {
                 "text/plain",
             )
             .unwrap();
-        assert!(s.delete_file(&a.slug, &r.stored_as));
+        assert!(s.delete_file(&a.slug, &r.stored_as).is_some());
         let bin = s.bin_list(None);
         let id = bin[0]["id"].as_str().unwrap().to_string();
         let bin_file = bin[0]["bin_file"].as_str().unwrap().to_string();
         assert!(s.dest.join(".bin").join(&bin_file).exists());
-        assert!(s.purge_bin(&id));
+        assert!(s.purge_bin(&id).is_some());
         assert!(!s.dest.join(".bin").join(&bin_file).exists());
         assert!(s.bin_list(None).is_empty());
-        assert!(!s.purge_bin(&id));
+        assert!(s.purge_bin(&id).is_none());
     }
 
     #[test]
@@ -1996,7 +1996,7 @@ mod tests {
                 "text/plain",
             )
             .unwrap();
-        assert!(s.delete_file(&a.slug, &r.stored_as));
+        assert!(s.delete_file(&a.slug, &r.stored_as).is_some());
         // Force expiry by rewriting the bin index with a past expires_at.
         {
             let mut bin = s.bin.lock().unwrap();
@@ -2004,7 +2004,7 @@ mod tests {
             let snapshot = bin.clone();
             s.save_bin_locked(&snapshot);
         }
-        assert_eq!(s.purge_expired(), 1);
+        assert_eq!(s.purge_expired().len(), 1);
         assert!(s.bin_list(None).is_empty());
     }
 
@@ -2124,7 +2124,7 @@ mod tests {
         assert_eq!(d[0]["count"], 2);
         // delete to bin removes from memory index and bytes
         let first = s.list(&l.slug)[0].stored_as.clone();
-        assert!(s.delete_file(&l.slug, &first));
+        assert!(s.delete_file(&l.slug, &first).is_some());
         assert_eq!(s.list(&l.slug).len(), 4);
         assert!(s.account_bytes(&l.slug) < sum);
     }

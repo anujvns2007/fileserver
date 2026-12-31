@@ -1595,14 +1595,18 @@ async fn bin_purge_handler(req: &mut Request, depot: &mut Depot, res: &mut Respo
         return auth_err(res, e);
     }
     let st = state(depot);
-    if st.store().purge_bin(&id) {
-        json_resp(res, StatusCode::OK, json!({"ok": true}))
-    } else {
-        json_resp(
+    match st.store().purge_bin(&id) {
+        Some(hash) => {
+            if let Some(e) = &st.search {
+                e.forget(&hash);
+            }
+            json_resp(res, StatusCode::OK, json!({"ok": true}))
+        }
+        None => json_resp(
             res,
             StatusCode::NOT_FOUND,
             json!({"ok": false, "error": "not found in bin"}),
-        )
+        ),
     }
 }
 
@@ -1631,7 +1635,10 @@ async fn bin_bulk_delete_handler(req: &mut Request, depot: &mut Depot, res: &mut
     let mut moved = Vec::new();
     let mut failed = Vec::new();
     for n in names {
-        if st.store().delete_file(&slug, &n) {
+        if let Some(hash) = st.store().delete_file(&slug, &n) {
+            if let Some(e) = &st.search {
+                e.forget(&hash);
+            }
             moved.push(n);
         } else {
             failed.push(n);
@@ -1653,15 +1660,18 @@ async fn delete_file_handler(req: &mut Request, depot: &mut Depot, res: &mut Res
         Err(e) => return auth_err(res, e),
     };
     let st = state(depot);
-    let ok = st.store().delete_file(&slug, &name);
-    if ok {
-        json_resp(res, StatusCode::OK, json!({"ok": true}))
-    } else {
-        json_resp(
+    match st.store().delete_file(&slug, &name) {
+        Some(hash) => {
+            if let Some(e) = &st.search {
+                e.forget(&hash);
+            }
+            json_resp(res, StatusCode::OK, json!({"ok": true}))
+        }
+        None => json_resp(
             res,
             StatusCode::NOT_FOUND,
             json!({"ok": false, "error": "not found"}),
-        )
+        ),
     }
 }
 

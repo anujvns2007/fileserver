@@ -421,6 +421,12 @@ impl SearchEngine {
             face_store: Mutex::new(faces::FaceStore::open(&cfg_dest_for_faces)),
         });
         engine.load_settings();
+        // Anything indexed for a file that no longer exists (deleted while the
+        // server was down, expired bin items purged at boot) loses its embeddings.
+        let swept = engine.sweep_orphans();
+        if swept > 0 {
+            tracing::info!("search: swept {swept} orphan embedding(s) for deleted files");
+        }
         // Worker thread: blocking CPU work, one job at a time.
         let worker = Arc::clone(&engine);
         std::thread::Builder::new()
@@ -948,6 +954,11 @@ impl SearchEngine {
             // image too large or unsupported
         }
 
+        // A file deleted while its job was queued must not land back in the index
+        // (or get face embeddings) after the delete's forget() already ran.
+        if !self.store_has_hash(&job.hash) {
+            return;
+        }
         // Faces: detect + embed for images once the face model is installed (photos
         // already indexed get them via backfill_faces).
         if rec.source == "vision" || (rec.source == "filename" && is_image_name(&job.name)) {
@@ -956,6 +967,13 @@ impl SearchEngine {
 
         let mut idx = self.index.lock().unwrap();
         let _ = idx.append(&rec);
+    }
+
+    fn store_has_hash(&self, hash: &str) -> bool {
+        self.store
+            .devices_snapshot()
+            .iter()
+            .any(|rec| self.store.list(&rec.slug).iter().any(|e| e.hash == hash))
     }
 
     /// Detect + store faces for one image hash (no-op without the face model or if
@@ -1821,9 +1839,78 @@ impl SearchEngine {
     }
 
     /// Drop one file's index record (privacy: "forget this file"). Vectors and
-    /// extracted text for the hash are removed; a later reindex/backfill re-adds it.
+    /// extracted text for the hash are removed, along with the stored face
+    /// embeddings and person references copied from it; a later reindex/backfill
+    /// re-adds it if the file is still in the library.
     pub fn forget(&self, hash: &str) -> bool {
-        self.index.lock().unwrap().remove(hash).unwrap_or(false)
+        let removed = self.index.lock().unwrap().remove(hash).unwrap_or(false);
+        let faces = self
+            .face_store
+            .lock()
+            .unwrap()
+            .remove_hash(hash)
+            .unwrap_or_else(|e| {
+                tracing::warn!("search: faces remove failed for {hash}: {e}");
+                false
+            });
+        removed || faces
+    }
+
+    /// Forget several hashes at once (bin purge / expiry); one index rewrite.
+    pub fn forget_hashes(&self, hashes: &[String]) -> usize {
+        if hashes.is_empty() {
+            return 0;
+        }
+        let n = self.index.lock().unwrap().remove_many(hashes);
+        let mut fs = self.face_store.lock().unwrap();
+        for h in hashes {
+            match fs.remove_hash(h) {
+                Ok(true) => {}
+                Ok(false) => {}
+                Err(e) => tracing::warn!("search: faces remove failed for {h}: {e}"),
+            }
+        }
+        n
+    }
+
+    /// Drop embeddings/faces for records whose file is no longer in any live
+    /// library folder (deleted while the server was down, expired bin items
+    /// purged at boot, renamed accounts). Called once at startup.
+    pub fn sweep_orphans(&self) -> usize {
+        let live: HashSet<String> = self
+            .store
+            .devices_snapshot()
+            .into_iter()
+            .flat_map(|rec| self.store.list(&rec.slug).into_iter().map(|e| e.hash))
+            .collect();
+        let orphan_idx: Vec<String> = self
+            .index
+            .lock()
+            .unwrap()
+            .last_by_hash()
+            .keys()
+            .filter(|h| !live.contains(*h))
+            .cloned()
+            .collect();
+        let orphan_faces: Vec<String> = self
+            .face_store
+            .lock()
+            .unwrap()
+            .faces_for_model(faces::FACE_MODEL_ID)
+            .into_iter()
+            .map(|r| r.hash.clone())
+            .filter(|h| !live.contains(h))
+            .collect();
+        let n = self.index.lock().unwrap().remove_many(&orphan_idx);
+        {
+            let mut fs = self.face_store.lock().unwrap();
+            for h in &orphan_faces {
+                if let Err(e) = fs.remove_hash(h) {
+                    tracing::warn!("search: faces remove failed for {h}: {e}");
+                }
+            }
+        }
+        n
     }
 
     // ---------- model download cancel / errors ----------
@@ -2339,7 +2426,7 @@ mod engine_tests {
         let v = visible_hashes(&store);
         assert!(v.contains_key(&rr.hash));
         let del = store.delete_file(&login.slug, &rr.stored_as);
-        if del {
+        if del.is_some() {
             let v = visible_hashes(&store);
             assert!(
                 !v.contains_key(&rr.hash),
@@ -2507,6 +2594,128 @@ mod engine_tests {
         engine.set_indexing_enabled(false).unwrap();
         let engine2 = SearchEngine::new(cfg, Arc::clone(&store));
         assert!(!engine2.indexing_enabled());
+    }
+
+    #[test]
+    fn deleting_a_file_forgets_its_embeddings_and_face_embeddings() {
+        let d = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::store::Store::open(d.path().join("dest")).unwrap());
+        let login = store.register("cara", "pass").unwrap();
+        let tmp = store.temp_path();
+        std::fs::write(&tmp, b"photo bytes zanzibar").unwrap();
+        let h = crate::store::sha256_hex(b"photo bytes zanzibar");
+        let rr = store
+            .record(
+                &login.slug,
+                &tmp,
+                h.clone(),
+                "zanzibar.jpg",
+                "image",
+                "x",
+                19,
+                "image/jpeg",
+            )
+            .unwrap();
+        let cfg = SearchConfig {
+            dest: d.path().join("dest"),
+            models_dir: d.path().join("models"),
+            owned_models_dir: false,
+        };
+        let engine = SearchEngine::new(cfg.clone(), Arc::clone(&store));
+        // Simulate an indexed photo with an embedding chunk and a stored face.
+        let mut rec = chunks_to_record(&h, "zanzibar.jpg", "vision", &[], "indexed", None, false);
+        rec.chunks.push(Chunk {
+            kind: "image".into(),
+            text: "zanzibar.jpg".into(),
+            ts: None,
+            vec: Some(vec![0.1, 0.2, 0.3]),
+        });
+        rec.vectors = true;
+        engine.index.lock().unwrap().append(&rec).unwrap();
+        let mut emb = vec![0.0f32; faces::FACE_DIM];
+        emb[0] = 1.0;
+        engine
+            .face_store
+            .lock()
+            .unwrap()
+            .set_faces(
+                &h,
+                faces::FACE_MODEL_ID,
+                vec![faces::RawFace {
+                    bbox: [0.0, 0.0, 10.0, 10.0],
+                    score: 0.9,
+                    emb,
+                }],
+            )
+            .unwrap();
+        // Soft-delete to bin: the embedding record and the face embeddings go now.
+        assert_eq!(
+            store.delete_file(&login.slug, &rr.stored_as),
+            Some(h.clone())
+        );
+        assert!(engine.forget(&h));
+        assert!(!engine.index.lock().unwrap().last_by_hash().contains_key(&h));
+        assert!(engine.face_store.lock().unwrap().get(&h).is_none());
+        // Permanently deleting the bin item is idempotent after the forget.
+        let bin_id = store.bin_list(None)[0]["id"].as_str().unwrap().to_string();
+        assert_eq!(store.purge_bin(&bin_id), Some(h.clone()));
+        assert!(!engine.forget(&h));
+        // Persisted across a restart: reopened files have neither record nor faces.
+        drop(engine);
+        let reopened = SearchEngine::new(cfg, Arc::clone(&store));
+        assert!(!reopened
+            .index
+            .lock()
+            .unwrap()
+            .last_by_hash()
+            .contains_key(&h));
+        assert!(reopened.face_store.lock().unwrap().get(&h).is_none());
+    }
+
+    #[test]
+    fn startup_sweep_drops_embeddings_of_missing_files() {
+        let d = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::store::Store::open(d.path().join("dest")).unwrap());
+        let login = store.register("dana", "pass").unwrap();
+        let tmp = store.temp_path();
+        std::fs::write(&tmp, b"kept and gone zanzibar").unwrap();
+        let keep = crate::store::sha256_hex(b"kept and gone zanzibar");
+        let rr_keep = store
+            .record(
+                &login.slug,
+                &tmp,
+                keep.clone(),
+                "keep.txt",
+                "file",
+                "x",
+                5,
+                "text/plain",
+            )
+            .unwrap();
+        let gone = "deadbeef".to_string();
+        // Seed the index with one live hash and one hash whose file is gone.
+        let search_dir = d.path().join("dest").join("search");
+        std::fs::create_dir_all(&search_dir).unwrap();
+        let mut lines = String::new();
+        for h in [&keep, &gone] {
+            let rec = chunks_to_record(h, "x.txt", "text", &[], "indexed", None, false);
+            lines.push_str(&serde_json::to_string(&rec).unwrap());
+            lines.push('\n');
+        }
+        std::fs::write(search_dir.join("index.jsonl"), lines).unwrap();
+        let cfg = SearchConfig {
+            dest: d.path().join("dest"),
+            models_dir: d.path().join("models"),
+            owned_models_dir: false,
+        };
+        let engine = SearchEngine::new(cfg, Arc::clone(&store));
+        let idx = engine.index.lock().unwrap();
+        assert!(idx.last_by_hash().contains_key(&keep));
+        assert!(idx.last_by_hash().contains_key(&rr_keep.hash));
+        assert!(
+            !idx.last_by_hash().contains_key(&gone),
+            "orphan embedding must be swept at startup"
+        );
     }
 
     #[test]

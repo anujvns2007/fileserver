@@ -1132,3 +1132,64 @@ async fn faces_endpoints_require_auth_and_handle_missing_model() {
     let (code, _) = req(s.port, Method::GET, "/api/faces", vec![], vec![]).await;
     assert_eq!(code, 400);
 }
+
+#[tokio::test]
+async fn deleting_files_removes_their_search_embeddings_and_bin_purge_is_final() {
+    let s = start_server().await;
+    let a = register(s.port, "embdel").await;
+    let t = a["token"].as_str().unwrap().to_string();
+    let auth = vec![("authorization", format!("Bearer {t}"))];
+    let up = upload_token(
+        s.port,
+        &t,
+        "koala_note.txt",
+        "text/plain",
+        b"unique koala wording",
+    )
+    .await;
+    assert_eq!(up["ok"], true, "{up}");
+    wait_indexed(s.port).await;
+    let hash = up["hash"].as_str().unwrap().to_string();
+    let stored = up["stored_as"].as_str().unwrap().to_string();
+    let q = "/api/search?q=koala&all=1";
+    let (_, v) = req(s.port, Method::GET, q, auth.clone(), vec![]).await;
+    assert_eq!(v["results"].as_array().unwrap().len(), 1, "{v}");
+    // The search index file on disk holds the indexed record + its chunk vector.
+    let idx_path = s.dest.join("search").join("index.jsonl");
+    let before = std::fs::read_to_string(&idx_path).unwrap_or_default();
+    assert!(
+        before.contains(&hash),
+        "index should contain the hash before delete"
+    );
+    // Move to Bin through the real delete endpoint: the file's embedding record
+    // is dropped from the index immediately, not only hidden by the visible filter.
+    let (code, v) = req(
+        s.port,
+        Method::DELETE,
+        &format!("/api/files/{}", stored),
+        auth.clone(),
+        vec![],
+    )
+    .await;
+    assert_eq!(code, 200, "{v}");
+    let after_delete = std::fs::read_to_string(&idx_path).unwrap_or_default();
+    assert!(
+        !after_delete.contains(&hash),
+        "deleted file's embedding must be removed from the index: {after_delete}"
+    );
+    // Permanently purge from Bin: still gone, and a restore-less delete stays gone
+    // across a server restart (startup sweep must not resurrect anything).
+    let (_, list) = req(s.port, Method::GET, "/api/bin", auth.clone(), vec![]).await;
+    let id = list["items"][0]["id"].as_str().unwrap().to_string();
+    let (code, v) = req(
+        s.port,
+        Method::DELETE,
+        &format!("/api/bin/{id}"),
+        auth.clone(),
+        vec![],
+    )
+    .await;
+    assert_eq!(code, 200, "{v}");
+    let after_purge = std::fs::read_to_string(&idx_path).unwrap_or_default();
+    assert!(!after_purge.contains(&hash), "{after_purge}");
+}

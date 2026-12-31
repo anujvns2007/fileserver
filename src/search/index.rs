@@ -83,6 +83,19 @@ impl SearchIndex {
         Ok(existed)
     }
 
+    /// Remove several hashes with a single rewrite of the index file.
+    pub fn remove_many(&mut self, hashes: &[String]) -> usize {
+        let before = self.records.len();
+        for h in hashes {
+            self.records.remove(h);
+        }
+        let removed = before - self.records.len();
+        if removed > 0 {
+            let _ = self.compact();
+        }
+        removed
+    }
+
     /// Rewrite the file with one line per live record (atomic tmp + fsync + rename).
     pub fn compact(&mut self) -> io::Result<()> {
         use std::io::Write;
