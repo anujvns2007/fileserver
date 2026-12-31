@@ -111,6 +111,16 @@ overrides, external endpoints) live in `<dest>/search/settings.json`; the model
 mirror is `hf_base_url` in `<models-dir>/sources.json` (also editable from
 Settings).
 
+**Face tags & recognition** — download the face model in Settings → Search &
+AI (buffalo_l: SCRFD detection + ArcFace embeddings, ~190 MB, InsightFace
+non-commercial research license). Open a photo in the viewer: detected faces get
+boxes and a row of face chips with a name field; type a name (e.g. `Anuj`) to
+tag that face. The same face in other photos is then recognized and labelled
+automatically (`face match`), and typing the person's name in search lists their
+photos. Tags/people live in `<dest>/search/faces.jsonl` and
+`<dest>/search/people.json`; existing photos are scanned in the background once
+the model is installed.
+
 **Models from outside:**
 
 - **Existing folder on disk** — each model row in Settings → Search & AI has

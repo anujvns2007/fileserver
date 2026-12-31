@@ -45,6 +45,11 @@ All notable changes to Photo Sync are documented here. Format follows
 - `cargo fmt --check` and clippy are clean (CI gates pass).
 
 ### Added
+- Face tags and recognition: buffalo_l (SCRFD detection + ArcFace embedding ONNX,
+  opt-in model download) detects faces in photos; a name field per face chip
+  (and clickable face boxes) tags a face as a person, and the same face is then
+  recognized and labelled in every other photo. Person-name search returns their
+  photos; `/api/faces`, `/api/faces/tag`, `/api/faces/crop`, `/api/faces/people`.
 - AI search model flexibility: per-model **Use existing folder…** (point at
   model files already on disk), per-model **Hugging Face repo URL**, and
   **External inference servers** (OpenAI-compatible endpoints for embedding,

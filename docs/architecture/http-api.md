@@ -33,6 +33,11 @@ All routes are served by the same Salvo router (TCP + QUIC listeners and the opt
 | `POST` | `/api/search/models/{id}/cancel` | loopback-only: cancel an in-progress download (keeps `.part` for resume) |
 | `GET`/`POST` | `/api/search/settings` | loopback-only: indexing toggle, mirror `hf_base_url`, per-model `dir` / `repo_url`, external endpoints (`role`=embed/rerank/asr, `base_url`, `ext_model`) |
 | `POST` | `/api/search/external/test` | loopback-only: probe an OpenAI-compatible `base_url` (reachability + embeddings) |
+| `GET` | `/api/faces?hash=` | faces in one photo with label/recognized/tagged + bbox (auth) |
+| `POST` | `/api/faces/tag` | `{hash, index, name}` — tag a face; empty name clears (auth) |
+| `GET` | `/api/faces/crop?hash=&index=` | JPEG face thumbnail (auth) |
+| `GET` | `/api/faces/people` | named people with tagged/recognized counts (auth) |
+| `DELETE` | `/api/faces/people/{id}` | remove a person and clear its tags (auth) |
 | `POST` | `/api/search/forget` | loopback-only: remove one `hash` from the search index |
 | `DELETE` | `/api/search/models/{id}` | loopback-only: remove a model (default models folder only) |
 | `POST` | `/api/search/reindex` | loopback-only: clear the index and re-enqueue every file |

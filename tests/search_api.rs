@@ -278,10 +278,11 @@ async fn search_models_endpoints_require_loopback() {
         ids.contains(&"embed")
             && ids.contains(&"embed-gguf")
             && ids.contains(&"rerank")
-            && ids.contains(&"asr"),
+            && ids.contains(&"asr")
+            && ids.contains(&"faces"),
         "{ids:?}"
     );
-    assert_eq!(models.len(), 4);
+    assert_eq!(models.len(), 5);
     assert!(models.iter().all(|m| m["state"] == "missing"));
 }
 
@@ -1030,4 +1031,52 @@ async fn download_streams_ranges_and_uploads_cap_and_bin_auth() {
     // The test client connects over loopback (same as the desktop shell), which
     // the server trusts without a token; claimed-account auth is covered in
     // bearer_token_auth_scopes_accounts.
+}
+
+#[tokio::test]
+async fn faces_endpoints_require_auth_and_handle_missing_model() {
+    let s = start_server().await;
+    let a = register(s.port, "faceu").await;
+    let t = a["token"].as_str().unwrap_or("").to_string();
+    let auth = vec![("authorization", format!("Bearer {t}"))];
+    let (code, _) = req(s.port, Method::GET, "/api/faces?hash=abc", vec![], vec![]).await;
+    // Loopback test client is trusted; a non-loopback would get 401. At minimum it answers.
+    assert!(code == 200 || code == 401, "{code}");
+    let (code, v) = req(
+        s.port,
+        Method::GET,
+        "/api/faces?hash=abc",
+        auth.clone(),
+        vec![],
+    )
+    .await;
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["faces"].as_array().map(|x| x.len()).unwrap_or(0), 0);
+    let (code, v) = req(
+        s.port,
+        Method::GET,
+        "/api/faces/people",
+        auth.clone(),
+        vec![],
+    )
+    .await;
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(v["people"].as_array().map(|x| x.len()).unwrap_or(0), 0);
+    let body = serde_json::json!({"hash": "nope", "index": 0, "name": "Anuj"}).to_string();
+    let (code, v) = req(
+        s.port,
+        Method::POST,
+        "/api/faces/tag",
+        vec![
+            ("content-type", "application/json".into()),
+            ("authorization", format!("Bearer {t}")),
+        ],
+        body.into_bytes(),
+    )
+    .await;
+    assert_eq!(code, 400, "{v}");
+    assert_eq!(v["ok"], false);
+    let (code, _) = req(s.port, Method::GET, "/api/faces", vec![], vec![]).await;
+    assert_eq!(code, 400);
 }

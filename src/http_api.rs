@@ -361,6 +361,11 @@ pub fn router(state: AppState) -> Router {
                         .post(search_external_test_handler),
                 )
                 .push(Router::with_path("api/search/forget").post(search_forget_handler))
+                .push(Router::with_path("api/faces").get(faces_get_handler))
+                .push(Router::with_path("api/faces/tag").post(faces_tag_handler))
+                .push(Router::with_path("api/faces/crop").get(face_crop_handler))
+                .push(Router::with_path("api/faces/people").get(people_list_handler))
+                .push(Router::with_path("api/faces/people/{id}").delete(people_delete_handler))
                 .push(Router::with_path("api/search/reindex").post(search_reindex_handler))
                 .push(
                     Router::with_path("api/admin/quota")
@@ -2396,7 +2401,7 @@ async fn search_status_handler(depot: &mut Depot, res: &mut Response) {
         None => json_resp(
             res,
             StatusCode::OK,
-            json!({"ready": false, "models": {"embed": "missing", "rerank": "missing", "asr": "missing"}, "indexed": 0, "skipped": 0, "failed": 0, "pending": 0, "dim": 256}),
+            json!({"ready": false, "models": {"embed": "missing", "rerank": "missing", "asr": "missing", "faces": "missing"}, "indexed": 0, "skipped": 0, "failed": 0, "pending": 0, "dim": 256}),
         ),
     }
 }
@@ -2714,4 +2719,201 @@ async fn search_forget_handler(req: &mut Request, depot: &mut Depot, res: &mut R
     };
     let removed = e.forget(hash);
     json_resp(res, StatusCode::OK, json!({"ok": true, "removed": removed}))
+}
+
+// ---------------------------------------------------------------------------
+// Face recognition: labels, tagging, people
+// ---------------------------------------------------------------------------
+
+/// GET /api/faces?hash=<hash> — faces detected in one photo (bboxes in image
+/// pixels) with their label (explicit tag or recognized person name).
+#[handler]
+async fn faces_get_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    if auth_slug(req, depot).is_none() && !is_loopback(req) {
+        return json_resp(
+            res,
+            StatusCode::UNAUTHORIZED,
+            json!({"ok": false, "error": "login required"}),
+        );
+    }
+    let hash = q_or_header(req, "hash", "x-hash");
+    if hash.is_empty() {
+        return json_resp(
+            res,
+            StatusCode::BAD_REQUEST,
+            json!({"ok": false, "error": "hash required"}),
+        );
+    }
+    let st = state(depot);
+    let Some(e) = &st.search else {
+        return json_resp(
+            res,
+            StatusCode::OK,
+            json!({"ok": true, "hash": hash, "faces": [], "model_ready": false}),
+        );
+    };
+    let engine = Arc::clone(e);
+    let h = hash.clone();
+    match tokio::task::spawn_blocking(move || engine.faces_json(&h)).await {
+        Ok(v) => json_resp(res, StatusCode::OK, v),
+        Err(err) => json_resp(
+            res,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({"ok": false, "error": err.to_string()}),
+        ),
+    }
+}
+
+/// POST /api/faces/tag {hash, index, name} — tag face `index` of `hash` as `name`
+/// (empty name clears the tag). Tagging teaches the person so the same face is
+/// recognized in other photos.
+#[handler]
+async fn faces_tag_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    if auth_slug(req, depot).is_none() && !is_loopback(req) {
+        return json_resp(
+            res,
+            StatusCode::UNAUTHORIZED,
+            json!({"ok": false, "error": "login required"}),
+        );
+    }
+    let body: Value = req.parse_json().await.unwrap_or(json!({}));
+    let hash = body
+        .get("hash")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let idx = body.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    let name = body
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if hash.is_empty() {
+        return json_resp(
+            res,
+            StatusCode::BAD_REQUEST,
+            json!({"ok": false, "error": "hash required"}),
+        );
+    }
+    let st = state(depot);
+    let Some(e) = &st.search else {
+        return json_resp(
+            res,
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({"ok": false, "error": "search disabled"}),
+        );
+    };
+    let engine = Arc::clone(e);
+    match tokio::task::spawn_blocking(move || engine.tag_face(&hash, idx, &name)).await {
+        Ok(Ok(v)) => json_resp(res, StatusCode::OK, v),
+        Ok(Err(msg)) => json_resp(
+            res,
+            StatusCode::BAD_REQUEST,
+            json!({"ok": false, "error": msg}),
+        ),
+        Err(err) => json_resp(
+            res,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({"ok": false, "error": err.to_string()}),
+        ),
+    }
+}
+
+/// GET /api/faces/people — named people and how many reference faces each has.
+#[handler]
+async fn people_list_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    if auth_slug(req, depot).is_none() && !is_loopback(req) {
+        return json_resp(
+            res,
+            StatusCode::UNAUTHORIZED,
+            json!({"ok": false, "error": "login required"}),
+        );
+    }
+    let st = state(depot);
+    match &st.search {
+        Some(e) => json_resp(res, StatusCode::OK, e.people_json()),
+        None => json_resp(res, StatusCode::OK, json!({"ok": true, "people": []})),
+    }
+}
+
+/// DELETE /api/faces/people/{id} — remove a person (clears all its tags).
+#[handler]
+async fn people_delete_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    if auth_slug(req, depot).is_none() && !is_loopback(req) {
+        return json_resp(
+            res,
+            StatusCode::UNAUTHORIZED,
+            json!({"ok": false, "error": "login required"}),
+        );
+    }
+    let _id = req.param::<String>("id").unwrap_or_default();
+    let st = state(depot);
+    let Some(e) = &st.search else {
+        return json_resp(
+            res,
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({"ok": false, "error": "search disabled"}),
+        );
+    };
+    let engine = Arc::clone(e);
+    match tokio::task::spawn_blocking(move || engine.delete_person(&_id)).await {
+        Ok(Ok(v)) => json_resp(res, StatusCode::OK, v),
+        Ok(Err(msg)) => json_resp(
+            res,
+            StatusCode::BAD_REQUEST,
+            json!({"ok": false, "error": msg}),
+        ),
+        Err(err) => json_resp(
+            res,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({"ok": false, "error": err.to_string()}),
+        ),
+    }
+}
+
+/// GET /api/faces/crop?hash=&index= — JPEG thumbnail of one face.
+#[handler]
+async fn face_crop_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    if auth_slug(req, depot).is_none() && !is_loopback(req) {
+        return json_resp(
+            res,
+            StatusCode::UNAUTHORIZED,
+            json!({"ok": false, "error": "login required"}),
+        );
+    }
+    let hash = q_or_header(req, "hash", "x-hash");
+    let idx = q_or_header(req, "index", "x-index")
+        .parse::<usize>()
+        .unwrap_or(0);
+    let st = state(depot);
+    let Some(e) = &st.search else {
+        return json_resp(
+            res,
+            StatusCode::NOT_FOUND,
+            json!({"ok": false, "error": "search disabled"}),
+        );
+    };
+    let engine = Arc::clone(e);
+    match tokio::task::spawn_blocking(move || engine.face_crop_jpeg(&hash, idx)).await {
+        Ok(Ok(bytes)) => {
+            cors(res);
+            res.headers_mut()
+                .insert("content-type", HeaderValue::from_static("image/jpeg"));
+            res.headers_mut().insert(
+                "cache-control",
+                HeaderValue::from_static("private, max-age=300"),
+            );
+            res.render(Bytes::from(bytes));
+        }
+        Ok(Err(msg)) => json_resp(
+            res,
+            StatusCode::NOT_FOUND,
+            json!({"ok": false, "error": msg}),
+        ),
+        Err(err) => json_resp(
+            res,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({"ok": false, "error": err.to_string()}),
+        ),
+    }
 }

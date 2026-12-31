@@ -237,6 +237,17 @@
   .pe-stage.pe-scrollable { cursor: grab; }
   .pe-stage.pe-grabbing { cursor: grabbing; }
   .pe-canvas { position: absolute; left: 0; top: 0; display: block; max-width: none; max-height: none; background: transparent; user-select: none; -webkit-user-drag: none; pointer-events: none; }
+  .pe-faces { position: absolute; inset: 0; pointer-events: none; z-index: 3; }
+  .pe-face { position: absolute; border: 2px solid rgba(255,255,255,.85); border-radius: 8px; pointer-events: auto; cursor: pointer; box-sizing: border-box; }
+  .pe-face.named { border-color: #22c55e; }
+  .pe-face .pe-facename { position: absolute; left: 0; top: -22px; background: rgba(0,0,0,.72); color: #fff; font-size: 11px; font-weight: 700; padding: 2px 6px; border-radius: 6px; white-space: nowrap; }
+  .pe-face.named .pe-facename { background: rgba(34,197,94,.9); color: #06240f; }
+  .vfaces { display: flex; align-items: center; gap: 8px; padding: 8px 16px; border-top: 1px solid var(--line); overflow-x: auto; flex-wrap: nowrap; }
+  .vfaces[hidden] { display: none; }
+  .vface { display: inline-flex; align-items: center; gap: 6px; flex: none; border: 1.5px solid var(--line); border-radius: 999px; padding: 4px 10px 4px 4px; background: var(--field); color: var(--ink); font-size: 12px; font-weight: 650; }
+  .vface img { width: 30px; height: 30px; border-radius: 50%; object-fit: cover; }
+  .vface.named { border-color: #22c55e; background: rgba(34,197,94,.12); }
+  .vface input { width: 110px; border: 0; background: transparent; color: var(--ink); font: inherit; font-size: 12px; padding: 2px; outline: none; }
   /* Spacer that gives the stage a scrollable area only when the photo is zoomed past fit. */
   .pe-stage.pe-scrollable::before { content: ""; display: block; width: var(--pe-w, 100%); height: var(--pe-h, 100%); }
   .pe-msg { position: absolute; inset: 0; display: grid; place-items: center; color: #9a8f83; font-size: 14px; }
@@ -519,11 +530,12 @@
       <button class="vclose" id="vClose">Close</button>
     </div>
     <div class="vbody" id="vBody"></div>
+    <div class="vfaces" id="vFaces" hidden></div>
     <div class="vfoot" id="vFoot"></div>
   </div>
 </div>
 <div class="toast" id="toast"></div>
-<script src="http://127.0.0.1:44790/photo-editor.js?v=4"></script>
+<script src="http://127.0.0.1:44790/photo-editor.js?v=5"></script>
 <script>
 (() => {
   "use strict";
@@ -572,6 +584,8 @@
       if (cmd === "search_voice") return { ok: true, transcript: "beach sunset", mode: "hybrid", results: [], models_missing: ["asr"] };
       if (cmd === "search_model_download" || cmd === "search_model_remove" || cmd === "search_reindex" || cmd === "search_model_cancel" || cmd === "search_forget" || cmd === "search_settings") return { ok: true };
       if (cmd === "search_settings_get") return { ok: true, indexing_enabled: true, hf_base_url: null, hf_base_url_effective: "https://huggingface.co", hf_base_url_locked: false, external: {} };
+      if (cmd === "search_faces") return { ok: true, faces: [] };
+      if (cmd === "search_faces_tag") return { ok: true, faces: [] };
       if (cmd === "search_pick_folder") return { ok: true, path: "/Users/preview/models-existing" };
       if (cmd === "search_external_test") return { ok: true, result: { reachable: true, embed_ok: true, dim: 768 } };
       if (cmd === "choose_models_folder") return { ok: true, path: "/Users/preview/models" };
@@ -1196,6 +1210,7 @@
     $("overlay").classList.remove("on");
     v.innerHTML = "";
     $("vFoot").innerHTML = "";
+    clearFaces();
   }
   $("vClose").onclick = closeViewer;
   $("overlay").onclick = (e) => { if (e.target === $("overlay")) closeViewer(); };
@@ -1259,7 +1274,110 @@
 
   // ----- photo -----
   let activeEditor = null;
+  // ---- face tags in the photo viewer ----
+  let lastFaceNatural = null;
+  let lastFaceList = [];
+  let faceTimer = null;
+  function clearFaces() {
+    clearTimeout(faceTimer);
+    lastFaceList = [];
+    const box = $("vFaces");
+    if (box) { box.hidden = true; box.innerHTML = ""; }
+    document.querySelectorAll(".pe-faces").forEach((el) => el.remove());
+    lastFaceNatural = null;
+  }
+  function faceLayer() {
+    const stage = document.querySelector(".pe-stage");
+    const canvas = stage && stage.querySelector(".pe-canvas");
+    if (!stage || !canvas) return null;
+    let layer = stage.querySelector(".pe-faces");
+    if (!layer) { layer = document.createElement("div"); layer.className = "pe-faces"; stage.appendChild(layer); }
+    layer.style.left = canvas.style.left || "0px";
+    layer.style.top = canvas.style.top || "0px";
+    layer.style.width = canvas.style.width;
+    layer.style.height = canvas.style.height;
+    layer.innerHTML = "";
+    return layer;
+  }
+  function drawFaceOverlay(faces) {
+    const layer = faceLayer();
+    if (!layer || !lastFaceNatural || !lastFaceNatural.w) return;
+    const sx = layer.clientWidth / lastFaceNatural.w, sy = layer.clientHeight / lastFaceNatural.h;
+    for (const f of faces) {
+      const b = f.bbox;
+      const el = document.createElement("button");
+      el.type = "button";
+      el.className = "pe-face" + (f.label ? " named" : "");
+      el.style.left = (b[0] * sx) + "px";
+      el.style.top = (b[1] * sy) + "px";
+      el.style.width = ((b[2] - b[0]) * sx) + "px";
+      el.style.height = ((b[3] - b[1]) * sy) + "px";
+      el.title = f.label ? `Face: ${f.label}` : "Unnamed face — type a name below";
+      el.innerHTML = `<span class="pe-facename">${esc(f.label || "Name?")}</span>`;
+      el.onclick = (ev) => {
+        ev.stopPropagation();
+        const inp = document.querySelector(`.vface[data-fi="${f.index}"] input`);
+        if (inp) { inp.focus(); inp.select(); }
+      };
+      layer.appendChild(el);
+    }
+  }
+  async function tagFace(hash, index, name) {
+    const r = await ipc({ cmd: "search_faces_tag", hash, index, name });
+    if (!r || !r.ok) { toast((r && r.error) || "Tag failed"); return; }
+    renderFaceBar(r.faces || [], lastFaceNatural);
+    drawFaceOverlay((r.faces || []).map((x) => ({ ...x, hash })));
+    toast(name ? "Tagged — same face is now recognized in other photos" : "Tag cleared");
+  }
+  function renderFaceBar(faces, natural) {
+    lastFaceNatural = natural || lastFaceNatural;
+    lastFaceList = faces || [];
+    const box = $("vFaces");
+    if (!box) return;
+    if (!faces.length) { box.hidden = true; box.innerHTML = ""; return; }
+    box.hidden = false;
+    const cur = viewerList[viewerIdx];
+    const hash = cur && cur.hash;
+    box.innerHTML = faces.map((f) => `<span class="vface ${f.label ? "named" : ""}" data-fi="${f.index}"><img src="${state.localUrl}/api/faces/crop?hash=${encodeURIComponent(hash || "")}&index=${f.index}" alt="" loading="lazy"><input type="text" maxlength="40" value="${esc(f.label || "")}" placeholder="Name this face…" aria-label="Name face ${f.index + 1}"></span>`).join("");
+    box.querySelectorAll(".vface input").forEach((inp) => {
+      let last = inp.value;
+      const save = async () => {
+        const v = inp.value.trim();
+        if (v === last) return;
+        last = v;
+        await tagFace(hash, Number(inp.closest(".vface").dataset.fi), v);
+      };
+      inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); inp.blur(); } });
+      inp.addEventListener("blur", save);
+    });
+  }
+  async function loadFaces(f) {
+    clearFaces();
+    if (!f || !f.hash) return;
+    const hash = f.hash;
+    const r = await ipc({ cmd: "search_faces", hash });
+    if (!r || !r.ok || !r.faces || !r.faces.length) return;
+    const cur = viewerList[viewerIdx];
+    if (!cur || cur.hash !== hash) return;
+    const img = new Image();
+    img.onload = () => {
+      const c2 = viewerList[viewerIdx];
+      if (!c2 || c2.hash !== hash) return;
+      lastFaceNatural = { w: img.naturalWidth, h: img.naturalHeight };
+      renderFaceBar(r.faces, lastFaceNatural);
+      drawFaceOverlay(r.faces.map((x) => ({ ...x, hash })));
+      clearTimeout(faceTimer);
+      const tick = () => {
+        if (!lastFaceNatural || !$("vFaces") || $("vFaces").hidden) return;
+        drawFaceOverlay(lastFaceList.map((x) => ({ ...x, hash })));
+        faceTimer = setTimeout(tick, 500);
+      };
+      faceTimer = setTimeout(tick, 500);
+    };
+    img.src = mediaUrl(f);
+  }
   function openImageViewer(f) {
+    loadFaces(f);
     if (activeEditor) { try { activeEditor.destroy(); } catch (e) {} activeEditor = null; }
     const body = $("vBody");
     foot("");

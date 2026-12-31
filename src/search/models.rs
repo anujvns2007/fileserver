@@ -194,6 +194,29 @@ pub const MODELS: &[ModelSpec] = &[
             ),
         ],
     },
+    ModelSpec {
+        id: "faces",
+        label: "Face detection + recognition (buffalo_l)",
+        repo: "immich-app/buffalo_l",
+        revision: "d09715916a0778919a770c343533641e250b8699",
+        license: "InsightFace non-commercial research license (see repo README)",
+        files: &[
+            f(
+                "detection/model.onnx",
+                "det.onnx",
+                16923827,
+                "5838f7fe053675b1c7a08b633df49e7af5495cee0493c7dcf6697200b85b5b91",
+                false,
+            ),
+            f(
+                "recognition/model.onnx",
+                "rec.onnx",
+                174383860,
+                "4c06341c33c2ca1f86781dab0e829f88ad5b64be9fba56e56bc9ebdefc619e43",
+                false,
+            ),
+        ],
+    },
 ];
 
 pub fn hf_url(base: &str, spec: &ModelSpec, file: &ManifestFile) -> String {
@@ -272,6 +295,7 @@ pub fn model_dir_name(id: &str) -> &str {
         "embed-gguf" => "embeddinggemma-2-gguf",
         "rerank" => "rerank-minilm-l6",
         "asr" => "tinyasr",
+        "faces" => "faces-buffalo-l",
         _ => id,
     }
 }

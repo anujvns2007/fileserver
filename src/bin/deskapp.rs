@@ -918,6 +918,51 @@ fn handle_ipc(ctx: &Ctx, body: &str) -> (String, String) {
                 .unwrap_or_default();
             serde_json::from_str(&body).unwrap_or_else(|_| serde_json::json!({"ok": false}))
         }
+        "search_faces" => {
+            let hash = v["hash"].as_str().unwrap_or("");
+            let enc: String = hash
+                .bytes()
+                .map(|b| {
+                    if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+                        (b as char).to_string()
+                    } else {
+                        format!("%{:02X}", b)
+                    }
+                })
+                .collect();
+            let body = http_get(ctx, &format!("/api/faces?hash={}", enc));
+            serde_json::from_str(&body)
+                .unwrap_or_else(|_| serde_json::json!({"ok": false, "error": "faces failed"}))
+        }
+        "search_faces_tag" => {
+            let tmp = std::env::temp_dir().join(format!("ps-facetag-{}.json", uuid_like()));
+            let payload = serde_json::json!({
+                "hash": v["hash"].as_str().unwrap_or(""),
+                "index": v["index"].as_u64().unwrap_or(0),
+                "name": v["name"].as_str().unwrap_or(""),
+            });
+            let _ = std::fs::write(&tmp, payload.to_string());
+            let out = Command::new("curl")
+                .args([
+                    "-s",
+                    "-m",
+                    "15",
+                    "-X",
+                    "POST",
+                    "-H",
+                    "content-type: application/json",
+                    "--data-binary",
+                    &format!("@{}", tmp.display()),
+                    "http://127.0.0.1:44790/api/faces/tag",
+                ])
+                .output();
+            let _ = std::fs::remove_file(&tmp);
+            let body = out
+                .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+                .unwrap_or_default();
+            serde_json::from_str(&body)
+                .unwrap_or_else(|_| serde_json::json!({"ok": false, "error": "tag failed"}))
+        }
         "search_forget" => {
             let hash = v["hash"].as_str().unwrap_or("");
             let tmp = std::env::temp_dir().join(format!("ps-forget-{}.json", uuid_like()));

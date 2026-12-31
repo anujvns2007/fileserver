@@ -7,6 +7,7 @@ pub mod embed;
 pub mod embed_llama;
 pub mod external;
 pub mod extract;
+pub mod faces;
 pub mod index;
 pub mod models;
 pub mod rank;
@@ -269,6 +270,15 @@ pub fn chunks_to_record_with_model(
     }
 }
 
+/// Image extensions eligible for face detection.
+pub fn is_image_name(name: &str) -> bool {
+    let e = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    matches!(
+        e.as_str(),
+        "jpg" | "jpeg" | "png" | "webp" | "bmp" | "tif" | "tiff" | "gif"
+    )
+}
+
 /// Visible hashes across all accounts: hash -> owner slug (duplicate sightings use the first owner).
 pub fn visible_hashes(store: &crate::store::Store) -> HashMap<String, String> {
     let mut out = HashMap::new();
@@ -372,6 +382,10 @@ pub struct SearchEngine {
     settings: Mutex<settings::SearchSettings>,
     /// Buffered PCM for external (non-streaming) ASR voice sessions.
     external_streams: Mutex<HashMap<String, Vec<f32>>>,
+    /// Face detection/recognition engine (buffalo_l ONNX), loaded lazily.
+    faces: Mutex<ModelSlot<faces::FaceEngine>>,
+    /// Per-image face detections + named people (faces.jsonl / people.json).
+    face_store: Mutex<faces::FaceStore>,
 }
 
 impl SearchEngine {
@@ -381,6 +395,7 @@ impl SearchEngine {
             index::SearchIndex::open(&cfg.dest.join("search").join("index.jsonl")).unwrap()
         });
         let (tx, rx) = mpsc::channel::<Job>();
+        let cfg_dest_for_faces = cfg.dest.clone();
         let engine = Arc::new(SearchEngine {
             cfg,
             index: Mutex::new(idx),
@@ -402,6 +417,8 @@ impl SearchEngine {
             download_resumed: Mutex::new(HashSet::new()),
             settings: Mutex::new(settings::SearchSettings::default()),
             external_streams: Mutex::new(HashMap::new()),
+            faces: Mutex::new(ModelSlot::Unloaded),
+            face_store: Mutex::new(faces::FaceStore::open(&cfg_dest_for_faces)),
         });
         engine.load_settings();
         // Worker thread: blocking CPU work, one job at a time.
@@ -439,6 +456,7 @@ impl SearchEngine {
             })
             .expect("spawn search worker");
         engine.backfill();
+        engine.backfill_faces();
         engine
     }
 
@@ -689,6 +707,38 @@ impl SearchEngine {
         }
     }
 
+    fn faces_ready(&self) -> bool {
+        matches!(self.model_state_of("faces"), ModelState::Ready)
+    }
+
+    fn ensure_faces(&self) -> Option<Arc<faces::FaceEngine>> {
+        let mut slot = self.faces.lock().unwrap();
+        if let ModelSlot::Unloaded = *slot {
+            let loaded = if self.faces_ready() {
+                let dir = self
+                    .settings
+                    .lock()
+                    .unwrap()
+                    .model_dir_for(&self.cfg.models_dir, "faces");
+                match faces::FaceEngine::load(&dir) {
+                    Ok(f) => Some(Arc::new(f)),
+                    Err(e) => {
+                        tracing::warn!("search: face model load failed: {e}");
+                        self.load_failed.lock().unwrap().insert("faces".into());
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            *slot = ModelSlot::Loaded(loaded);
+        }
+        match &*slot {
+            ModelSlot::Loaded(Some(f)) => Some(Arc::clone(f)),
+            _ => None,
+        }
+    }
+
     /// Process one job: extract, transcribe if needed, embed if a model is ready, append record.
     fn process(&self, job: Job) {
         // Two-stage: a record that already has chunks but no vectors (or a different model id)
@@ -898,8 +948,275 @@ impl SearchEngine {
             // image too large or unsupported
         }
 
+        // Faces: detect + embed for images once the face model is installed (photos
+        // already indexed get them via backfill_faces).
+        if rec.source == "vision" || (rec.source == "filename" && is_image_name(&job.name)) {
+            self.index_faces_for(&job.hash, &job.path);
+        }
+
         let mut idx = self.index.lock().unwrap();
         let _ = idx.append(&rec);
+    }
+
+    /// Detect + store faces for one image hash (no-op without the face model or if
+    /// already computed for this model).
+    fn index_faces_for(&self, hash: &str, path: &std::path::Path) {
+        if !self.faces_ready() {
+            return;
+        }
+        if self
+            .face_store
+            .lock()
+            .unwrap()
+            .has_faces(hash, faces::FACE_MODEL_ID)
+        {
+            return;
+        }
+        let Some(fe) = self.ensure_faces() else {
+            return;
+        };
+        match fe.detect_and_embed(path) {
+            Ok(raw) => {
+                if let Err(e) =
+                    self.face_store
+                        .lock()
+                        .unwrap()
+                        .set_faces(hash, faces::FACE_MODEL_ID, raw)
+                {
+                    tracing::warn!("search: faces save failed for {hash}: {e}");
+                }
+            }
+            Err(e) => tracing::warn!("search: face detect failed for {hash}: {e}"),
+        }
+    }
+
+    /// Queue face detection for every visible image that has no faces yet
+    /// (runs on a background thread so callers such as startup/settings never block).
+    pub fn backfill_faces(self: &Arc<Self>) {
+        if !self.faces_ready() {
+            return;
+        }
+        let engine = Arc::clone(self);
+        std::thread::spawn(move || {
+            let Some(fe) = engine.ensure_faces() else {
+                return;
+            };
+            let have: HashSet<String> = engine
+                .face_store
+                .lock()
+                .unwrap()
+                .faces_for_model(faces::FACE_MODEL_ID)
+                .into_iter()
+                .map(|r| r.hash.clone())
+                .collect();
+            let mut todo: Vec<(String, PathBuf)> = Vec::new();
+            let mut listed = HashSet::new();
+            for rec in engine.store.devices_snapshot() {
+                for e in engine.store.list(&rec.slug) {
+                    if !listed.insert(e.hash.clone())
+                        || !is_image_name(&e.name)
+                        || have.contains(&e.hash)
+                    {
+                        continue;
+                    }
+                    todo.push((
+                        e.hash.clone(),
+                        engine.store.files_dir(&rec.slug).join(&e.stored_as),
+                    ));
+                }
+            }
+            for (hash, path) in todo {
+                match fe.detect_and_embed(&path) {
+                    Ok(raw) => {
+                        if let Err(e) = engine.face_store.lock().unwrap().set_faces(
+                            &hash,
+                            faces::FACE_MODEL_ID,
+                            raw,
+                        ) {
+                            tracing::warn!("search: faces save failed for {hash}: {e}");
+                        }
+                    }
+                    Err(e) => tracing::warn!("search: face detect failed for {hash}: {e}"),
+                }
+            }
+        });
+    }
+
+    /// Faces for one file hash (bboxes in original pixels + label/recognized/score).
+    pub fn faces_json(&self, hash: &str) -> serde_json::Value {
+        let fs = self.face_store.lock().unwrap();
+        let rec = fs.get(hash);
+        let list: Vec<serde_json::Value> = rec
+            .map(|r| {
+                r.faces
+                    .iter()
+                    .enumerate()
+                    .map(|(i, f)| {
+                        let (label, recognized) = match fs.label_for(f) {
+                            Some((l, r)) => (Some(l), r),
+                            None => (None, false),
+                        };
+                        serde_json::json!({
+                            "index": i, "bbox": f.bbox, "score": f.score,
+                            "label": label, "recognized": recognized,
+                            "tagged": f.tag.is_some(),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        serde_json::json!({"ok": true, "hash": hash, "faces": list, "model_ready": self.faces_ready()})
+    }
+
+    /// JPEG crop of face `idx` in `hash` (for face chips in the UI).
+    pub fn face_crop_jpeg(&self, hash: &str, idx: usize) -> Result<Vec<u8>, String> {
+        let (bbox, file) = {
+            let fs = self.face_store.lock().unwrap();
+            let rec = fs
+                .get(hash)
+                .ok_or_else(|| "no faces for this photo".to_string())?;
+            let f = rec
+                .faces
+                .get(idx)
+                .ok_or_else(|| "face index out of range".to_string())?;
+            (
+                f.bbox,
+                self.file_path_for_hash(hash)
+                    .ok_or_else(|| "file not found".to_string())?,
+            )
+        };
+        let img = image::open(&file).map_err(|e| e.to_string())?;
+        let crop = faces::face_crop(&img, bbox, 160);
+        let mut out = Vec::new();
+        let mut cur = std::io::Cursor::new(&mut out);
+        image::DynamicImage::ImageRgb8(crop)
+            .write_to(&mut cur, image::ImageFormat::Jpeg)
+            .map_err(|e| e.to_string())?;
+        Ok(out)
+    }
+
+    fn file_path_for_hash(&self, hash: &str) -> Option<PathBuf> {
+        for rec in self.store.devices_snapshot() {
+            for e in self.store.list(&rec.slug) {
+                if e.hash == hash {
+                    return Some(self.store.files_dir(&rec.slug).join(&e.stored_as));
+                }
+            }
+        }
+        None
+    }
+
+    /// Tag face `idx` of `hash` with a name (empty clears it).
+    pub fn tag_face(
+        &self,
+        hash: &str,
+        idx: usize,
+        name: &str,
+    ) -> Result<serde_json::Value, String> {
+        {
+            let mut fs = self.face_store.lock().unwrap();
+            fs.tag_face(hash, idx, name)?;
+        }
+        Ok(self.faces_json(hash))
+    }
+
+    /// Remove a named person (clears its tags everywhere).
+    pub fn delete_person(&self, id: &str) -> Result<serde_json::Value, String> {
+        let removed = self.face_store.lock().unwrap().delete_person(id)?;
+        Ok(serde_json::json!({"ok": true, "removed": removed}))
+    }
+
+    /// People with counts of tagged/recognized faces across all stored images.
+    pub fn people_json(&self) -> serde_json::Value {
+        let fs = self.face_store.lock().unwrap();
+        let people: Vec<serde_json::Value> = fs
+            .people()
+            .iter()
+            .map(|p| {
+                let recs = fs.faces_for_model(faces::FACE_MODEL_ID);
+                let mut tagged = 0usize;
+                let mut recognized = 0usize;
+                for r in &recs {
+                    for f in &r.faces {
+                        match fs.label_for(f) {
+                            Some((l, rec)) if l.eq_ignore_ascii_case(&p.name) => {
+                                if rec { recognized += 1 } else { tagged += 1 }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                serde_json::json!({"id": p.id, "name": p.name, "refs": p.embeds.len(), "tagged": tagged, "recognized": recognized})
+            })
+            .collect();
+        serde_json::json!({"ok": true, "people": people})
+    }
+
+    /// Short people phrase for a photo, e.g. "faces: Anuj, Priya" (None when untagged).
+    fn face_labels_phrase(&self, hash: &str) -> Option<String> {
+        let fs = self.face_store.lock().unwrap();
+        let rec = fs.get(hash)?;
+        let mut names: Vec<String> = Vec::new();
+        for f in &rec.faces {
+            if let Some((l, _)) = fs.label_for(f) {
+                if !names.iter().any(|n| n.eq_ignore_ascii_case(&l)) {
+                    names.push(l);
+                }
+            }
+        }
+        if names.is_empty() {
+            None
+        } else {
+            Some(format!("faces: {}", names.join(", ")))
+        }
+    }
+
+    /// Search photos by a person's name: explicit tags + recognized faces.
+    pub fn search_person(
+        &self,
+        name: &str,
+        filters: &rank::Filters,
+        limit: usize,
+    ) -> Vec<serde_json::Value> {
+        let want = name.trim().to_lowercase();
+        if want.is_empty() {
+            return Vec::new();
+        }
+        let fs = self.face_store.lock().unwrap();
+        let mut hits: Vec<(String, f32, String, bool)> = Vec::new();
+        for rec in fs.faces_for_model(faces::FACE_MODEL_ID) {
+            if !filters.visible.contains_key(&rec.hash) {
+                continue;
+            }
+            if let Some(dev) = &filters.device {
+                if filters.visible.get(&rec.hash) != Some(dev) {
+                    continue;
+                }
+            }
+            for f in &rec.faces {
+                if let Some((label, recognized)) = fs.label_for(f) {
+                    if label.to_lowercase() == want {
+                        hits.push((rec.hash.clone(), f.score, label, recognized));
+                        break;
+                    }
+                }
+            }
+        }
+        drop(fs);
+        let mut out = Vec::new();
+        for (hash, score, label, recognized) in hits.into_iter().take(limit) {
+            let (name_f, stored_as, device, category, mime, size, received) = self.lookup(&hash);
+            if name_f.is_empty() && stored_as.is_empty() {
+                continue;
+            }
+            out.push(serde_json::json!({
+                "name": name_f, "stored_as": stored_as, "device": device, "category": category,
+                "mime": mime, "size": size, "received": received, "score": score as f64 + 1.0,
+                "snippet": format!("Face: {label}"), "badges": [if recognized { "face match" } else { "tagged face" }],
+                "chunk_ts": null, "hash": hash,
+            }));
+        }
+        out
     }
 
     /// Sync search (called via spawn_blocking from the HTTP handler).
@@ -963,17 +1280,40 @@ impl SearchEngine {
             }
         }
         rows.truncate(limit);
-        let results: Vec<serde_json::Value> = rows
+        // Person-name search: photos tagged/recognized as this person rank first.
+        let person_hits = self.search_person(q, &filters, limit);
+        let person_hashes: HashSet<String> = person_hits
             .iter()
-            .map(|r| {
-                let (name, stored_as, device, category, mime, size, received) = self.lookup(&r.hash);
-                serde_json::json!({
-                    "name": name, "stored_as": stored_as, "device": device, "category": category, "mime": mime,
-                    "size": size, "received": received, "score": r.score, "snippet": r.snippet,
-                    "badges": r.badges, "chunk_ts": r.chunk_ts, "hash": r.hash,
-                })
-            })
+            .filter_map(|r| r["hash"].as_str().map(str::to_string))
             .collect();
+        let mut results: Vec<serde_json::Value> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        for r in &person_hits {
+            if let Some(h) = r["hash"].as_str() {
+                if seen.insert(h.to_string()) {
+                    results.push(r.clone());
+                }
+            }
+        }
+        for r in &rows {
+            if results.len() >= limit {
+                break;
+            }
+            if seen.contains(&r.hash) || person_hashes.contains(&r.hash) {
+                continue;
+            }
+            seen.insert(r.hash.clone());
+            let (name, stored_as, device, category, mime, size, received) = self.lookup(&r.hash);
+            let mut badges = r.badges.clone();
+            if let Some(faces) = self.face_labels_phrase(&r.hash) {
+                badges.push(faces.clone());
+            }
+            results.push(serde_json::json!({
+                "name": name, "stored_as": stored_as, "device": device, "category": category, "mime": mime,
+                "size": size, "received": received, "score": r.score, "snippet": r.snippet,
+                "badges": badges, "chunk_ts": r.chunk_ts, "hash": r.hash,
+            }));
+        }
 
         serde_json::json!({"ok": true, "mode": mode, "results": results, "models_missing": missing, "query": q})
     }
@@ -1302,7 +1642,7 @@ impl SearchEngine {
 
     /// Point a model at a folder already on disk (`None` clears the override).
     /// Re-checks the model state immediately and reloads slots on change.
-    pub fn set_model_dir(&self, id: &str, dir: Option<&str>) -> Result<(), String> {
+    pub fn set_model_dir(self: &Arc<Self>, id: &str, dir: Option<&str>) -> Result<(), String> {
         if models::spec(id).is_none() {
             return Err("unknown model".into());
         }
@@ -1329,7 +1669,11 @@ impl SearchEngine {
 
     /// Download a model from a user-supplied Hugging Face repo URL
     /// (`None` clears the override and uses the manifest repo).
-    pub fn set_model_repo_url(&self, id: &str, repo_url: Option<&str>) -> Result<(), String> {
+    pub fn set_model_repo_url(
+        self: &Arc<Self>,
+        id: &str,
+        repo_url: Option<&str>,
+    ) -> Result<(), String> {
         if models::spec(id).is_none() {
             return Err("unknown model".into());
         }
@@ -1352,7 +1696,7 @@ impl SearchEngine {
     /// Set or clear an external OpenAI-compatible endpoint for a role
     /// (`embed`, `rerank`, `asr`). Empty base URL clears it.
     pub fn set_external(
-        &self,
+        self: &Arc<Self>,
         role: &str,
         base_url: Option<&str>,
         model: Option<&str>,
@@ -1399,7 +1743,7 @@ impl SearchEngine {
     }
 
     /// Unload slots and re-index after a folder / repo / endpoint change.
-    fn after_model_change(&self, id: &str) {
+    fn after_model_change(self: &Arc<Self>, id: &str) {
         let key = if id == "embed-gguf" { "embed" } else { id };
         self.load_failed.lock().unwrap().remove(key);
         if key == "embed" {
@@ -1408,8 +1752,11 @@ impl SearchEngine {
             *self.asr.lock().unwrap() = ModelSlot::Unloaded;
         } else if key == "rerank" {
             *self.rerank.lock().unwrap() = ModelSlot::Unloaded;
+        } else if key == "faces" {
+            *self.faces.lock().unwrap() = ModelSlot::Unloaded;
         }
         self.backfill();
+        self.backfill_faces();
     }
 
     /// Snapshot of settings for the Settings UI.
@@ -1523,6 +1870,7 @@ impl SearchEngine {
                 "embed": embed_state,
                 "rerank": if ext_rerank { "external".to_string() } else { state_of("rerank") },
                 "asr": if ext_asr { "external".to_string() } else { state_of("asr") },
+                "faces": state_of("faces"),
             },
             "embed_backend": backend,
             "external": {"embed": ext_embed, "rerank": ext_rerank, "asr": ext_asr},
@@ -1680,7 +2028,7 @@ impl SearchEngine {
         Ok(())
     }
 
-    pub fn remove_model(&self, id: &str) -> Result<(), String> {
+    pub fn remove_model(self: &Arc<Self>, id: &str) -> Result<(), String> {
         if !self.cfg.owned_models_dir {
             return Err("models folder is external; remove files manually".into());
         }
