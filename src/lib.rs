@@ -2,6 +2,7 @@ pub mod grpc;
 pub mod http_api;
 pub mod multipart;
 pub mod quic;
+pub mod search;
 pub mod store;
 pub mod transport;
 

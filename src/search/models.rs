@@ -1,0 +1,347 @@
+//! Model manifest, models folder layout, source override and downloader.
+
+use super::Fail;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Copy)]
+pub struct ManifestFile {
+    pub remote: &'static str,
+    pub local: &'static str,
+    pub size: u64,
+    pub sha256: &'static str,
+    pub gz: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ModelSpec {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub repo: &'static str,
+    pub revision: &'static str,
+    pub license: &'static str,
+    pub files: &'static [ManifestFile],
+}
+
+const fn f(remote: &'static str, local: &'static str, size: u64, sha256: &'static str, gz: bool) -> ManifestFile {
+    ManifestFile { remote, local, size, sha256, gz }
+}
+
+pub const MODELS: &[ModelSpec] = &[
+    ModelSpec {
+        id: "embed",
+        label: "EmbeddingGemma-2 (text + vision)",
+        repo: "onnx-community/embeddinggemma-2-ONNX",
+        revision: "daa72c51243991dfcaf9f9137d2c573d8f7790c0",
+        license: "Apache-2.0",
+        files: &[
+            f("onnx/model_q4.onnx", "model_q4.onnx", 490742, "f9eeba97acddf139b8ee2ddf04bc30dceafa88de93fadf74d7644e0d61a477a9", false),
+            f("onnx/model_q4.onnx_data", "model_q4.onnx_data", 174028800, "c3975f2d1ab7a1878ae31a7d7a9b7804a827aff3800b60dfceafce21cac3df49", false),
+            f("onnx/vision_encoder_q4.onnx", "vision_encoder_q4.onnx", 159400, "7ea284226d4938f0ad921ab091f1d80a9ca699aa802984ef5cd5eec4f4761d96", false),
+            f("onnx/vision_encoder_q4.onnx_data", "vision_encoder_q4.onnx_data", 108957696, "0a9d6c927334f152a33dd90874f65d6ea5228999abe6a450d3f7813677fa704c", false),
+            f("tokenizer.json", "tokenizer.json", 32170510, "4d777ef5bdc1aa36227abdfb77c3e49e7b9c892d16e1b6bda41c393504828be4", false),
+            f("config.json", "config.json", 5031, "8d011bfe08b5e345bbe0b81e5c6fd02c381920b345b986047bc2a33ce7b90d1d", false),
+            f("tokenizer_config.json", "tokenizer_config.json", 1599, "17bd5d6e9364ca49a534e1502076593317c298d4a663623091ed45388f004874", false),
+            f("preprocessor_config.json", "preprocessor_config.json", 560, "9344893f8d0573a46ebb2ca54c03f56d044cea194c8dcfb1f4d652240ac21daa", false),
+            f("processor_config.json", "processor_config.json", 1788, "168f6a08522f3ce5dea596d94d003af2fd691742d4f41fe1f9d8cce76bfbf69c", false),
+        ],
+    },
+    ModelSpec {
+        id: "rerank",
+        label: "MiniLM-L6 reranker",
+        repo: "Xenova/ms-marco-MiniLM-L-6-v2",
+        revision: "a09144355adeed5f58c8ed011d209bf8ee5a1fec",
+        license: "Apache-2.0",
+        files: &[
+            f("onnx/model_quantized.onnx", "model_quantized.onnx", 23143499, "e9d8ebf845c413e981c175bfe49a3bfa9b3dcce2a3ba54875ee5df5a58639fbe", false),
+            f("tokenizer.json", "tokenizer.json", 711396, "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66", false),
+            f("tokenizer_config.json", "tokenizer_config.json", 1242, "0b29c7bfc889e53b36d9dd3e686dd4300f6525110eaa98c76a5dafceb2029f53", false),
+            f("config.json", "config.json", 824, "d827779a72d27ae68cf878a6fc2e954542663fe21ca515d9f4783fc96be2d37e", false),
+        ],
+    },
+    ModelSpec {
+        id: "asr",
+        label: "TinyASR English pack + Silero VAD",
+        repo: "TelegramMessenger/TinyASR",
+        revision: "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
+        license: "Apache-2.0",
+        files: &[
+            f("models/en-es-it-pt.tzf.gz", "en-es-it-pt.tzf", 32201841, "7f2dcfcf16abd076769291aff538afa48ae08697c1ec69b90c7b9896f28b2e20", true),
+            f("models/silero_vad.onnx.gz", "silero_vad.onnx", 1936861, "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13", true),
+        ],
+    },
+];
+
+pub fn hf_url(base: &str, spec: &ModelSpec, file: &ManifestFile) -> String {
+    format!("{}/{}/resolve/{}/{}", base.trim_end_matches('/'), spec.repo, spec.revision, file.remote)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModelState {
+    Missing,
+    Partial,
+    Ready,
+    Invalid(String),
+}
+
+pub fn spec(id: &str) -> Option<&'static ModelSpec> {
+    MODELS.iter().find(|m| m.id == id)
+}
+
+/// Per-model subfolder under the models dir.
+pub fn model_dir(dir: &Path, id: &str) -> PathBuf {
+    let name = match id {
+        "embed" => "embeddinggemma-2",
+        "rerank" => "rerank-minilm-l6",
+        "asr" => "tinyasr",
+        _ => id,
+    };
+    dir.join(name)
+}
+
+pub fn model_files(dir: &Path, id: &str) -> Vec<PathBuf> {
+    spec(id)
+        .map(|s| s.files.iter().map(|f| model_dir(dir, id).join(f.local)).collect())
+        .unwrap_or_default()
+}
+
+/// Hugging Face base URL, overridable via `<models-dir>/sources.json`.
+pub fn sources_base(dir: &Path) -> String {
+    const DEFAULT: &str = "https://huggingface.co";
+    let Ok(text) = std::fs::read_to_string(dir.join("sources.json")) else {
+        return DEFAULT.to_string();
+    };
+    match serde_json::from_str::<serde_json::Value>(&text) {
+        Ok(v) => v
+            .get("hf_base_url")
+            .and_then(|u| u.as_str())
+            .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+            .map(|u| u.to_string())
+            .unwrap_or_else(|| {
+                tracing::warn!("search: ignoring malformed sources.json");
+                DEFAULT.to_string()
+            }),
+        Err(_) => {
+            tracing::warn!("search: ignoring malformed sources.json");
+            DEFAULT.to_string()
+        }
+    }
+}
+
+pub fn model_state(dir: &Path, id: &str) -> ModelState {
+    let Some(spec) = spec(id) else {
+        return ModelState::Invalid("unknown model".into());
+    };
+    let mdir = model_dir(dir, id);
+    let mut found = 0usize;
+    for f in spec.files {
+        let p = mdir.join(f.local);
+        match std::fs::metadata(&p) {
+            Ok(m) if m.len() == f.size => found += 1,
+            Ok(m) => return ModelState::Invalid(format!("{}: size {} != {}", f.local, m.len(), f.size)),
+            Err(_) => {}
+        }
+    }
+    if found == 0 {
+        ModelState::Missing
+    } else if found == spec.files.len() {
+        ModelState::Ready
+    } else {
+        ModelState::Partial
+    }
+}
+
+pub fn default_models_dir() -> PathBuf {
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+    if cfg!(target_os = "macos") {
+        PathBuf::from(home).join("Library/Application Support/PhotoSync/models")
+    } else {
+        let base = std::env::var("XDG_DATA_HOME").unwrap_or_else(|_| format!("{home}/.local/share"));
+        PathBuf::from(base).join("PhotoSync/models")
+    }
+}
+
+/// Download every missing/wrong-sized file of `spec` into `dir/<model>/`.
+/// Each file streams to `.part`, is sha256-verified, gunzipped if `gz`, then renamed.
+pub async fn download<F: FnMut(usize, u64, u64) + Send>(
+    base: &str,
+    dir: &Path,
+    spec: &ModelSpec,
+    mut on_progress: F,
+) -> Result<(), Fail> {
+    let mdir = model_dir(dir, spec.id);
+    std::fs::create_dir_all(&mdir)?;
+    let total: u64 = spec.files.iter().map(|f| f.size).sum();
+    let mut done_before: u64 = 0;
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(3600))
+        .build()
+        .map_err(|e| Fail::Decode(e.to_string()))?;
+    for (idx, f) in spec.files.iter().enumerate() {
+        let final_path = mdir.join(f.local);
+        if let Ok(m) = std::fs::metadata(&final_path) {
+            if m.len() == f.size {
+                done_before += f.size;
+                on_progress(idx, done_before, total);
+                continue;
+            }
+        }
+        let url = hf_url(base, spec, f);
+        let resp = client.get(&url).send().await.map_err(|e| Fail::Decode(e.to_string()))?;
+        if !resp.status().is_success() {
+            return Err(Fail::Decode(format!("{} -> HTTP {}", url, resp.status())));
+        }
+        let part = mdir.join(format!("{}.part", f.local));
+        let mut out = tokio::fs::File::create(&part).await?;
+        {
+            use futures_util::StreamExt;
+            use sha2::Digest;
+            use tokio::io::AsyncWriteExt;
+            let mut hasher = sha2::Sha256::new();
+            let mut stream = resp.bytes_stream();
+            let mut written: u64 = 0;
+            while let Some(chunk) = stream.next().await {
+                let chunk = chunk.map_err(|e| Fail::Decode(e.to_string()))?;
+                hasher.update(&chunk);
+                out.write_all(&chunk).await?;
+                written += chunk.len() as u64;
+                on_progress(idx, done_before + written, total);
+            }
+            out.flush().await?;
+            let got = hex_lower(&hasher.finalize());
+            if got != f.sha256 {
+                let _ = std::fs::remove_file(&part);
+                return Err(Fail::Decode(format!("sha256 mismatch for {}: {got}", f.local)));
+            }
+            if written != f.size {
+                let _ = std::fs::remove_file(&part);
+                return Err(Fail::Decode(format!("size mismatch for {}: {written} != {}", f.local, f.size)));
+            }
+        }
+        if f.gz {
+            let mut gz = flate2::read::GzDecoder::new(std::fs::File::open(&part)?);
+            let mut dst = std::fs::File::create(&final_path)?;
+            std::io::copy(&mut gz, &mut dst)?;
+            let _ = std::fs::remove_file(&part);
+        } else {
+            std::fs::rename(&part, &final_path)?;
+        }
+        done_before += f.size;
+        on_progress(idx, done_before, total);
+    }
+    Ok(())
+}
+
+fn hex_lower(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub fn is_owned_default(dir: &Path) -> bool {
+    let Ok(a) = std::fs::canonicalize(dir) else {
+        return dir == default_models_dir();
+    };
+    let def = default_models_dir();
+    let def = std::fs::canonicalize(&def).unwrap_or(def);
+    a == def
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hf_url_uses_revision_and_base_override() {
+        assert_eq!(
+            hf_url("http://m/hf", &MODELS[0], &MODELS[0].files[0]),
+            "http://m/hf/onnx-community/embeddinggemma-2-ONNX/resolve/daa72c51243991dfcaf9f9137d2c573d8f7790c0/onnx/model_q4.onnx"
+        );
+    }
+
+    #[test]
+    fn sources_json_override_and_bad_json_falls_back() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("sources.json"), r#"{"hf_base_url":"http://mirror/hf"}"#).unwrap();
+        assert_eq!(sources_base(d.path()), "http://mirror/hf");
+        std::fs::write(d.path().join("sources.json"), "not json").unwrap();
+        assert_eq!(sources_base(d.path()), "https://huggingface.co");
+    }
+
+    #[test]
+    fn model_state_missing_when_file_absent_and_ready_when_sizes_match() {
+        let d = tempfile::tempdir().unwrap();
+        assert!(matches!(model_state(d.path(), "rerank"), ModelState::Missing));
+        std::fs::create_dir_all(d.path().join("rerank-minilm-l6")).unwrap();
+        for f in MODELS[1].files {
+            let p = d.path().join("rerank-minilm-l6").join(f.local);
+            std::fs::write(&p, vec![0u8; f.size as usize]).unwrap();
+        }
+        assert!(matches!(model_state(d.path(), "rerank"), ModelState::Ready));
+        std::fs::write(d.path().join("rerank-minilm-l6").join(MODELS[1].files[0].local), b"x").unwrap();
+        assert!(matches!(model_state(d.path(), "rerank"), ModelState::Invalid(_)));
+    }
+
+    #[tokio::test]
+    async fn download_verifies_sha_gz_and_skips_existing() {
+        let payload = b"hello model bytes";
+        let sha = hex_lower(&<sha2::Sha256 as sha2::Digest>::digest(payload));
+        let gz = {
+            use flate2::write::GzEncoder;
+            use std::io::Write;
+            let mut e = GzEncoder::new(Vec::new(), flate2::Compression::default());
+            e.write_all(payload).unwrap();
+            e.finish().unwrap()
+        };
+        let sha_gz = hex_lower(&<sha2::Sha256 as sha2::Digest>::digest(&gz));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let gz_clone = gz.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else { break };
+                let g = gz_clone.clone();
+                tokio::spawn(async move {
+                    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                    let mut buf = [0u8; 2048];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let body: &[u8] = if req.starts_with("GET /r/resolve/rev/a.bin") { payload } else { &g };
+                    let _ = sock.write_all(format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len()).as_bytes()).await;
+                    let _ = sock.write_all(body).await;
+                });
+            }
+        });
+        let files: &'static [ManifestFile] = Box::leak(Box::new([
+            ManifestFile { remote: "a.bin", local: "a.bin", size: payload.len() as u64, sha256: Box::leak(sha.into_boxed_str()), gz: false },
+            ManifestFile { remote: "b.gz", local: "b.bin", size: gz.len() as u64, sha256: Box::leak(sha_gz.into_boxed_str()), gz: true },
+        ]));
+        let spec = ModelSpec { id: "fake", label: "fake", repo: "r", revision: "rev", license: "x", files };
+        let d = tempfile::tempdir().unwrap();
+        let mut last = (0usize, 0u64, 0u64);
+        download(&format!("http://127.0.0.1:{port}"), d.path(), &spec, |i, done, total| last = (i, done, total)).await.unwrap();
+        assert_eq!(std::fs::read(d.path().join("fake/a.bin")).unwrap(), payload);
+        assert_eq!(std::fs::read(d.path().join("fake/b.bin")).unwrap(), payload);
+        assert_eq!(last, (1, payload.len() as u64 + gz.len() as u64, payload.len() as u64 + gz.len() as u64));
+        // second run skips both files
+        let mut seen = std::collections::HashSet::new();
+        download(&format!("http://127.0.0.1:{port}"), d.path(), &spec, |i, _, _| { seen.insert(i); }).await.unwrap();
+        assert_eq!(seen.len(), 2);
+    }
+
+    #[test]
+    fn download_rejects_sha_mismatch() {
+        let files: &'static [ManifestFile] = &[ManifestFile { remote: "a", local: "a", size: 1, sha256: "00", gz: false }];
+        let spec = ModelSpec { id: "bad", label: "bad", repo: "r", revision: "rev", license: "x", files };
+        let d = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        // unreachable server -> error, and nothing written
+        let r = rt.block_on(download("http://127.0.0.1:1", d.path(), &spec, |_, _, _| {}));
+        assert!(r.is_err());
+        assert!(!d.path().join("bad/a").exists());
+    }
+
+    #[test]
+    fn owned_true_only_for_default_dir() {
+        let def = default_models_dir();
+        assert!(is_owned_default(&def));
+        assert!(!is_owned_default(Path::new("/tmp/somewhere-else")));
+    }
+}

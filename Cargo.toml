@@ -47,6 +47,17 @@ tao = "0.38.1"
 qrcode = { version = "0.15.0", default-features = false, features = ["std"] }
 base64 = "0.23.1"
 
+ort = "2.0.0-rc.15"
+tokenizers = "1.0"
+tinyasr = "0.1.0"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp", "tiff"] }
+pdf-extract = "0.12"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+flate2 = "1"
+symphonia = { version = "0.6", default-features = false, features = ["mp3", "aac", "isomp4", "ogg", "vorbis", "wav", "flac", "aiff", "mkv", "pcm"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "stream"] }
+tempfile = "3"
+
 [build-dependencies]
 protox = "0.10"
 prost-build = "0.14"
