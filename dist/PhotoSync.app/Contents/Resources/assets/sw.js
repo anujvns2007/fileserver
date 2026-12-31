@@ -1,6 +1,6 @@
 // Photo Sync service worker: app-shell cache, offline fallback, and the Android
 // share target (POST /share → files parked in IndexedDB → redirect to /?shared=1).
-const VERSION = "v7";
+const VERSION = "v8";
 const CACHE = "ps-shell-" + VERSION;
 const SHELL = [
   "/",
@@ -8,7 +8,7 @@ const SHELL = [
   "/icon-192.png",
   "/icon-512.png",
   "/apple-touch-icon.png",
-  "/photo-editor.js?v=5",
+  "/photo-editor.js?v=6",
   "/manifest.webmanifest",
 ];
 const SHARE_DB = "photosync-share";

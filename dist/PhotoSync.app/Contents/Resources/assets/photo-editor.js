@@ -302,18 +302,24 @@
       '<div class="pe-picker" hidden><div class="pe-picker-head"><span>Add photos to collage</span><button class="pe-btn" data-act="closepicker">Done</button></div><div class="pe-picker-grid" data-pickgrid></div><div class="pe-meta">Tap photos to add or remove them. The open photo stays first.</div></div>' +
       '</div>' +
       '<div class="pe-toolbar" role="toolbar" aria-label="Photo tools">' +
+      '<div class="pe-tb-group pe-tb-zoom">' +
       '<button class="pe-btn" data-act="zoomout" aria-label="Zoom out" title="Zoom out">−</button>' +
       '<span class="pe-zoom">100%</span>' +
       '<button class="pe-btn" data-act="zoomin" aria-label="Zoom in" title="Zoom in">+</button>' +
       '<button class="pe-btn" data-act="fit" title="Fit to screen">Fit</button>' +
+      '</div>' +
       '<span class="pe-sep"></span>' +
+      '<div class="pe-tb-group pe-tb-xform">' +
       '<button class="pe-btn" data-act="rotate" aria-label="Rotate 90 degrees" title="Rotate 90°">⟳</button>' +
       '<button class="pe-btn" data-act="fliph" aria-label="Flip horizontal" title="Flip horizontal">⇆</button>' +
       '<button class="pe-btn" data-act="flipv" aria-label="Flip vertical" title="Flip vertical">⇅</button>' +
       '<button class="pe-btn" data-act="crop" title="Crop">✂ Crop</button>' +
       '<button class="pe-btn" data-act="auto" title="Auto enhance">✨ Auto</button>' +
-      '<button class="pe-btn" data-act="fullscreen" aria-label="Full screen" title="Full screen">⛶</button>' +
+      '</div>' +
       '<span class="pe-spacer"></span>' +
+      '<div class="pe-tb-group pe-tb-full">' +
+      '<button class="pe-btn" data-act="fullscreen" aria-label="Full screen" title="Full screen">⛶</button>' +
+      '</div>' +
       '</div>' +
       '<div class="pe-panel" hidden>' +
       '<div class="pe-tabs" role="tablist">' +
@@ -371,9 +377,11 @@
       '<div class="pe-meta">The open photo is first. Add more photos from your library to build a collage; all adjustments and filters still apply.</div>' +
       '</div></div>' +
       '<div class="pe-actions">' +
+      '<div class="pe-act-left">' +
       '<button class="pe-btn" data-act="togglepanel" title="Show editing tools">✎ Edit</button>' +
       '<button class="pe-btn" data-act="reset">Reset all</button>' +
-      '<span class="pe-spacer"></span>' +
+      '</div>' +
+      '<div class="pe-act-right">' +
       '<select class="pe-select" data-k="saveTarget" aria-label="Save size">' +
       '<option value="0">Original size</option>' +
       '<option value="20">20 KB</option>' +
@@ -389,6 +397,7 @@
       '<span class="pe-estimate" data-est></span>' +
       (opts.downloadHref ? '<a class="pe-btn pe-link" href="' + escHtml(opts.downloadHref) + '" download>Download</a>' : '') +
       '<button class="pe-btn pe-primary" data-act="save">' + escHtml(opts.saveLabel || "Save edited copy") + '</button>' +
+      '</div>' +
       '</div>';
 
     function slider(key, label, min, max, val, unit) {
