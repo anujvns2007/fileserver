@@ -26,8 +26,9 @@
   .nav { display: flex; flex-direction: column; gap: 2px; }
   .nav button { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 10px; font-size: 14px; font-weight: 600; color: #b9c2d8; text-align: left; }
   .nav button:hover { background: rgba(255,255,255,.06); color: #fff; }
-  .nav button.on { background: rgba(124,131,255,.18); color: #fff; box-shadow: inset 3px 0 0 #8b83ff; }
-  .nav .ico { width: 18px; height: 18px; display: inline-grid; place-items: center; }
+  .nav button.on { background: var(--accent-soft); color: var(--accent); }
+  .nav .ico { width: 18px; height: 18px; display: inline-grid; place-items: center; flex: none; }
+  .nav .ico svg { width: 18px; height: 18px; }
   .side .spacer { flex: 1; }
   .side .note { font-size: 11px; color: #7f8aa3; padding: 10px 12px; }
   .kbd { font: 11px ui-monospace, Menlo, monospace; background: #f2f4fa; border: 1px solid var(--line); border-radius: 5px; padding: 1px 5px; }
@@ -44,6 +45,8 @@
   .state.off .dot { background: #9aa3b8; }
   .state.busy { background: var(--warn-soft); color: var(--warn); }
   .state.busy .dot { background: var(--warn); }
+  .state.err { background: var(--bad-soft); color: var(--bad); }
+  .state.err .dot { background: var(--bad); }
 
   .cards { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 14px; margin-bottom: 18px; }
   .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; box-shadow: var(--shadow); }
@@ -54,6 +57,9 @@
 
   .panel { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); padding: 16px; margin-bottom: 16px; }
   .panel h2 { font-size: 14px; margin: 0 0 12px; letter-spacing: -0.01em; }
+  .panelhead { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .panelhead h2 { margin: 0; }
+  .warnrow.err { background: var(--bad-soft); color: var(--bad); }
   .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
   .row + .row { margin-top: 10px; }
   .grow { flex: 1; min-width: 0; }
@@ -145,11 +151,11 @@
       Photo Sync
     </div>
     <nav class="nav" id="nav">
-      <button data-view="overview" class="on"><span class="ico">◎</span>Overview</button>
-      <button data-view="files"><span class="ico">▤</span>Files</button>
-      <button data-view="dupes"><span class="ico">⧉</span>Duplicates</button>
-      <button data-view="bin"><span class="ico">🗑</span>Bin <span id="navBinCount" class="pill warn" style="margin-left:auto;display:none">0</span></button>
-      <button data-view="settings"><span class="ico">⚙</span>Settings</button>
+      <button data-view="overview" class="on"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11.5 12 4l9 7.5"/><path d="M5.5 10v9.5h13V10"/><path d="M10 19.5v-5h4v5"/></svg></span>Overview</button>
+      <button data-view="files"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></span>Files</button>
+      <button data-view="dupes"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg></span>Duplicates</button>
+      <button data-view="bin"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M6 6l1 14h10l1-14"/><path d="M10 11v5M14 11v5"/></svg></span>Bin <span id="navBinCount" class="pill warn" style="margin-left:auto;display:none">0</span></button>
+      <button data-view="settings"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v3M12 18.5v3M4.8 4.8l2.1 2.1M17.1 17.1l2.1 2.1M2.5 12h3M18.5 12h3M4.8 19.2l2.1-2.1M17.1 6.9l2.1-2.1"/></svg></span>Settings</button>
     </nav>
     <div class="spacer"></div>
     <div class="note">Local desktop app · files stay on this computer</div>
@@ -161,22 +167,22 @@
         <h1 id="pageTitle">Overview</h1>
         <div class="sub" id="pageSub">Start the server and sync from your phone</div>
       </div>
-      <div class="row">
-        <span id="serverState" class="state off"><span class="dot"></span><span id="serverStateText">Stopped</span></span>
-        <button class="btn primary" id="startBtn">Start server</button>
-        <button class="btn" id="stopBtn" style="display:none">Stop</button>
-      </div>
     </div>
 
     <section class="view on" id="view-overview">
-      <div class="cards">
-        <div class="card accent"><div class="k">Sync URL</div><div class="v" id="urlShort">—</div><div class="s" id="urlHint">Start the server to get a URL</div></div>
-        <div class="card"><div class="k">Files received</div><div class="v" id="fileCount">0</div><div class="s" id="fileBytes">0 B</div></div>
-        <div class="card"><div class="k">Duplicates found</div><div class="v" id="dupeCount">0</div><div class="s">same photo from another device</div></div>
-      </div>
       <div class="panel">
-        <h2>Share this link with your phone (same Wi-Fi)</h2>
-        <div class="row">
+        <div class="panelhead">
+          <div>
+            <h2>Server</h2>
+            <div class="meta" id="serverSub">Stopped — start it to get a link for your phone</div>
+          </div>
+          <div class="row">
+            <span id="serverState" class="state off"><span class="dot"></span><span id="serverStateText">Stopped</span></span>
+            <button class="btn primary" id="startBtn">Start server</button>
+            <button class="btn" id="stopBtn" style="display:none">Stop</button>
+          </div>
+        </div>
+        <div class="row" style="margin-top:12px">
           <code class="url grow" id="urlFull">—</code>
           <button class="btn" id="copyBtn">Copy link</button>
           <button class="btn" id="openBtn">Open in browser</button>
@@ -187,13 +193,19 @@
             <div style="font-weight:700;margin-bottom:4px">Scan with your phone camera</div>
             <div class="meta">Point the camera at the code — it opens this page in the phone browser over the local network. No typing, no app.</div>
             <div class="meta" style="margin-top:6px">Or type: <code class="url" id="urlType" style="padding:3px 6px">—</code></div>
+            <div class="path" style="margin-top:8px" id="destPath">Storage: —</div>
           </div>
         </div>
-        <div class="path" style="margin-top:8px" id="destPath">Storage: —</div>
         <div id="httpWarn" class="warnrow" style="display:none">No HTTPS certificate found — the server is running plain HTTP. Phone features like HTTP/3 and folder picking need HTTPS.</div>
+        <div id="serverErr" class="warnrow err" style="display:none"></div>
+      </div>
+      <div class="cards">
+        <div class="card"><div class="k">Files received</div><div class="v" id="fileCount">0</div><div class="s" id="fileBytes">0 B</div></div>
+        <div class="card"><div class="k">Accounts</div><div class="v" id="accountCount">0</div><div class="s">people sending to this computer</div></div>
+        <div class="card"><div class="k">Duplicates found</div><div class="v" id="dupeCount">0</div><div class="s">same photo from another device</div></div>
       </div>
       <div class="panel">
-        <div class="inline-between"><h2>Accounts</h2><button class="btn sm" id="refreshAccounts" title="Refresh now">↻</button></div>
+        <h2>Accounts</h2>
         <div class="tablewrap" id="accountsWrap"><div id="accountsBox" class="empty">No accounts yet — create one on the phone page.</div></div>
       </div>
     </section>
@@ -224,14 +236,14 @@
 
     <section class="view" id="view-dupes">
       <div class="panel">
-        <div class="inline-between"><h2>Duplicate photos &amp; videos</h2><button class="btn sm" id="refreshDupes" title="Refresh now">↻</button></div>
+        <h2>Duplicate photos &amp; videos</h2>
         <div id="dupesBox"></div>
       </div>
     </section>
 
     <section class="view" id="view-bin">
       <div class="panel">
-        <div class="inline-between"><h2>Bin</h2><button class="btn sm" id="refreshBin" title="Refresh now">↻</button></div>
+        <h2>Bin</h2>
         <div class="meta" style="margin-bottom:10px">Deleted files stay in the bin for <b>30 days</b>. Restore them any time until then — after that they are deleted permanently.</div>
         <div id="binBox"></div>
       </div>
@@ -288,13 +300,43 @@
 (() => {
   "use strict";
   const $ = (id) => document.getElementById(id);
+  window.__lastIpc = {};
+  window.__ipcResult = (id, payload) => { const f = window.__lastIpc[id]; if (f) { delete window.__lastIpc[id]; f(payload); } };
+  // Preview bridge: only when the wry shell did not inject window.ipc (plain Chrome).
+  if (typeof window.ipc === "undefined") {
+    const fxFiles = Array.from({ length: 10 }, (_, i) => {
+      const ext = ["jpg", "jpg", "png", "mp4", "pdf", "txt", "jpg", "mov", "docx", "jpg"][i];
+      const kind = /^(jpe?g|png)$/.test(ext) ? ["photo", "image/jpeg", 180000 + i * 41000] : ext === "mp4" || ext === "mov" ? ["video", "video/mp4", 8400000] : ["document", "application/pdf", 32000 + i * 900];
+      return { device: i % 3 === 0 ? "bob" : "alex", stored_as: `fix${i}_sample-${i + 1}.${ext}`, name: `sample-${i + 1}.${ext}`, category: kind[0], mime: kind[1], size: kind[2], received: `2026-12-${String(20 + (i % 9)).padStart(2, "0")} 10:${String(10 + i).padStart(2, "0")}` };
+    });
+    const fxDupes = [{ count: 2, size: 214000, first: fxFiles[0], copies: [{ name: "sample-1-copy.jpg", device: "bob", source: "camera", received: "2026-12-29 09:12" }] }];
+    const fxBin = [
+      { id: "fxb1", name: "deleted-1.jpg", size: 91000, device: "alex", deleted_at: "2026-12-28", days_left: 2 },
+      { id: "fxb2", name: "old-notes.txt", size: 1200, device: "bob", deleted_at: "2026-12-10", days_left: 9 },
+    ];
+    const fx = (cmd, msg) => {
+      if (cmd === "status") return { running: true, url: "https://192-168-1-10.my.local-ip.co", local_url: "http://127.0.0.1:44790", dest: "/Users/preview/PhotoSync", port: 443, cert_dir: "/certs", https: true, version: "0.1.0", free_bytes: 128849018880, autostart: true, cert_not_after: "Jul  3 12:00:00 2027 GMT", accounts: [{ device: "alex", count: 6, bytes: 8790000, folder: "/Users/preview/PhotoSync/devices/alex/files" }, { device: "bob", count: 4, bytes: 8650000, folder: "/Users/preview/PhotoSync/devices/bob/files" }] };
+      if (cmd === "admin_files") return { ok: true, items: fxFiles };
+      if (cmd === "duplicates") return { ok: true, groups: fxDupes };
+      if (cmd === "bin_list") return { ok: true, items: fxBin };
+      if (cmd === "qr") return { ok: true, svg: '<svg xmlns="http://www.w3.org/2000/svg" width="150" height="150" viewBox="0 0 150 150"><rect width="150" height="150" fill="#fff"/><g fill="#141b2d"><rect x="8" y="8" width="42" height="42"/><rect x="100" y="8" width="42" height="42"/><rect x="8" y="100" width="42" height="42"/><rect x="60" y="60" width="12" height="12"/><rect x="84" y="60" width="12" height="12"/><rect x="60" y="84" width="12" height="12"/><rect x="84" y="84" width="12" height="12"/></g></svg>' };
+      if (cmd === "start_server" || cmd === "stop_server") return { ok: true };
+      if (cmd === "pick_files") return { paths: [] };
+      if (cmd === "pick_folder") return { path: "/Users/preview/PhotoSync" };
+      if (cmd === "import_files") return { ok: true, results: [] };
+      if (cmd === "delete_file" || cmd === "bin_restore" || cmd === "bin_purge") return { ok: true };
+      if (cmd === "renew_cert") return { ok: true };
+      if (cmd === "copy" || cmd === "open_url") return { ok: true };
+      return { ok: false, error: "preview" };
+    };
+    window.ipc = { postMessage: (raw) => { const m = JSON.parse(raw); setTimeout(() => window.__ipcResult(m.id, fx(m.cmd, m)), 5); } };
+    console.info("PhotoSync preview: mock IPC bridge active");
+  }
   const ipc = (msg) => new Promise((resolve) => {
     const id = "c" + Math.random().toString(36).slice(2, 10);
     window.__lastIpc[id] = resolve;
     window.ipc.postMessage(JSON.stringify({ id, ...msg }));
   });
-  window.__lastIpc = {};
-  window.__ipcResult = (id, payload) => { const f = window.__lastIpc[id]; if (f) { delete window.__lastIpc[id]; f(payload); } };
 
   let state = { running: false, url: "", localUrl: "", dest: "", port: 443, certDir: "", https: false, version: "", autostart: true, freeBytes: null, certNotAfter: "", accounts: [], files: [], dupes: [], binItems: [] };
   let accountFilter = "all";
@@ -313,13 +355,19 @@
   function isVid(name) { return /\.(mp4|mov|m4v|mkv|webm|avi|3gp)$/i.test(name); }
 
   let pending = false;
+  let startError = "";
   function setStatus() {
     const el = $("serverState");
-    el.className = "state " + (pending ? "busy" : state.running ? "on" : "off");
-    $("serverStateText").textContent = pending ? "Starting…" : state.running ? "Running" : "Stopped";
+    const cls = pending ? "busy" : startError && !state.running ? "err" : state.running ? "on" : "off";
+    el.className = "state " + cls;
+    $("serverStateText").textContent = pending ? "Starting…" : startError && !state.running ? "Error" : state.running ? "Running" : "Stopped";
     $("startBtn").style.display = state.running ? "none" : "";
     $("stopBtn").style.display = state.running ? "" : "none";
     $("startBtn").disabled = pending;
+    $("startBtn").textContent = pending ? "Starting…" : startError ? "Retry start" : "Start server";
+    $("serverSub").textContent = pending ? "Starting the server…" : state.running ? (state.https ? "Running with HTTPS and HTTP/3" : "Running plain HTTP — no certificate found") : startError ? "The server could not start" : "Stopped — start it to get a link for your phone";
+    $("serverErr").style.display = startError && !state.running ? "" : "none";
+    $("serverErr").textContent = startError ? "Could not start the server: " + startError : "";
   }
   function syncSettingsInputs() {
     const ci = $("certDirInput"), pi = $("portInput");
@@ -329,8 +377,6 @@
 
   async function renderOverview() {
     $("urlFull").textContent = state.url || "—";
-    try { $("urlShort").textContent = state.url ? new URL(state.url).host.split(".")[0].replace(/-/g, ".").slice(0, 15) : "—"; } catch (e) { $("urlShort").textContent = "—"; }
-    $("urlHint").textContent = state.running ? "Open on your phone (same Wi-Fi)" : "Start the server to get a URL";
     $("urlType").textContent = state.url || "—";
     $("httpWarn").style.display = state.running && !state.https ? "" : "none";
     syncSettingsInputs();
@@ -348,6 +394,7 @@
     }
     $("destPath").textContent = "Storage: " + (state.dest || "—");
     $("settingsDest").textContent = state.dest || "—";
+    $("accountCount").textContent = state.accounts.length;
     $("verText").textContent = state.version ? "v" + state.version : "";
     const ne = state.certNotAfter ? new Date(state.certNotAfter) : null;
     const expDays = ne && !isNaN(ne) ? Math.ceil((ne - Date.now()) / 86400000) : null;
@@ -512,8 +559,15 @@
   }
 
   $("nav").addEventListener("click", (e) => { const b = e.target.closest("button[data-view]"); if (b) showView(b.dataset.view); });
-  $("startBtn").onclick = async () => { pending = true; setStatus(); const r = await ipc({ cmd: "start_server", port: Number($("portInput").value) || 443, dest: state.dest || "", cert_dir: $("certDirInput").value }); pending = false; if (r && r.ok) toast("Server started"); else toast("Could not start: " + ((r && r.error) || "unknown")); await refresh(); };
-  $("stopBtn").onclick = async () => { await ipc({ cmd: "stop_server" }); toast("Server stopped"); await refresh(); };
+  $("startBtn").onclick = async () => {
+    pending = true; startError = ""; setStatus();
+    const r = await ipc({ cmd: "start_server", port: state.port || 443, dest: state.dest || "", cert_dir: state.certDir || "" });
+    pending = false;
+    if (r && r.ok) toast("Server started");
+    else { startError = (r && r.error) || "unknown error"; toast("Could not start: " + startError); }
+    await refresh();
+  };
+  $("stopBtn").onclick = async () => { await ipc({ cmd: "stop_server" }); startError = ""; toast("Server stopped"); await refresh(); };
   $("copyBtn").onclick = async () => { if (!state.url) return toast("Start the server first"); await ipc({ cmd: "copy", text: state.url }); toast("Link copied"); };
   $("openBtn").onclick = async () => { if (!state.url) return toast("Start the server first"); await ipc({ cmd: "open_url", url: state.url }); };
   $("pickFolderBtn").onclick = async () => { const r = await ipc({ cmd: "pick_folder" }); if (r && r.path) { state.dest = r.path; $("settingsDest").textContent = r.path; $("destPath").textContent = "Storage: " + r.path; } };
@@ -522,7 +576,8 @@
     btn.disabled = true; btn.textContent = state.running ? "Restarting…" : "Saving…";
     const r = await ipc({ cmd: "start_server", port: Number($("portInput").value) || 443, dest: state.dest || "", cert_dir: $("certDirInput").value, autostart: $("autostartChk").checked });
     btn.disabled = false; btn.textContent = "Save & restart server";
-    toast(r && r.ok ? "Saved" : "Could not save: " + ((r && r.error) || "unknown"));
+    if (r && r.ok) startError = ""; else startError = (r && r.error) || "unknown error";
+    toast(r && r.ok ? "Saved" : "Could not save: " + startError);
     await refresh();
   };
   const dirtyCheck = () => { $("settingsDirty").style.display = settingsDirty() ? "" : "none"; };
@@ -556,9 +611,6 @@
   ["dragleave", "drop"].forEach((ev) => document.addEventListener(ev, (e) => { if (ev === "drop" || e.target === document.documentElement) document.body.classList.remove("dragging"); }));
   document.addEventListener("drop", (e) => { e.preventDefault(); });
   document.addEventListener("dragover", (e) => e.preventDefault());
-  $("refreshAccounts").onclick = refresh;
-  $("refreshDupes").onclick = refresh;
-  $("refreshBin").onclick = refresh;
 
 
   // ---------- viewers & editors ----------
