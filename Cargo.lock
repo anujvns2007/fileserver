@@ -1362,6 +1362,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "image",
+ "llama-cpp-2",
  "ort",
  "pdf-extract",
  "prost",
@@ -1397,6 +1398,15 @@ name = "find-msvc-tools"
 version = "0.1.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
+
+[[package]]
+name = "find_cuda_helper"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f9f9e65c593dd01ac77daad909ea4ad17f0d6d1776193fc8ea766356177abdad"
+dependencies = [
+ "glob",
+]
 
 [[package]]
 name = "fixedbitset"
@@ -1779,6 +1789,12 @@ dependencies = [
  "libc",
  "system-deps 9.0.1",
 ]
+
+[[package]]
+name = "glob"
+version = "0.3.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 
 [[package]]
 name = "gobject-sys"
@@ -2647,6 +2663,28 @@ name = "litemap"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
+
+[[package]]
+name = "llama-cpp-2"
+version = "0.1.162"
+source = "git+https://github.com/utilityai/llama-cpp-rs?branch=main#6edb00fcd64aae49e81687e9f1b3e8634a403e38"
+dependencies = [
+ "enumflags2",
+ "llama-cpp-sys-2",
+ "thiserror 2.0.27",
+ "tracing",
+]
+
+[[package]]
+name = "llama-cpp-sys-2"
+version = "0.1.162"
+source = "git+https://github.com/utilityai/llama-cpp-rs?branch=main#6edb00fcd64aae49e81687e9f1b3e8634a403e38"
+dependencies = [
+ "cc",
+ "cmake",
+ "find_cuda_helper",
+ "glob",
+]
 
 [[package]]
 name = "lock_api"

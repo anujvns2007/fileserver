@@ -1086,6 +1086,62 @@ impl Store {
         (missing_bytes, orphans)
     }
 
+    /// Number of chunked upload sessions currently in progress (used for graceful stop).
+    pub fn active_uploads(&self) -> usize {
+        self.sessions.lock().map(|m| m.len()).unwrap_or(0)
+    }
+
+    /// Total bytes stored by one account (non-sighting files present on disk).
+    pub fn account_bytes(&self, slug: &str) -> u64 {
+        self.list(slug).iter().map(|e| e.size.max(0) as u64).sum()
+    }
+
+    /// Total bytes stored across all accounts.
+    pub fn total_bytes(&self) -> u64 {
+        self.devices_snapshot()
+            .iter()
+            .map(|r| self.account_bytes(&r.slug))
+            .sum()
+    }
+
+    /// Optional storage cap (bytes, 0 = unlimited), persisted in `<dest>/config.json`.
+    pub fn quota_bytes(&self) -> u64 {
+        std::fs::read_to_string(self.dest.join("config.json"))
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .and_then(|v| v.get("quota_bytes").and_then(|x| x.as_u64()))
+            .unwrap_or(0)
+    }
+
+    pub fn set_quota_bytes(&self, bytes: u64) -> std::io::Result<()> {
+        let path = self.dest.join("config.json");
+        let mut v: serde_json::Value = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_else(|| serde_json::json!({}));
+        v["quota_bytes"] = serde_json::json!(bytes);
+        std::fs::write(&path, serde_json::to_string_pretty(&v).unwrap_or_default())
+    }
+
+    /// Per-account byte cap (0 = unlimited), persisted in `<dest>/config.json` as `account_quota_bytes`.
+    pub fn account_quota_bytes(&self) -> u64 {
+        std::fs::read_to_string(self.dest.join("config.json"))
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .and_then(|v| v.get("account_quota_bytes").and_then(|x| x.as_u64()))
+            .unwrap_or(0)
+    }
+
+    pub fn set_account_quota_bytes(&self, bytes: u64) -> std::io::Result<()> {
+        let path = self.dest.join("config.json");
+        let mut v: serde_json::Value = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_else(|| serde_json::json!({}));
+        v["account_quota_bytes"] = serde_json::json!(bytes);
+        std::fs::write(&path, serde_json::to_string_pretty(&v).unwrap_or_default())
+    }
+
     pub fn sweep_tmp(&self) -> usize {
         let mut n = 0;
         if let Ok(rd) = std::fs::read_dir(self.dest.join(".tmp")) {

@@ -32,4 +32,24 @@ PLIST
 mkdir -p dist
 rm -f dist/PhotoSync.dmg
 hdiutil create -volname PhotoSync -srcfolder "$APP" -ov -format UDZO dist/PhotoSync.dmg >/dev/null
+
+# Code signing + notarization (optional). Set these env vars to enable:
+#   CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)"
+#   NOTARY_PROFILE="photosync-notary"   # created once with:
+#     xcrun notarytool store-credentials photosync-notary --apple-id <id> --team-id <TEAM> --password <app-specific-pw>
+if [ -n "${CODESIGN_IDENTITY:-}" ]; then
+  echo "Signing with $CODESIGN_IDENTITY"
+  codesign --force --deep --options runtime --timestamp \
+    --sign "$CODESIGN_IDENTITY" "$APP/Contents/MacOS/fileserver" "$APP/Contents/MacOS/PhotoSync" "$APP" 2>/dev/null || \
+  codesign --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" "$APP"
+  codesign --verify --deep --strict "$APP" && echo "Signature OK"
+  if [ -n "${NOTARY_PROFILE:-}" ]; then
+    echo "Submitting DMG for notarization…"
+    xcrun notarytool submit dist/PhotoSync.dmg --keychain-profile "$NOTARY_PROFILE" --wait
+    xcrun stapler staple dist/PhotoSync.dmg
+    echo "Notarized and stapled"
+  fi
+else
+  echo "Note: unsigned build (set CODESIGN_IDENTITY + NOTARY_PROFILE to sign and notarize)"
+fi
 echo "Built $ROOT/dist/PhotoSync.dmg"

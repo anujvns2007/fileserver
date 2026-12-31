@@ -17,6 +17,13 @@ Do not open a public issue for security problems.
 - Password storage (Argon2id with per-user salt; legacy SHA-256 hashes are
   upgraded on next login).
 
+## Controls in place
+
+- Argon2id password hashing (legacy SHA-256 upgraded on login).
+- Per-IP login rate limit: 10 failures → 30 s lockout (HTTP 429 + Retry-After).
+- Loopback-only admin/usage/quota/model routes.
+- Optional total and per-account storage quotas; disk-free guard (64 MB).
+
 ## Known design limits
 
 - No session tokens: requests are attributed by the `X-Device` header (the LAN

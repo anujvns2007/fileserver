@@ -480,6 +480,42 @@ fn handle_ipc(ctx: &Ctx, body: &str) -> (String, String) {
             let body = http_get(ctx, "/api/admin/files");
             serde_json::from_str(&body).unwrap_or_else(|_| serde_json::json!({"ok": false}))
         }
+        "usage" => {
+            let body = http_get(ctx, "/api/admin/usage");
+            serde_json::from_str(&body).unwrap_or_else(|_| serde_json::json!({"ok": false}))
+        }
+        "quota_get" => {
+            let body = http_get(ctx, "/api/admin/quota");
+            serde_json::from_str(&body).unwrap_or_else(|_| serde_json::json!({"ok": false}))
+        }
+        "quota_set" => {
+            let tmp = std::env::temp_dir().join(format!("ps-quota-{}.json", uuid_like()));
+            let payload = serde_json::json!({
+                "total_quota_bytes": v["total_quota_bytes"].as_u64().unwrap_or(0),
+                "account_quota_bytes": v["account_quota_bytes"].as_u64().unwrap_or(0),
+            });
+            let _ = std::fs::write(&tmp, payload.to_string());
+            let out = Command::new("curl")
+                .args([
+                    "-s",
+                    "-m",
+                    "10",
+                    "-X",
+                    "POST",
+                    "-H",
+                    "content-type: application/json",
+                    "--data-binary",
+                    &format!("@{}", tmp.display()),
+                    "http://127.0.0.1:44790/api/admin/quota",
+                ])
+                .output();
+            let _ = std::fs::remove_file(&tmp);
+            let body = out
+                .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+                .unwrap_or_default();
+            serde_json::from_str(&body)
+                .unwrap_or_else(|_| serde_json::json!({"ok": false, "error": "quota save failed"}))
+        }
         "bin_list" => {
             let body = http_get(ctx, "/api/bin");
             serde_json::from_str(&body).unwrap_or_else(|_| serde_json::json!({"ok": false}))

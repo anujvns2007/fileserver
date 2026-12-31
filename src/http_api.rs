@@ -146,6 +146,12 @@ pub fn router(state: AppState) -> Router {
                     Router::with_path("api/search/models/{id}").delete(search_model_remove_handler),
                 )
                 .push(Router::with_path("api/search/reindex").post(search_reindex_handler))
+                .push(
+                    Router::with_path("api/admin/quota")
+                        .get(quota_get_handler)
+                        .post(quota_set_handler),
+                )
+                .push(Router::with_path("api/admin/usage").get(usage_handler))
                 .push(Router::with_path("api/admin/save").post(admin_save_handler))
                 .push(Router::with_path("api/admin/import").post(admin_import_handler))
                 .push(Router::with_path("api/files/{name}").delete(delete_file_handler))
@@ -194,6 +200,65 @@ async fn index_handler(depot: &mut Depot, res: &mut Response) {
 }
 
 static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// Simple in-memory login rate limiter: per-IP consecutive failures with a 30 s lockout.
+struct LoginGuard {
+    failures: std::collections::HashMap<String, (u32, std::time::Instant)>,
+}
+static LOGIN_GUARD: std::sync::OnceLock<std::sync::Mutex<LoginGuard>> = std::sync::OnceLock::new();
+const LOGIN_MAX_FAILURES: u32 = 10;
+const LOGIN_LOCKOUT_SECS: u64 = 30;
+
+fn client_ip(req: &Request) -> String {
+    req.remote_addr()
+        .ip()
+        .map(|ip| ip.to_string())
+        .unwrap_or_else(|| "unknown".into())
+}
+
+fn login_locked(ip: &str) -> Result<(), u64> {
+    let g = LOGIN_GUARD.get_or_init(|| {
+        std::sync::Mutex::new(LoginGuard {
+            failures: std::collections::HashMap::new(),
+        })
+    });
+    let mut g = g.lock().unwrap();
+    if let Some((n, until)) = g.failures.get(ip) {
+        if *n >= LOGIN_MAX_FAILURES {
+            let now = std::time::Instant::now();
+            if now < *until {
+                return Err((*until - now).as_secs().max(1));
+            }
+            g.failures.remove(ip);
+        }
+    }
+    Ok(())
+}
+
+fn login_failed(ip: &str) {
+    let g = LOGIN_GUARD.get_or_init(|| {
+        std::sync::Mutex::new(LoginGuard {
+            failures: std::collections::HashMap::new(),
+        })
+    });
+    let mut g = g.lock().unwrap();
+    let e = g
+        .failures
+        .entry(ip.to_string())
+        .or_insert((0, std::time::Instant::now()));
+    e.0 += 1;
+    if e.0 >= LOGIN_MAX_FAILURES {
+        e.1 = std::time::Instant::now() + std::time::Duration::from_secs(LOGIN_LOCKOUT_SECS);
+    }
+}
+
+fn login_ok(ip: &str) {
+    if let Some(g) = LOGIN_GUARD.get() {
+        if let Ok(mut g) = g.lock() {
+            g.failures.remove(ip);
+        }
+    }
+}
 
 fn disk_free_bytes(path: &std::path::Path) -> Option<u64> {
     let out = std::process::Command::new("df")
@@ -320,19 +385,37 @@ async fn auth_fields(req: &mut Request) -> (String, String) {
 
 #[handler]
 async fn login_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let ip = client_ip(req);
+    if let Err(secs) = login_locked(&ip) {
+        res.headers_mut().insert(
+            "retry-after",
+            HeaderValue::from_str(&secs.to_string()).unwrap_or(HeaderValue::from_static("30")),
+        );
+        return json_resp(
+            res,
+            StatusCode::TOO_MANY_REQUESTS,
+            json!({"ok": false, "error": "rate_limited", "message": format!("Too many attempts. Try again in {} s.", secs)}),
+        );
+    }
     let (user, password) = auth_fields(req).await;
     let st = state(depot);
     match st.store().login(&user, &password) {
-        Ok(l) => json_resp(
-            res,
-            StatusCode::OK,
-            json!({"ok": true, "username": user, "slug": l.slug, "created": false, "folder": st.store().files_dir(&l.slug).to_string_lossy()}),
-        ),
-        Err(_) => json_resp(
-            res,
-            StatusCode::UNAUTHORIZED,
-            json!({"ok": false, "error": "credentials", "message": "Wrong username or password."}),
-        ),
+        Ok(l) => {
+            login_ok(&ip);
+            json_resp(
+                res,
+                StatusCode::OK,
+                json!({"ok": true, "username": user, "slug": l.slug, "created": false, "folder": st.store().files_dir(&l.slug).to_string_lossy()}),
+            )
+        }
+        Err(_) => {
+            login_failed(&ip);
+            json_resp(
+                res,
+                StatusCode::UNAUTHORIZED,
+                json!({"ok": false, "error": "credentials", "message": "Wrong username or password."}),
+            )
+        }
     }
 }
 
@@ -365,6 +448,19 @@ fn disk_guard(st: &AppState) -> Result<(), String> {
         if free < 64 * 1024 * 1024 {
             return Err(format!("disk full: only {} MB free", free / (1024 * 1024)));
         }
+    }
+    Ok(())
+}
+
+/// Enforce optional storage caps: total quota and per-account quota (0 = unlimited).
+fn quota_guard(st: &AppState, slug: &str, incoming: u64) -> Result<(), String> {
+    let total_cap = st.store().quota_bytes();
+    if total_cap > 0 && st.store().total_bytes() + incoming > total_cap {
+        return Err("storage quota reached for this computer".into());
+    }
+    let acc_cap = st.store().account_quota_bytes();
+    if acc_cap > 0 && st.store().account_bytes(slug) + incoming > acc_cap {
+        return Err("storage quota reached for this account".into());
     }
     Ok(())
 }
@@ -417,6 +513,14 @@ async fn upload_handler(req: &mut Request, depot: &mut Depot, res: &mut Response
             )
         }
     };
+    if let Err(e) = quota_guard(st, &slug, file.size) {
+        let _ = std::fs::remove_file(&file.tmp_path);
+        return json_resp(
+            res,
+            StatusCode::INSUFFICIENT_STORAGE,
+            json!({"ok": false, "error": e}),
+        );
+    }
     let category = parsed
         .fields
         .get("category")
@@ -1451,6 +1555,21 @@ async fn grpc_upload_chunk(req: &mut Request, depot: &mut Depot, res: &mut Respo
         };
         return grpc_reply(req, res, grpc_message_ok(&reply), 13, "disk full");
     }
+    if msg.r#final {
+        let incoming = if msg.size > 0 {
+            msg.size as u64
+        } else {
+            msg.data.len() as u64
+        };
+        if let Err(e) = quota_guard(st, &slug, incoming) {
+            let reply = pfs::UploadChunkReply {
+                ok: false,
+                error: e,
+                ..Default::default()
+            };
+            return grpc_reply(req, res, grpc_message_ok(&reply), 8, "quota exceeded");
+        }
+    }
     let declared_size = if msg.size > 0 {
         Some(msg.size as u64)
     } else {
@@ -1616,6 +1735,92 @@ async fn grpc_unknown(req: &mut Request, res: &mut Response) {
     tokio::spawn(async move {
         let _ = tx.send_trailers(trailers).await;
     });
+}
+
+#[handler]
+async fn quota_get_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    if !is_loopback(req) {
+        return json_resp(
+            res,
+            StatusCode::FORBIDDEN,
+            json!({"ok": false, "error": "localhost only"}),
+        );
+    }
+    let st = state(depot);
+    json_resp(
+        res,
+        StatusCode::OK,
+        json!({
+            "ok": true,
+            "total_quota_bytes": st.store().quota_bytes(),
+            "account_quota_bytes": st.store().account_quota_bytes(),
+            "used_bytes": st.store().total_bytes(),
+        }),
+    );
+}
+
+#[handler]
+async fn quota_set_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    if !is_loopback(req) {
+        return json_resp(
+            res,
+            StatusCode::FORBIDDEN,
+            json!({"ok": false, "error": "localhost only"}),
+        );
+    }
+    let body = req
+        .payload_with_max_size(64 * 1024)
+        .await
+        .cloned()
+        .unwrap_or_default();
+    let v: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let st = state(depot);
+    if let Some(t) = v.get("total_quota_bytes").and_then(|x| x.as_u64()) {
+        let _ = st.store().set_quota_bytes(t);
+    }
+    if let Some(a) = v.get("account_quota_bytes").and_then(|x| x.as_u64()) {
+        let _ = st.store().set_account_quota_bytes(a);
+    }
+    json_resp(
+        res,
+        StatusCode::OK,
+        json!({
+            "ok": true,
+            "total_quota_bytes": st.store().quota_bytes(),
+            "account_quota_bytes": st.store().account_quota_bytes(),
+        }),
+    );
+}
+
+#[handler]
+async fn usage_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    if !is_loopback(req) {
+        return json_resp(
+            res,
+            StatusCode::FORBIDDEN,
+            json!({"ok": false, "error": "localhost only"}),
+        );
+    }
+    let st = state(depot);
+    let accounts: Vec<Value> = st
+        .store()
+        .devices_snapshot()
+        .iter()
+        .map(|r| json!({"device": r.slug, "bytes": st.store().account_bytes(&r.slug)}))
+        .collect();
+    json_resp(
+        res,
+        StatusCode::OK,
+        json!({
+            "ok": true,
+            "used_bytes": st.store().total_bytes(),
+            "total_quota_bytes": st.store().quota_bytes(),
+            "account_quota_bytes": st.store().account_quota_bytes(),
+            "free_bytes": disk_free_bytes(st.store().dest()),
+            "active_uploads": st.store().active_uploads(),
+            "accounts": accounts,
+        }),
+    );
 }
 
 // ---------------------------------------------------------------------------

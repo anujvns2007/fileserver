@@ -34,7 +34,7 @@ pub fn truncate_normalize(v: &[f32]) -> Vec<f32> {
     out
 }
 
-pub struct Embedder {
+pub struct OnnxEmbedder {
     text: std::sync::Mutex<ort::session::Session>,
     vision: std::sync::Mutex<ort::session::Session>,
     tokenizer: tokenizers::Tokenizer,
@@ -43,6 +43,8 @@ pub struct Embedder {
     eoi_id: i64,
     eos_id: i64,
     vision_inputs: Vec<String>,
+    /// True when the vision encoder runs on the GPU (CoreML) rather than CPU.
+    pub vision_gpu: bool,
 }
 
 pub const PATCH_SIZE: u32 = 16;
@@ -50,14 +52,23 @@ pub const POOLING: u32 = 3;
 pub const MAX_SOFT_TOKENS: u32 = 280;
 const MAX_SEQ_TOKENS: usize = 2048;
 
-impl Embedder {
-    pub fn load(dir: &Path) -> Result<Self, Fail> {
+/// Whether the vision encoder should try the GPU (CoreML) execution provider.
+/// Disabled by FILESERVER_VISION_CPU=1 and in tests (deterministic CPU numbers).
+fn vision_gpu_enabled() -> bool {
+    // Measured on macOS (Q4, M-series): CoreML EP on the dynamic-shape vision tower
+    // was ~4.4–5.2 s per image vs ~4.0 s CPU, so GPU is opt-in for now.
+    // FILESERVER_VISION_GPU=1 enables it; CPU is the default.
+    std::env::var("FILESERVER_VISION_GPU").ok().as_deref() == Some("1")
+}
+
+impl OnnxEmbedder {
+    pub fn load_onnx(dir: &Path) -> Result<Self, Fail> {
         let env = super::ort_env()?;
         let intra = std::thread::available_parallelism()
             .map(|n| n.get().saturating_sub(1))
             .unwrap_or(1)
             .clamp(1, 4);
-        let mk = |file: &str| -> Result<ort::session::Session, Fail> {
+        let mk = |file: &str, gpu: bool| -> Result<ort::session::Session, Fail> {
             let p = dir.join(file);
             if !p.exists() {
                 return Err(Fail::MissingModel("embed"));
@@ -65,17 +76,50 @@ impl Embedder {
             let mut b =
                 ort::session::Session::builder(env).map_err(|e| Fail::Decode(e.to_string()))?;
             b = b
-                .with_auto_device(ort::session::builder::AutoDevicePolicy::PreferCPU)
+                .with_auto_device(if gpu {
+                    ort::session::builder::AutoDevicePolicy::PreferGPU
+                } else {
+                    ort::session::builder::AutoDevicePolicy::PreferCPU
+                })
                 .map_err(|e| Fail::Decode(e.to_string()))?
                 .with_intra_threads(intra)
                 .map_err(|e| Fail::Decode(e.to_string()))?
                 .with_optimization_level(ort::session::builder::GraphOptimizationLevel::Level3)
                 .map_err(|e| Fail::Decode(e.to_string()))?;
+            if gpu {
+                // Explicit CoreML makes the failure mode visible and lets us fall back.
+                #[cfg(feature = "coreml")]
+                {
+                    b = b
+                        .with_execution_providers([ort::ep::CoreML::default()
+                            .with_compute_units(ort::ep::coreml::ComputeUnits::CPUAndGPU)
+                            .with_model_format(ort::ep::coreml::ModelFormat::MLProgram)
+                            .build()])
+                        .map_err(|e| Fail::Decode(e.to_string()))?;
+                }
+            }
             b.commit_from_file(&p)
                 .map_err(|e| Fail::Decode(format!("load {file}: {e}")))
         };
-        let text = mk("model_q4.onnx")?;
-        let vision = mk("vision_encoder_q4.onnx")?;
+        let text = mk("model_q4.onnx", false)?;
+        // Vision encoding is the one hot path (seconds per photo on CPU): try GPU first.
+        let mut vision_gpu = false;
+        let vision = if vision_gpu_enabled() {
+            match mk("vision_encoder_q4.onnx", true) {
+                Ok(s) => {
+                    vision_gpu = true;
+                    s
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        "search: vision encoder GPU load failed ({e}); falling back to CPU"
+                    );
+                    mk("vision_encoder_q4.onnx", false)?
+                }
+            }
+        } else {
+            mk("vision_encoder_q4.onnx", false)?
+        };
         let vision_inputs = vision
             .inputs()
             .iter()
@@ -93,7 +137,7 @@ impl Embedder {
         let boi_id = id("<|image>")?;
         let eoi_id = id("<image|>")?;
         let eos_id = id("<eos>")?;
-        Ok(Embedder {
+        Ok(OnnxEmbedder {
             text: std::sync::Mutex::new(text),
             vision: std::sync::Mutex::new(vision),
             tokenizer,
@@ -102,6 +146,7 @@ impl Embedder {
             eoi_id,
             eos_id,
             vision_inputs,
+            vision_gpu,
         })
     }
 
@@ -264,6 +309,73 @@ impl Embedder {
         }
         let soft = n_patches / (POOLING * POOLING) as usize;
         Ok((pv, pos, n_patches, soft))
+    }
+}
+
+/// Embedding backend: ONNX Runtime (CPU, or CoreML for vision when enabled) or
+/// llama.cpp GGUF (Metal/Vulkan/CUDA GPU). Same 256-d normalized output contract.
+pub enum Embedder {
+    Onnx(OnnxEmbedder),
+    Llama(super::embed_llama::LlamaEmbedder),
+}
+
+impl Embedder {
+    /// Load the embedder from the models folder. Backend selection:
+    /// `FILESERVER_EMBED_BACKEND=gguf|onnx` forces one; otherwise llama.cpp is used
+    /// when the GGUF files are installed, else ONNX.
+    pub fn load(_dir: &Path) -> Result<Self, Fail> {
+        let requested = std::env::var("FILESERVER_EMBED_BACKEND").ok();
+        let gguf_dir = _dir.join(super::embed_llama::GGUF_DIR);
+        let use_gguf = match requested.as_deref() {
+            Some("gguf") => true,
+            Some("onnx") => false,
+            _ => super::embed_llama::gguf_files_present(&gguf_dir),
+        };
+        if use_gguf {
+            match super::embed_llama::LlamaEmbedder::load(&gguf_dir) {
+                Ok(l) => return Ok(Embedder::Llama(l)),
+                Err(e) if requested.as_deref() == Some("gguf") => return Err(e),
+                Err(e) => tracing::warn!("search: gguf embedder failed to load ({e}); trying onnx"),
+            }
+        }
+        Ok(Embedder::Onnx(OnnxEmbedder::load_onnx(_dir)?))
+    }
+
+    pub fn backend_name(&self) -> &'static str {
+        match self {
+            Embedder::Onnx(_) => "onnx",
+            Embedder::Llama(_) => "llama.cpp",
+        }
+    }
+
+    /// True when the ONNX vision encoder is running on the GPU (CoreML).
+    pub fn vision_gpu(&self) -> bool {
+        match self {
+            Embedder::Onnx(e) => e.vision_gpu,
+            Embedder::Llama(l) => l.gpu_requested(),
+        }
+    }
+
+    pub fn embed_text(&self, text: &str, is_query: bool) -> Result<Vec<f32>, Fail> {
+        match self {
+            Embedder::Onnx(e) => e.embed_text(text, is_query),
+            Embedder::Llama(l) => l.embed_text(text, is_query),
+        }
+    }
+
+    pub fn embed_image(&self, path: &Path, title: &str) -> Result<Vec<f32>, Fail> {
+        match self {
+            Embedder::Onnx(e) => e.embed_image(path, title),
+            Embedder::Llama(l) => l.embed_image(path, title),
+        }
+    }
+
+    /// Model id used in index records (re-embeds when the backend changes).
+    pub fn model_id(&self) -> &'static str {
+        match self {
+            Embedder::Onnx(_) => EMBED_MODEL_ID,
+            Embedder::Llama(_) => super::embed_llama::EMBED_GGUF_MODEL_ID,
+        }
     }
 }
 

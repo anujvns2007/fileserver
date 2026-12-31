@@ -19,6 +19,15 @@ All notable changes to Photo Sync are documented here. Format follows
 
 ### Security
 - Argon2id password hashing with transparent upgrade of legacy SHA-256 hashes.
+- Login rate limiting (10 failed attempts per IP → 30 s lockout, HTTP 429).
+- Optional storage quotas (total and per-account) via `/api/admin/quota`.
+
+### Operations
+- Server log file + Settings → Server logs viewer; SIGTERM graceful stop;
+  `/api/health` uptime/free bytes/search flags; disk-space guard (64 MB);
+  startup library consistency check; phone wake lock during uploads.
+- CI workflow (fmt, clippy, tests) and tag-driven release workflow; optional
+  `CODESIGN_IDENTITY`/`NOTARY_PROFILE` signing+notarization in `build-dmg.sh`.
 
 ## [0.1.0] - 2026-12-30
 

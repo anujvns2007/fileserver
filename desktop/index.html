@@ -144,6 +144,10 @@
   .binchk { width: 16px; height: 16px; accent-color: var(--accent); flex: none; margin-right: 4px; }
   .toolbar .searchwrap { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 200px; }
   .toolbar input[type=search] { min-width: 140px; flex: 1; }
+  .recving { display: flex; align-items: center; gap: 8px; padding: 8px 12px; margin-bottom: 12px; border-radius: 10px; background: var(--accent-soft); color: var(--accent); font-size: 13px; font-weight: 650; }
+  .recving[hidden] { display: none; }
+  .dotpulse { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); animation: dpulse 1s infinite; }
+  @keyframes dpulse { 50% { opacity: .25; } }
   .micbtn { min-width: 38px; height: 38px; padding: 0 10px; font-size: 15px; }
   .micbtn.listening { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
   .micbtn[disabled] { opacity: .5; }
@@ -348,6 +352,7 @@
         <div id="httpWarn" class="warnrow" style="display:none">No HTTPS certificate found — the server is running plain HTTP. Phone features like HTTP/3 and folder picking need HTTPS.</div>
         <div id="serverErr" class="warnrow err" style="display:none"></div>
       </div>
+      <div class="recving" id="receivingRow" hidden><span class="dotpulse"></span><span id="receivingText">Receiving…</span></div>
       <div class="cards">
         <div class="card"><div class="k">Files received</div><div class="v" id="fileCount">0</div><div class="s" id="fileBytes">0 B</div></div>
         <div class="card"><div class="k">Accounts</div><div class="v" id="accountCount">0</div><div class="s">people sending to this computer</div></div>
@@ -440,6 +445,18 @@
         <div class="meta" id="certStatus">—</div>
         <div class="row" style="margin-top:10px"><button class="btn" id="renewCertBtn">Renew certificate</button><span class="meta" id="renewMsg"></span></div>
       </div>
+      <div class="panel" id="quotaPanel">
+        <h2>Storage quota</h2>
+        <div class="meta" style="margin-bottom:8px">Optional limits (0 = unlimited). Uploads are refused when the computer or account would exceed its cap.</div>
+        <div class="row">
+          <label class="meta">Computer limit (GB)</label>
+          <input type="number" id="totalQuotaInput" min="0" step="1" value="0" style="width:110px" aria-label="Computer storage limit in GB">
+          <label class="meta">Per account (GB)</label>
+          <input type="number" id="accountQuotaInput" min="0" step="1" value="0" style="width:110px" aria-label="Per-account storage limit in GB">
+          <button class="btn sm" id="saveQuotaBtn">Save quota</button>
+          <span class="meta" id="quotaUsed"></span>
+        </div>
+      </div>
       <div class="panel" id="searchPanel">
         <h2>Search &amp; AI</h2>
         <div class="meta" style="margin-bottom:8px">Local semantic search over your photos, videos and documents. Models download on demand and are stored in the models folder — nothing leaves this computer.</div>
@@ -508,6 +525,9 @@
       if (cmd === "import_files") return { ok: true, results: [] };
       if (cmd === "delete_file" || cmd === "bin_restore" || cmd === "bin_purge") return { ok: true };
       if (cmd === "renew_cert") return { ok: true };
+      if (cmd === "usage") return { ok: true, used_bytes: 17600000, total_quota_bytes: 0, account_quota_bytes: 0, free_bytes: 128849018880, active_uploads: 0, accounts: [] };
+      if (cmd === "quota_get") return { ok: true, total_quota_bytes: 0, account_quota_bytes: 0, used_bytes: 17600000 };
+      if (cmd === "quota_set") return { ok: true, total_quota_bytes: 0, account_quota_bytes: 0 };
       if (cmd === "search_models") return { ok: true, owned: true, models_dir: "/Users/preview/Library/Application Support/PhotoSync/models", models: [
         { id: "embed", label: "EmbeddingGemma-2 (text + vision)", license: "Apache-2.0", bytes: 315816126, state: "ready", progress: null },
         { id: "rerank", label: "MiniLM-L6 reranker", license: "Apache-2.0", bytes: 23861961, state: "missing", progress: null },
@@ -849,13 +869,47 @@
       if (state.running) {
         try {
           const [filesRes, dupesRes, binRes] = await Promise.all([ipc({ cmd: "admin_files" }), ipc({ cmd: "duplicates" }), ipc({ cmd: "bin_list" })]);
-          if (filesRes && filesRes.ok) state.files = filesRes.items || [];
+          if (filesRes && filesRes.ok) {
+            const next = filesRes.items || [];
+            const prevCount = state.files.length;
+            const prevLast = state._lastReceived || "";
+            const lastRec = next.reduce((m, f) => (f.received || "") > m ? (f.received || "") : m, "");
+            if (prevCount > 0 && next.length > prevCount) showReceiving(next.length - prevCount, next[0]?.name);
+            state._lastReceived = lastRec;
+            state.files = next;
+          }
           if (dupesRes && dupesRes.ok) state.dupes = dupesRes.groups || [];
           if (binRes && binRes.ok) state.binItems = binRes.items || [];
         } catch (e) { /* server not reachable yet */ }
       } else { state.files = []; state.dupes = []; state.binItems = []; if (searchActive()) { searchResults = null; $("fileSearch").value = ""; $("searchHint").textContent = ""; } }
-      await renderOverview(); renderFiles(); renderDupes(); renderBin(); if ($("view-settings").classList.contains("on")) await refreshSearchPanel();
+      await renderOverview(); renderFiles(); renderDupes(); renderBin();
+      if ($("view-settings").classList.contains("on")) { await refreshSearchPanel(); await refreshQuota(); }
     } finally { refreshing = false; }
+  }
+
+  async function refreshQuota() {
+    const u = await ipc({ cmd: "usage" });
+    if (!u || !u.ok) { $("quotaUsed").textContent = ""; return; }
+    $("quotaUsed").textContent = `Used ${fmtSize(u.used_bytes || 0)}` + (u.total_quota_bytes ? ` of ${fmtSize(u.total_quota_bytes)}` : "") + (u.active_uploads ? ` · ${u.active_uploads} upload(s) in progress` : "");
+    if (document.activeElement !== $("totalQuotaInput")) $("totalQuotaInput").value = u.total_quota_bytes ? (u.total_quota_bytes / 1073741824).toFixed(1).replace(/\.0$/, "") : 0;
+    if (document.activeElement !== $("accountQuotaInput")) $("accountQuotaInput").value = u.account_quota_bytes ? (u.account_quota_bytes / 1073741824).toFixed(1).replace(/\.0$/, "") : 0;
+  }
+  $("saveQuotaBtn").onclick = async () => {
+    const tb = Math.max(0, Number($("totalQuotaInput").value) || 0) * 1073741824;
+    const ab = Math.max(0, Number($("accountQuotaInput").value) || 0) * 1073741824;
+    const r = await ipc({ cmd: "quota_set", total_quota_bytes: Math.round(tb), account_quota_bytes: Math.round(ab) });
+    toast(r && r.ok ? "Quota saved" : "Could not save quota: " + ((r && r.error) || "unknown"));
+    await refreshQuota();
+  };
+
+  let recvTimer = null;
+  function showReceiving(n, name) {
+    const row = $("receivingRow");
+    if (!row) return;
+    $("receivingText").textContent = n === 1 ? `Receiving ${name || "a file"}…` : `Receiving ${n} new files…`;
+    row.hidden = false;
+    clearTimeout(recvTimer);
+    recvTimer = setTimeout(() => { row.hidden = true; }, 4500);
   }
 
   function renderBin() {
