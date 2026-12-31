@@ -7,6 +7,15 @@ All notable changes to Photo Sync are documented here. Format follows
 ## [Unreleased]
 
 ### Added
+- Daily memory reels: each day the shared family library is gathered into up
+  to 3 themed reels (`<date>-<theme>`, "Saturday · Beach trip"), played as a
+  fullscreen story on the phone with progress bars, swipe/tap navigation,
+  captions, a music picker (uploaded audio, suggested catalogue track, or none),
+  Save / Save all, and Remove with Undo (hidden from this and future reels for
+  90 days; library file untouched). Music catalogue `assets/reels-music.json` is
+  editable and downloaded server-side once when picked into `<dest>/reels/audio/`;
+  optional MP4 export when `ffmpeg` is installed; desktop Overview "Today's
+  reels" card + Settings → Reels & music; flags `--no-reels`, `--reels-dir`.
 - AI search model flexibility: per-model **Use existing folder…** (point at
   model files already on disk), per-model **Hugging Face repo URL**, and
   **External inference servers** (OpenAI-compatible endpoints for embedding,

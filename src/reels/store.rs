@@ -54,8 +54,9 @@ fn write_atomic(path: &Path, body: &str) -> io::Result<()> {
 
 fn read_json<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
     match std::fs::read_to_string(path) {
-        Ok(t) => serde_json::from_str(&t)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
+        Ok(t) => {
+            serde_json::from_str(&t).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+        }
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(T::default()),
         Err(e) => Err(e),
     }
@@ -264,7 +265,7 @@ impl ReelStore {
         let mut idx = lock(&self.index);
         let mut mem = lock(&self.memory);
         let cutoff = today - chrono::Duration::days(KEEP_DAYS);
-        idx.retain(|r| parse_day(&r.date).map_or(true, |d| d >= cutoff));
+        idx.retain(|r| parse_day(&r.date).is_none_or(|d| d >= cutoff));
         mem.used
             .retain(|_, at| age_days(today, at).is_some_and(|d| d < USED_DAYS));
         mem.removed
@@ -364,7 +365,11 @@ mod tests {
     #[test]
     fn list_newest_first_and_device_filter() {
         let (_td, s) = store();
-        s.upsert(reel("2026-12-30-day", "2026-12-30", vec![item("alex", "a1")]));
+        s.upsert(reel(
+            "2026-12-30-day",
+            "2026-12-30",
+            vec![item("alex", "a1")],
+        ));
         s.upsert(reel(
             "2026-12-31-beach",
             "2026-12-31",
@@ -385,8 +390,16 @@ mod tests {
     #[test]
     fn list_ties_sorted_by_id_asc() {
         let (_td, s) = store();
-        s.upsert(reel("2026-12-31-sun", "2026-12-31", vec![item("alex", "a1")]));
-        s.upsert(reel("2026-12-31-beach", "2026-12-31", vec![item("alex", "a2")]));
+        s.upsert(reel(
+            "2026-12-31-sun",
+            "2026-12-31",
+            vec![item("alex", "a1")],
+        ));
+        s.upsert(reel(
+            "2026-12-31-beach",
+            "2026-12-31",
+            vec![item("alex", "a2")],
+        ));
         let ids: Vec<_> = s.list(None).into_iter().map(|r| r.id).collect();
         assert_eq!(ids, vec!["2026-12-31-beach", "2026-12-31-sun"]);
     }
@@ -465,7 +478,11 @@ mod tests {
     fn prune_drops_old_reels_and_old_used() {
         let (td, s) = store();
         s.upsert(reel("2026-12-01-x", "2026-12-01", vec![item("alex", "a1")]));
-        s.upsert(reel("2027-01-02-edge", "2027-01-02", vec![item("alex", "a3")]));
+        s.upsert(reel(
+            "2027-01-02-edge",
+            "2027-01-02",
+            vec![item("alex", "a3")],
+        ));
         s.upsert(reel("2027-01-20-y", "2027-01-20", vec![item("alex", "a2")]));
         s.mark_used(&["h1".into()], "2027-01-28");
         s.mark_used(&["h3".into()], "2027-01-20");
@@ -589,14 +606,22 @@ mod tests {
         s.upsert(r2);
         assert_eq!(s.get("2026-12-31-beach").unwrap().audio.unwrap().sha, "def");
         // set_audio(None) clears it
-        assert!(s.set_audio("2026-12-31-beach", None).unwrap().audio.is_none());
+        assert!(s
+            .set_audio("2026-12-31-beach", None)
+            .unwrap()
+            .audio
+            .is_none());
         assert!(s.set_audio("nope", None).is_none());
     }
 
     #[test]
     fn set_status_updates_and_persists() {
         let (td, s) = store();
-        s.upsert(reel("2026-12-31-beach", "2026-12-31", vec![item("alex", "a1")]));
+        s.upsert(reel(
+            "2026-12-31-beach",
+            "2026-12-31",
+            vec![item("alex", "a1")],
+        ));
         let r = s.set_status("2026-12-31-beach", "rendering", None).unwrap();
         assert_eq!(r.status, "rendering");
         assert!(s.set_status("nope", "ready", None).is_none());
@@ -612,9 +637,21 @@ mod tests {
     #[test]
     fn retain_day_keeps_only_listed_ids_for_that_day() {
         let (td, s) = store();
-        s.upsert(reel("2026-12-31-beach", "2026-12-31", vec![item("alex", "a1")]));
-        s.upsert(reel("2026-12-31-food", "2026-12-31", vec![item("alex", "a2")]));
-        s.upsert(reel("2026-12-30-day", "2026-12-30", vec![item("alex", "a3")]));
+        s.upsert(reel(
+            "2026-12-31-beach",
+            "2026-12-31",
+            vec![item("alex", "a1")],
+        ));
+        s.upsert(reel(
+            "2026-12-31-food",
+            "2026-12-31",
+            vec![item("alex", "a2")],
+        ));
+        s.upsert(reel(
+            "2026-12-30-day",
+            "2026-12-30",
+            vec![item("alex", "a3")],
+        ));
         s.retain_day("2026-12-31", &["2026-12-31-beach".to_string()]);
         let ids: Vec<_> = s.list(None).into_iter().map(|r| r.id).collect();
         assert_eq!(ids, vec!["2026-12-31-beach", "2026-12-30-day"]);

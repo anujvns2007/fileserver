@@ -260,7 +260,7 @@ pub fn available_audio(store: &Store) -> Vec<AudioChoice> {
 /// Last path segment of `url` (the path itself must end with a file name),
 /// lowercased extension, other chars reduced to `_`.
 fn download_name(url: &url::Url) -> Option<String> {
-    let seg = url.path_segments()?.last().filter(|s| !s.is_empty())?;
+    let seg = url.path_segments()?.next_back().filter(|s| !s.is_empty())?;
     let mut name: String = seg
         .chars()
         .map(|c| {
