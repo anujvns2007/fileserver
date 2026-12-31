@@ -30,17 +30,26 @@ async fn start_server() -> Server {
     let port = free_port();
     let dest = std::env::temp_dir().join(format!("fs-it-{}", port));
     let _ = std::fs::remove_dir_all(&dest);
-    let bin = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("target/debug/fileserver");
+    let bin = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/debug/fileserver");
     let child = Command::new(bin)
-        .args(["--http", "--no-search", "--port", &port.to_string(), "--dest", dest.to_str().unwrap()])
+        .args([
+            "--http",
+            "--no-search",
+            "--port",
+            &port.to_string(),
+            "--dest",
+            dest.to_str().unwrap(),
+        ])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .expect("spawn fileserver");
     // wait for health
     for _ in 0..50 {
-        if tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
+        if tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .is_ok()
+        {
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -62,7 +71,12 @@ async fn register(port: u16, user: &str, password: &str) -> serde_json::Value {
     )
     .await
     .unwrap();
-    assert_eq!(status, 200, "register failed: {}", String::from_utf8_lossy(&bytes));
+    assert_eq!(
+        status,
+        200,
+        "register failed: {}",
+        String::from_utf8_lossy(&bytes)
+    );
     serde_json::from_slice(&bytes).unwrap()
 }
 
@@ -111,15 +125,10 @@ async fn health_over_http_and_quic() {
     let srv = start_server().await;
     let addr: std::net::SocketAddr = format!("127.0.0.1:{}", srv.port).parse().unwrap();
     // HTTP/1.1
-    let (status, _, body) = fileserver::transport::http_request(
-        addr,
-        Method::GET,
-        "/api/health",
-        vec![],
-        vec![],
-    )
-    .await
-    .unwrap();
+    let (status, _, body) =
+        fileserver::transport::http_request(addr, Method::GET, "/api/health", vec![], vec![])
+            .await
+            .unwrap();
     assert_eq!(status, 200);
     let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(v["ok"], true);
@@ -151,40 +160,131 @@ async fn grpc_web_chunked_resumable_upload() {
     let header = vec![("content-type", "application/grpc-web+proto".to_string())];
 
     // chunk 0: 0..2000
-    let m = upload_msg("Chunk Phone", "up-1", 0, false, "camera", "DCIM", "C_1.jpg", "image/jpeg", &sha, data.len() as i64, &data[..2000]);
-    let (_, _, body) = fileserver::transport::http_request(addr, Method::POST, "/fs.Files/UploadChunk", header.clone(), fileserver::transport::grpc_frame(&m)).await.unwrap();
+    let m = upload_msg(
+        "Chunk Phone",
+        "up-1",
+        0,
+        false,
+        "camera",
+        "DCIM",
+        "C_1.jpg",
+        "image/jpeg",
+        &sha,
+        data.len() as i64,
+        &data[..2000],
+    );
+    let (_, _, body) = fileserver::transport::http_request(
+        addr,
+        Method::POST,
+        "/fs.Files/UploadChunk",
+        header.clone(),
+        fileserver::transport::grpc_frame(&m),
+    )
+    .await
+    .unwrap();
     let r = parse_upload_reply(&body, true);
     assert!(r.ok);
     assert_eq!(r.received, 2000);
 
     // Retry same chunk (idempotent) — should report received=2000
-    let (_, _, body) = fileserver::transport::http_request(addr, Method::POST, "/fs.Files/UploadChunk", header.clone(), fileserver::transport::grpc_frame(&m)).await.unwrap();
+    let (_, _, body) = fileserver::transport::http_request(
+        addr,
+        Method::POST,
+        "/fs.Files/UploadChunk",
+        header.clone(),
+        fileserver::transport::grpc_frame(&m),
+    )
+    .await
+    .unwrap();
     let r = parse_upload_reply(&body, true);
     assert!(r.ok);
     assert_eq!(r.received, 2000);
 
     // Simulate a gap (offset ahead) — server says rewind
-    let gap = upload_msg("Chunk Phone", "up-1", 3000, false, "camera", "DCIM", "C_1.jpg", "image/jpeg", &sha, data.len() as i64, &data[3000..3500]);
-    let (_, _, body) = fileserver::transport::http_request(addr, Method::POST, "/fs.Files/UploadChunk", header.clone(), fileserver::transport::grpc_frame(&gap)).await.unwrap();
+    let gap = upload_msg(
+        "Chunk Phone",
+        "up-1",
+        3000,
+        false,
+        "camera",
+        "DCIM",
+        "C_1.jpg",
+        "image/jpeg",
+        &sha,
+        data.len() as i64,
+        &data[3000..3500],
+    );
+    let (_, _, body) = fileserver::transport::http_request(
+        addr,
+        Method::POST,
+        "/fs.Files/UploadChunk",
+        header.clone(),
+        fileserver::transport::grpc_frame(&gap),
+    )
+    .await
+    .unwrap();
     let r = parse_upload_reply(&body, true);
     assert!(!r.ok);
     assert_eq!(r.received, 2000);
 
     // Resume from acknowledged offset 2000 and finish
-    let rest = upload_msg("Chunk Phone", "up-1", 2000, true, "camera", "DCIM", "C_1.jpg", "image/jpeg", &sha, data.len() as i64, &data[2000..]);
-    let (_, _, body) = fileserver::transport::http_request(addr, Method::POST, "/fs.Files/UploadChunk", header.clone(), fileserver::transport::grpc_frame(&rest)).await.unwrap();
+    let rest = upload_msg(
+        "Chunk Phone",
+        "up-1",
+        2000,
+        true,
+        "camera",
+        "DCIM",
+        "C_1.jpg",
+        "image/jpeg",
+        &sha,
+        data.len() as i64,
+        &data[2000..],
+    );
+    let (_, _, body) = fileserver::transport::http_request(
+        addr,
+        Method::POST,
+        "/fs.Files/UploadChunk",
+        header.clone(),
+        fileserver::transport::grpc_frame(&rest),
+    )
+    .await
+    .unwrap();
     let r = parse_upload_reply(&body, true);
     assert!(r.ok && r.done);
     assert_eq!(r.hash, sha);
     assert_eq!(r.received, 5000);
 
     // File on disk matches exactly
-    let stored = srv.dest.join("devices/chunk-phone/files").join(&r.stored_as);
+    let stored = srv
+        .dest
+        .join("devices/chunk-phone/files")
+        .join(&r.stored_as);
     assert_eq!(std::fs::read(&stored).unwrap(), data);
 
     // Duplicate re-upload is skipped
-    let dup = upload_msg("Chunk Phone", "up-2", 0, true, "camera", "DCIM", "C_1_again.jpg", "image/jpeg", &sha, data.len() as i64, &data);
-    let (_, _, body) = fileserver::transport::http_request(addr, Method::POST, "/fs.Files/UploadChunk", header, fileserver::transport::grpc_frame(&dup)).await.unwrap();
+    let dup = upload_msg(
+        "Chunk Phone",
+        "up-2",
+        0,
+        true,
+        "camera",
+        "DCIM",
+        "C_1_again.jpg",
+        "image/jpeg",
+        &sha,
+        data.len() as i64,
+        &data,
+    );
+    let (_, _, body) = fileserver::transport::http_request(
+        addr,
+        Method::POST,
+        "/fs.Files/UploadChunk",
+        header,
+        fileserver::transport::grpc_frame(&dup),
+    )
+    .await
+    .unwrap();
     let r = parse_upload_reply(&body, true);
     assert!(r.ok && r.done && r.duplicate);
 }
@@ -198,12 +298,27 @@ async fn grpc_native_h2c_and_quic_upload() {
     let sha = fileserver::store::sha256_hex(&data);
 
     // h2c gRPC (native)
-    let m = upload_msg("Native Box", "h2c-1", 0, true, "documents", "Docs", "doc.pdf", "application/pdf", &sha, data.len() as i64, &data);
+    let m = upload_msg(
+        "Native Box",
+        "h2c-1",
+        0,
+        true,
+        "documents",
+        "Docs",
+        "doc.pdf",
+        "application/pdf",
+        &sha,
+        data.len() as i64,
+        &data,
+    );
     let (status, headers, body) = fileserver::transport::h2c_request(
         addr,
         Method::POST,
         "/fs.Files/UploadChunk",
-        vec![("content-type", "application/grpc".to_string()), ("te", "trailers".to_string())],
+        vec![
+            ("content-type", "application/grpc".to_string()),
+            ("te", "trailers".to_string()),
+        ],
         fileserver::transport::grpc_frame(&m),
     )
     .await
@@ -217,13 +332,28 @@ async fn grpc_native_h2c_and_quic_upload() {
     assert!(r.ok && r.done, "h2c upload reply: {:?}", r);
 
     // QUIC HTTP/3 gRPC
-    let m = upload_msg("Native Box", "h3-1", 0, true, "documents", "Docs", "doc2.pdf", "application/pdf", &sha, data.len() as i64, &data);
+    let m = upload_msg(
+        "Native Box",
+        "h3-1",
+        0,
+        true,
+        "documents",
+        "Docs",
+        "doc2.pdf",
+        "application/pdf",
+        &sha,
+        data.len() as i64,
+        &data,
+    );
     let (status, _, body) = fileserver::transport::h3_exchange(
         addr,
         "localhost",
         Method::POST,
         "/fs.Files/UploadChunk",
-        vec![("content-type", "application/grpc".to_string()), ("te", "trailers".to_string())],
+        vec![
+            ("content-type", "application/grpc".to_string()),
+            ("te", "trailers".to_string()),
+        ],
         fileserver::transport::grpc_frame(&m),
     )
     .await
@@ -256,7 +386,10 @@ async fn multipart_upload_and_device_isolation() {
         Method::POST,
         "/api/upload",
         vec![
-            ("content-type", format!("multipart/form-data; boundary={}", boundary)),
+            (
+                "content-type",
+                format!("multipart/form-data; boundary={}", boundary),
+            ),
             ("x-device", "Dev A".to_string()),
         ],
         body,
@@ -292,7 +425,9 @@ async fn parallel_uploads_through_dropping_proxy() {
     let proxy_port = free_port();
     let upstream = addr;
     let proxy = tokio::spawn(async move {
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", proxy_port)).await.unwrap();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", proxy_port))
+            .await
+            .unwrap();
         let mut connections = 0;
         loop {
             let (client, _) = match listener.accept().await {
@@ -345,12 +480,32 @@ async fn parallel_uploads_through_dropping_proxy() {
             while offset < data.len() {
                 let end = (offset + chunk).min(data.len());
                 let final_chunk = end == data.len();
-                let m = upload_msg("Drop Phone", &upload_id, offset as i64, final_chunk, "downloads", "DL", &name, "application/octet-stream", &sha, data.len() as i64, &data[offset..end]);
+                let m = upload_msg(
+                    "Drop Phone",
+                    &upload_id,
+                    offset as i64,
+                    final_chunk,
+                    "downloads",
+                    "DL",
+                    &name,
+                    "application/octet-stream",
+                    &sha,
+                    data.len() as i64,
+                    &data[offset..end],
+                );
                 let frame = fileserver::transport::grpc_frame(&m);
                 let mut progressed = false;
                 for _ in 0..60 {
                     attempts += 1;
-                    match fileserver::transport::http_request(addr, Method::POST, "/fs.Files/UploadChunk", header.clone(), frame.clone()).await {
+                    match fileserver::transport::http_request(
+                        addr,
+                        Method::POST,
+                        "/fs.Files/UploadChunk",
+                        header.clone(),
+                        frame.clone(),
+                    )
+                    .await
+                    {
                         Err(_) => {
                             // Connection dropped: retry the SAME chunk on the SAME session.
                             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -397,7 +552,12 @@ async fn parallel_uploads_through_dropping_proxy() {
     // Verify all three landed with correct bytes.
     let files_dir = srv.dest.join("devices/drop-phone/files");
     let entries: Vec<_> = std::fs::read_dir(&files_dir).unwrap().flatten().collect();
-    assert_eq!(entries.len(), 3, "expected 3 files, got {:?}", entries.iter().map(|e| e.file_name()).collect::<Vec<_>>());
+    assert_eq!(
+        entries.len(),
+        3,
+        "expected 3 files, got {:?}",
+        entries.iter().map(|e| e.file_name()).collect::<Vec<_>>()
+    );
     for (name, data) in files {
         let sha = fileserver::store::sha256_hex(&data);
         let found = entries.iter().any(|e| {
@@ -409,7 +569,9 @@ async fn parallel_uploads_through_dropping_proxy() {
     }
 }
 
-fn parse_upload_reply_checked(body: &[u8]) -> Result<fileserver::proto::fs::UploadChunkReply, anyhow::Error> {
+fn parse_upload_reply_checked(
+    body: &[u8],
+) -> Result<fileserver::proto::fs::UploadChunkReply, anyhow::Error> {
     let (msg, _status) = fileserver::transport::decode_grpc_body(body)?;
     let r: fileserver::proto::fs::UploadChunkReply = prost::Message::decode(&msg[..])?;
     Ok(r)

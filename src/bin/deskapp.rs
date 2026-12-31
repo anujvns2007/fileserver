@@ -25,11 +25,26 @@ struct Ctx {
 /// Default models folder: macOS Application Support / PhotoSync / models.
 fn default_models_dir() -> String {
     let base = if cfg!(target_os = "macos") {
-        std::env::var("HOME").ok().map(|h| PathBuf::from(h).join("Library").join("Application Support"))
+        std::env::var("HOME")
+            .ok()
+            .map(|h| PathBuf::from(h).join("Library").join("Application Support"))
     } else {
-        std::env::var("XDG_DATA_HOME").ok().map(PathBuf::from).or_else(|| std::env::var("HOME").ok().map(|h| PathBuf::from(h).join(".local").join("share")))
+        std::env::var("XDG_DATA_HOME")
+            .ok()
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var("HOME")
+                    .ok()
+                    .map(|h| PathBuf::from(h).join(".local").join("share"))
+            })
     };
-    base.map(|b| b.join("PhotoSync").join("models").to_string_lossy().to_string()).unwrap_or_default()
+    base.map(|b| {
+        b.join("PhotoSync")
+            .join("models")
+            .to_string_lossy()
+            .to_string()
+    })
+    .unwrap_or_default()
 }
 
 /// Candidates: next to the executable, ../Resources (macOS .app), or the cwd/workspace.
@@ -50,7 +65,9 @@ fn bundled_candidates(rel: &str) -> Vec<PathBuf> {
 }
 
 fn read_bundled(rel: &str) -> Option<String> {
-    bundled_candidates(rel).into_iter().find_map(|p| std::fs::read_to_string(p).ok())
+    bundled_candidates(rel)
+        .into_iter()
+        .find_map(|p| std::fs::read_to_string(p).ok())
 }
 
 fn resolve_bundled(rel: &str) -> Option<PathBuf> {
@@ -59,27 +76,45 @@ fn resolve_bundled(rel: &str) -> Option<PathBuf> {
 
 fn config_path() -> Option<PathBuf> {
     let base = if cfg!(target_os = "macos") {
-        std::env::var("HOME").ok().map(|h| PathBuf::from(h).join("Library").join("Application Support"))
+        std::env::var("HOME")
+            .ok()
+            .map(|h| PathBuf::from(h).join("Library").join("Application Support"))
     } else {
-        std::env::var("XDG_CONFIG_HOME").ok().map(PathBuf::from).or_else(|| std::env::var("HOME").ok().map(|h| PathBuf::from(h).join(".config")))
+        std::env::var("XDG_CONFIG_HOME")
+            .ok()
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var("HOME")
+                    .ok()
+                    .map(|h| PathBuf::from(h).join(".config"))
+            })
     }?;
     Some(base.join("PhotoSync").join("config.json"))
 }
 
 fn load_config() -> serde_json::Value {
-    config_path().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    config_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
 }
 
 fn save_config(v: &serde_json::Value) {
     if let Some(p) = config_path() {
-        if let Some(dir) = p.parent() { let _ = std::fs::create_dir_all(dir); }
+        if let Some(dir) = p.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
         let _ = std::fs::write(p, v.to_string());
     }
 }
 
 fn free_bytes(dest: &str) -> Option<u64> {
     let dir = if dest.is_empty() { "." } else { dest };
-    let dir = if Path::new(dir).exists() { dir.to_string() } else { std::env::var("HOME").unwrap_or_else(|_| ".".into()) };
+    let dir = if Path::new(dir).exists() {
+        dir.to_string()
+    } else {
+        std::env::var("HOME").unwrap_or_else(|_| ".".into())
+    };
     let out = Command::new("df").args(["-k", &dir]).output().ok()?;
     let text = String::from_utf8_lossy(&out.stdout);
     let line = text.lines().nth(1)?;
@@ -89,8 +124,14 @@ fn free_bytes(dest: &str) -> Option<u64> {
 
 fn cert_not_after(cert_dir: &str) -> Option<String> {
     let pem = Path::new(cert_dir).join("server.pem");
-    if !pem.exists() { return None; }
-    let out = Command::new("openssl").args(["x509", "-enddate", "-noout", "-in"]).arg(&pem).output().ok()?;
+    if !pem.exists() {
+        return None;
+    }
+    let out = Command::new("openssl")
+        .args(["x509", "-enddate", "-noout", "-in"])
+        .arg(&pem)
+        .output()
+        .ok()?;
     let s = String::from_utf8_lossy(&out.stdout);
     let v = s.trim().strip_prefix("notAfter=")?;
     Some(v.to_string())
@@ -157,7 +198,16 @@ fn wait_health(port: u16, timeout: Duration) -> bool {
     let start = Instant::now();
     while start.elapsed() < timeout {
         let out = Command::new("curl")
-            .args(["-sk", "-m", "2", "-o", "/dev/null", "-w", "%{http_code}", &format!("{}/api/health", local_base(port))])
+            .args([
+                "-sk",
+                "-m",
+                "2",
+                "-o",
+                "/dev/null",
+                "-w",
+                "%{http_code}",
+                &format!("{}/api/health", local_base(port)),
+            ])
             .output();
         if let Ok(o) = out {
             if String::from_utf8_lossy(&o.stdout).trim() == "200" {
@@ -170,7 +220,10 @@ fn wait_health(port: u16, timeout: Duration) -> bool {
 }
 
 fn cmd_pick_folder() -> Option<String> {
-    rfd::FileDialog::new().set_title("Choose storage folder").pick_folder().map(|p| p.to_string_lossy().to_string())
+    rfd::FileDialog::new()
+        .set_title("Choose storage folder")
+        .pick_folder()
+        .map(|p| p.to_string_lossy().to_string())
 }
 
 fn cmd_open_url(url: &str) {
@@ -187,13 +240,30 @@ fn cmd_copy(text: &str) {
 
 fn cmd_start(ctx: &Ctx, port: u16, dest: &str, cert_dir: &str) -> Result<(), String> {
     stop_locked(ctx);
-    let dest = if dest.is_empty() { default_dest().to_string_lossy().to_string() } else { dest.to_string() };
+    let dest = if dest.is_empty() {
+        default_dest().to_string_lossy().to_string()
+    } else {
+        dest.to_string()
+    };
     let _ = std::fs::create_dir_all(&dest);
     let bin = server_binary();
-    let cert_dir = if cert_dir.is_empty() { "certs".to_string() } else { cert_dir.to_string() };
+    let cert_dir = if cert_dir.is_empty() {
+        "certs".to_string()
+    } else {
+        cert_dir.to_string()
+    };
     let cert_path = std::fs::canonicalize(&cert_dir).unwrap_or_else(|_| PathBuf::from(&cert_dir));
     let mut cmd = Command::new(&bin);
-    cmd.args(["--port", &port.to_string(), "--dest", &dest, "--cert-dir", &cert_path.to_string_lossy(), "--local-http", "44790"]);
+    cmd.args([
+        "--port",
+        &port.to_string(),
+        "--dest",
+        &dest,
+        "--cert-dir",
+        &cert_path.to_string_lossy(),
+        "--local-http",
+        "44790",
+    ]);
     let mdir = ctx.models_dir.lock().unwrap().clone();
     if !mdir.is_empty() {
         let _ = std::fs::create_dir_all(&mdir);
@@ -205,8 +275,13 @@ fn cmd_start(ctx: &Ctx, port: u16, dest: &str, cert_dir: &str) -> Result<(), Str
     if !cert_path.join("server.pem").exists() {
         cmd.arg("--http");
     }
-    cmd.env("RUST_LOG", "warn").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    let child = cmd.spawn().map_err(|e| format!("spawn {}: {}", bin.display(), e))?;
+    cmd.env("RUST_LOG", "warn")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let child = cmd
+        .spawn()
+        .map_err(|e| format!("spawn {}: {}", bin.display(), e))?;
     *ctx.child.lock().unwrap() = Some(child);
     *ctx.dest.lock().unwrap() = dest;
     *ctx.cert_dir.lock().unwrap() = cert_dir;
@@ -217,7 +292,15 @@ fn cmd_start(ctx: &Ctx, port: u16, dest: &str, cert_dir: &str) -> Result<(), Str
     }
     let ip = lan_ip();
     let dashed = ip.replace('.', "-");
-    let url = format!("https://{}.my.local-ip.co{}", dashed, if port == 443 { String::new() } else { format!(":{}", port) });
+    let url = format!(
+        "https://{}.my.local-ip.co{}",
+        dashed,
+        if port == 443 {
+            String::new()
+        } else {
+            format!(":{}", port)
+        }
+    );
     *ctx.lan_url.lock().unwrap() = url;
     Ok(())
 }
@@ -229,14 +312,20 @@ fn stop_locked(ctx: &Ctx) {
     }
 }
 
-fn http_get(ctx: &Ctx, path: &str) -> String {
-    let out = Command::new("curl").args(["-s", "-m", "8", &format!("http://127.0.0.1:44790{}", path)]).output();
-    out.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default()
+fn http_get(_ctx: &Ctx, path: &str) -> String {
+    let out = Command::new("curl")
+        .args(["-s", "-m", "8", &format!("http://127.0.0.1:44790{}", path)])
+        .output();
+    out.map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+        .unwrap_or_default()
 }
 
 fn uuid_like() -> String {
     use std::time::{SystemTime, UNIX_EPOCH};
-    let n = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let n = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
     format!("{:x}", n)
 }
 
@@ -246,7 +335,13 @@ fn handle_ipc(ctx: &Ctx, body: &str) -> (String, String) {
     let cmd = v["cmd"].as_str().unwrap_or("");
     let data = match cmd {
         "status" => {
-            let running = ctx.child.lock().unwrap().as_mut().map(|c| matches!(c.try_wait(), Ok(None))).unwrap_or(false);
+            let running = ctx
+                .child
+                .lock()
+                .unwrap()
+                .as_mut()
+                .map(|c| matches!(c.try_wait(), Ok(None)))
+                .unwrap_or(false);
             let port = *ctx.port.lock().unwrap();
             let cert_dir = ctx.cert_dir.lock().unwrap().clone();
             let https = std::path::Path::new(&cert_dir).join("server.pem").exists();
@@ -276,7 +371,9 @@ fn handle_ipc(ctx: &Ctx, body: &str) -> (String, String) {
             let port = v["port"].as_u64().unwrap_or(443) as u16;
             let dest = v["dest"].as_str().unwrap_or("");
             let cert = v["cert_dir"].as_str().unwrap_or("");
-            if let Some(a) = v["autostart"].as_bool() { *ctx.autostart.lock().unwrap() = a; }
+            if let Some(a) = v["autostart"].as_bool() {
+                *ctx.autostart.lock().unwrap() = a;
+            }
             match cmd_start(ctx, port, dest, cert) {
                 Ok(()) => {
                     save_config(&serde_json::json!({
@@ -297,19 +394,31 @@ fn handle_ipc(ctx: &Ctx, body: &str) -> (String, String) {
         "renew_cert" => {
             let dir = ctx.cert_dir.lock().unwrap().clone();
             match resolve_bundled("scripts/renew-cert.sh") {
-                Some(script) => {
-                    match Command::new("bash").arg(&script).arg(&dir).output() {
-                        Ok(o) => serde_json::json!({"ok": o.status.success(), "not_after": cert_not_after(&dir), "log": String::from_utf8_lossy(&o.stdout).trim().to_string()}),
-                        Err(e) => serde_json::json!({"ok": false, "error": e.to_string()}),
+                Some(script) => match Command::new("bash").arg(&script).arg(&dir).output() {
+                    Ok(o) => {
+                        serde_json::json!({"ok": o.status.success(), "not_after": cert_not_after(&dir), "log": String::from_utf8_lossy(&o.stdout).trim().to_string()})
                     }
-                }
+                    Err(e) => serde_json::json!({"ok": false, "error": e.to_string()}),
+                },
                 None => serde_json::json!({"ok": false, "error": "renew-cert.sh not found"}),
             }
         }
-        "stop_server" => { stop_locked(ctx); serde_json::json!({"ok": true}) }
+        "stop_server" => {
+            stop_locked(ctx);
+            serde_json::json!({"ok": true})
+        }
         "qr" => {
             let url = v["url"].as_str().unwrap_or("");
-            let enc: String = url.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{:02X}", b) }).collect();
+            let enc: String = url
+                .bytes()
+                .map(|b| {
+                    if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+                        (b as char).to_string()
+                    } else {
+                        format!("%{:02X}", b)
+                    }
+                })
+                .collect();
             let svg = http_get(ctx, &format!("/api/qr?data={}", enc));
             serde_json::json!({"ok": !svg.is_empty(), "svg": svg})
         }
@@ -324,17 +433,35 @@ fn handle_ipc(ctx: &Ctx, body: &str) -> (String, String) {
         "bin_restore" => {
             let id = v["id"].as_str().unwrap_or("");
             let out = Command::new("curl")
-                .args(["-s", "-m", "15", "-X", "POST", &format!("http://127.0.0.1:44790/api/bin/{}/restore", id)])
+                .args([
+                    "-s",
+                    "-m",
+                    "15",
+                    "-X",
+                    "POST",
+                    &format!("http://127.0.0.1:44790/api/bin/{}/restore", id),
+                ])
                 .output();
-            let body = out.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+            let body = out
+                .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+                .unwrap_or_default();
             serde_json::from_str(&body).unwrap_or_else(|_| serde_json::json!({"ok": false}))
         }
         "bin_purge" => {
             let id = v["id"].as_str().unwrap_or("");
             let out = Command::new("curl")
-                .args(["-s", "-m", "15", "-X", "DELETE", &format!("http://127.0.0.1:44790/api/bin/{}", id)])
+                .args([
+                    "-s",
+                    "-m",
+                    "15",
+                    "-X",
+                    "DELETE",
+                    &format!("http://127.0.0.1:44790/api/bin/{}", id),
+                ])
                 .output();
-            let body = out.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+            let body = out
+                .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+                .unwrap_or_default();
             serde_json::from_str(&body).unwrap_or_else(|_| serde_json::json!({"ok": false}))
         }
         "duplicates" => {
@@ -343,41 +470,89 @@ fn handle_ipc(ctx: &Ctx, body: &str) -> (String, String) {
         }
         "pick_folder" => serde_json::json!({"path": cmd_pick_folder()}),
         "pick_files" => {
-            let picked: Vec<String> = rfd::FileDialog::new().set_title("Add files to library").pick_files().unwrap_or_default().into_iter().map(|p| p.to_string_lossy().to_string()).collect();
+            let picked: Vec<String> = rfd::FileDialog::new()
+                .set_title("Add files to library")
+                .pick_files()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|p| p.to_string_lossy().to_string())
+                .collect();
             serde_json::json!({"paths": picked})
         }
         "import_files" => {
             let device = v["device"].as_str().unwrap_or("");
-            let paths: Vec<String> = v["paths"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
+            let paths: Vec<String> = v["paths"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
             let mut results = Vec::new();
             for p in paths {
                 let out = Command::new("curl")
-                    .args(["-s", "-m", "300", "-F", &format!("device={}", device), "-F", &format!("file=@{}", p), "http://127.0.0.1:44790/api/admin/import"])
+                    .args([
+                        "-s",
+                        "-m",
+                        "300",
+                        "-F",
+                        &format!("device={}", device),
+                        "-F",
+                        &format!("file=@{}", p),
+                        "http://127.0.0.1:44790/api/admin/import",
+                    ])
                     .output();
-                let body = out.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
-                let mut r: serde_json::Value = serde_json::from_str(&body).unwrap_or_else(|_| serde_json::json!({"ok": false, "error": "import failed"}));
-                if let Some(o) = r.as_object_mut() { o.insert("path".into(), serde_json::json!(p)); }
+                let body = out
+                    .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+                    .unwrap_or_default();
+                let mut r: serde_json::Value = serde_json::from_str(&body)
+                    .unwrap_or_else(|_| serde_json::json!({"ok": false, "error": "import failed"}));
+                if let Some(o) = r.as_object_mut() {
+                    o.insert("path".into(), serde_json::json!(p));
+                }
                 results.push(r);
             }
             serde_json::json!({"ok": true, "results": results})
         }
-        "copy" => { cmd_copy(v["text"].as_str().unwrap_or("")); serde_json::json!({"ok": true}) }
-        "open_url" => { cmd_open_url(v["url"].as_str().unwrap_or("")); serde_json::json!({"ok": true}) }
+        "copy" => {
+            cmd_copy(v["text"].as_str().unwrap_or(""));
+            serde_json::json!({"ok": true})
+        }
+        "open_url" => {
+            cmd_open_url(v["url"].as_str().unwrap_or(""));
+            serde_json::json!({"ok": true})
+        }
         "save_file" => {
             // {device, name, mime, category, data_base64} -> POST to local http admin save
             let tmp = std::env::temp_dir().join(format!("ps-save-{}.json", uuid_like()));
             let body = v["payload"].to_string();
             let _ = std::fs::write(&tmp, body);
             let out = Command::new("curl")
-                .args(["-s", "-m", "60", "-X", "POST", "-H", "content-type: application/json", "--data-binary", &format!("@{}", tmp.display()), "http://127.0.0.1:44790/api/admin/save"])
+                .args([
+                    "-s",
+                    "-m",
+                    "60",
+                    "-X",
+                    "POST",
+                    "-H",
+                    "content-type: application/json",
+                    "--data-binary",
+                    &format!("@{}", tmp.display()),
+                    "http://127.0.0.1:44790/api/admin/save",
+                ])
                 .output();
             let _ = std::fs::remove_file(&tmp);
-            let body = out.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
-            serde_json::from_str(&body).unwrap_or_else(|_| serde_json::json!({"ok": false, "error": "save failed"}))
+            let body = out
+                .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+                .unwrap_or_default();
+            serde_json::from_str(&body)
+                .unwrap_or_else(|_| serde_json::json!({"ok": false, "error": "save failed"}))
         }
         "search_models" => {
             let body = http_get(ctx, "/api/search/models");
-            serde_json::from_str(&body).unwrap_or_else(|_| serde_json::json!({"ok": false, "models": []}))
+            serde_json::from_str(&body)
+                .unwrap_or_else(|_| serde_json::json!({"ok": false, "models": []}))
         }
         "search_status" => {
             let body = http_get(ctx, "/api/search/status");
@@ -386,50 +561,109 @@ fn handle_ipc(ctx: &Ctx, body: &str) -> (String, String) {
         "search" => {
             let q = v["q"].as_str().unwrap_or("");
             let kind = v["kind"].as_str().unwrap_or("all");
-            let enc: String = q.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{:02X}", b) }).collect();
+            let enc: String = q
+                .bytes()
+                .map(|b| {
+                    if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+                        (b as char).to_string()
+                    } else {
+                        format!("%{:02X}", b)
+                    }
+                })
+                .collect();
             let path = format!("/api/search?q={}&all=1&kind={}&limit=50", enc, kind);
             let body = http_get(ctx, &path);
-            serde_json::from_str(&body).unwrap_or_else(|_| serde_json::json!({"ok": false, "mode": "error", "results": []}))
+            serde_json::from_str(&body).unwrap_or_else(
+                |_| serde_json::json!({"ok": false, "mode": "error", "results": []}),
+            )
         }
         "search_voice" => {
             let b64 = v["wav_base64"].as_str().unwrap_or("");
             let kind = v["kind"].as_str().unwrap_or("all");
             let tmp = std::env::temp_dir().join(format!("ps-voice-{}.wav", uuid_like()));
-            let ok = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64.as_bytes())
-                .map(|bytes| std::fs::write(&tmp, bytes).is_ok())
-                .unwrap_or(false);
+            let ok =
+                base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64.as_bytes())
+                    .map(|bytes| std::fs::write(&tmp, bytes).is_ok())
+                    .unwrap_or(false);
             if !ok {
                 serde_json::json!({"ok": false, "error": "bad audio"})
             } else {
                 let out = Command::new("curl")
-                    .args(["-s", "-m", "60", "-X", "POST", "-H", "content-type: audio/wav", "--data-binary", &format!("@{}", tmp.display()), &format!("http://127.0.0.1:44790/api/search/voice?all=1&kind={}", kind)])
+                    .args([
+                        "-s",
+                        "-m",
+                        "60",
+                        "-X",
+                        "POST",
+                        "-H",
+                        "content-type: audio/wav",
+                        "--data-binary",
+                        &format!("@{}", tmp.display()),
+                        &format!(
+                            "http://127.0.0.1:44790/api/search/voice?all=1&kind={}",
+                            kind
+                        ),
+                    ])
                     .output();
                 let _ = std::fs::remove_file(&tmp);
-                let body = out.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
-                serde_json::from_str(&body).unwrap_or_else(|_| serde_json::json!({"ok": false, "error": "voice search failed"}))
+                let body = out
+                    .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+                    .unwrap_or_default();
+                serde_json::from_str(&body).unwrap_or_else(
+                    |_| serde_json::json!({"ok": false, "error": "voice search failed"}),
+                )
             }
         }
         "search_model_download" => {
             let id = v["id"].as_str().unwrap_or("");
             let out = Command::new("curl")
-                .args(["-s", "-m", "15", "-X", "POST", &format!("http://127.0.0.1:44790/api/search/models/{}/download", id)])
+                .args([
+                    "-s",
+                    "-m",
+                    "15",
+                    "-X",
+                    "POST",
+                    &format!("http://127.0.0.1:44790/api/search/models/{}/download", id),
+                ])
                 .output();
-            let body = out.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
-            serde_json::from_str(&body).unwrap_or_else(|_| serde_json::json!({"ok": false, "error": "download failed"}))
+            let body = out
+                .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+                .unwrap_or_default();
+            serde_json::from_str(&body)
+                .unwrap_or_else(|_| serde_json::json!({"ok": false, "error": "download failed"}))
         }
         "search_model_remove" => {
             let id = v["id"].as_str().unwrap_or("");
             let out = Command::new("curl")
-                .args(["-s", "-m", "15", "-X", "DELETE", &format!("http://127.0.0.1:44790/api/search/models/{}", id)])
+                .args([
+                    "-s",
+                    "-m",
+                    "15",
+                    "-X",
+                    "DELETE",
+                    &format!("http://127.0.0.1:44790/api/search/models/{}", id),
+                ])
                 .output();
-            let body = out.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
-            serde_json::from_str(&body).unwrap_or_else(|_| serde_json::json!({"ok": false, "error": "remove failed"}))
+            let body = out
+                .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+                .unwrap_or_default();
+            serde_json::from_str(&body)
+                .unwrap_or_else(|_| serde_json::json!({"ok": false, "error": "remove failed"}))
         }
         "search_reindex" => {
             let out = Command::new("curl")
-                .args(["-s", "-m", "15", "-X", "POST", "http://127.0.0.1:44790/api/search/reindex"])
+                .args([
+                    "-s",
+                    "-m",
+                    "15",
+                    "-X",
+                    "POST",
+                    "http://127.0.0.1:44790/api/search/reindex",
+                ])
                 .output();
-            let body = out.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+            let body = out
+                .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+                .unwrap_or_default();
             serde_json::from_str(&body).unwrap_or_else(|_| serde_json::json!({"ok": false}))
         }
         "choose_models_folder" => {
@@ -457,9 +691,20 @@ fn handle_ipc(ctx: &Ctx, body: &str) -> (String, String) {
             let stored = v["stored"].as_str().unwrap_or("");
             let port = *ctx.port.lock().unwrap();
             let out = Command::new("curl")
-                .args(["-sk", "-m", "5", "-X", "DELETE", "-H", &format!("x-device: {}", dev), &format!("{}/api/files/{}", local_base(port), stored)])
+                .args([
+                    "-sk",
+                    "-m",
+                    "5",
+                    "-X",
+                    "DELETE",
+                    "-H",
+                    &format!("x-device: {}", dev),
+                    &format!("{}/api/files/{}", local_base(port), stored),
+                ])
                 .output();
-            let body = out.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+            let body = out
+                .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+                .unwrap_or_default();
             serde_json::from_str(&body).unwrap_or_else(|_| serde_json::json!({"ok": false}))
         }
         _ => serde_json::json!({"error": "unknown command"}),
@@ -468,11 +713,23 @@ fn handle_ipc(ctx: &Ctx, body: &str) -> (String, String) {
 }
 
 fn main() -> wry::Result<()> {
+    if std::env::args().any(|a| a == "--version" || a == "-V") {
+        println!("PhotoSync Desktop {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     let cfg = load_config();
-    let dest = cfg["dest"].as_str().filter(|d| !d.is_empty()).map(|d| d.to_string()).unwrap_or_else(|| default_dest().to_string_lossy().to_string());
+    let dest = cfg["dest"]
+        .as_str()
+        .filter(|d| !d.is_empty())
+        .map(|d| d.to_string())
+        .unwrap_or_else(|| default_dest().to_string_lossy().to_string());
     let port = cfg["port"].as_u64().unwrap_or(443) as u16;
     let autostart = cfg["autostart"].as_bool().unwrap_or(true);
-    let models_dir = cfg["models_dir"].as_str().filter(|d| !d.is_empty()).map(|d| d.to_string()).unwrap_or_else(default_models_dir);
+    let models_dir = cfg["models_dir"]
+        .as_str()
+        .filter(|d| !d.is_empty())
+        .map(|d| d.to_string())
+        .unwrap_or_else(default_models_dir);
     let ctx = Arc::new(Ctx {
         child: Mutex::new(None),
         dest: Mutex::new(dest),
@@ -486,7 +743,10 @@ fn main() -> wry::Result<()> {
     // Resolve desktop/index.html and certs/ from the .app bundle (Resources) or workspace.
     let html = read_bundled("desktop/index.html")
         .unwrap_or_else(|| "<h1>desktop/index.html missing</h1>".into());
-    let cfg_cert = cfg["cert_dir"].as_str().filter(|c| !c.is_empty()).map(|c| c.to_string());
+    let cfg_cert = cfg["cert_dir"]
+        .as_str()
+        .filter(|c| !c.is_empty())
+        .map(|c| c.to_string());
     if let Some(certs) = cfg_cert {
         *ctx.cert_dir.lock().unwrap() = certs;
     } else if let Some(certs) = resolve_bundled("certs") {
@@ -507,8 +767,14 @@ fn main() -> wry::Result<()> {
         .with_devtools(true)
         .with_drag_drop_handler(|ev: wry::DragDropEvent| {
             if let wry::DragDropEvent::Drop { paths, .. } = ev {
-                let ps: Vec<String> = paths.into_iter().map(|p| p.to_string_lossy().to_string()).collect();
-                let js = format!("window.__onDrop && window.__onDrop({});", serde_json::to_string(&ps).unwrap_or_default());
+                let ps: Vec<String> = paths
+                    .into_iter()
+                    .map(|p| p.to_string_lossy().to_string())
+                    .collect();
+                let js = format!(
+                    "window.__onDrop && window.__onDrop({});",
+                    serde_json::to_string(&ps).unwrap_or_default()
+                );
                 PENDING.lock().unwrap().push(js);
             }
             true
@@ -520,7 +786,11 @@ fn main() -> wry::Result<()> {
             // status shells out to curl; blocking here froze the webview.
             std::thread::spawn(move || {
                 let (id, data) = handle_ipc(&ctx, &body);
-                let js = format!("window.__ipcResult({}, {});", serde_json::to_string(&id).unwrap_or_default(), data);
+                let js = format!(
+                    "window.__ipcResult({}, {});",
+                    serde_json::to_string(&id).unwrap_or_default(),
+                    data
+                );
                 PENDING.lock().unwrap().push(js);
             });
         });
@@ -548,7 +818,10 @@ fn main() -> wry::Result<()> {
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(60));
         match event {
-            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            } => {
                 stop_locked(&ctx);
                 *control_flow = ControlFlow::Exit;
             }
@@ -566,12 +839,18 @@ fn main() -> wry::Result<()> {
 static PENDING: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 #[cfg(target_os = "macos")]
-fn build_webview(builder: WebViewBuilder<'_>, window: &tao::window::Window) -> wry::Result<wry::WebView> {
+fn build_webview(
+    builder: WebViewBuilder<'_>,
+    window: &tao::window::Window,
+) -> wry::Result<wry::WebView> {
     builder.build(window)
 }
 
 #[cfg(not(target_os = "macos"))]
-fn build_webview(builder: WebViewBuilder<'static>, window: &tao::window::Window) -> wry::Result<wry::WebView> {
+fn build_webview(
+    builder: WebViewBuilder<'static>,
+    window: &tao::window::Window,
+) -> wry::Result<wry::WebView> {
     use tao::platform::unix::WindowExtUnix;
     use wry::WebViewBuilderExtUnix;
     let vbox = window.default_vbox().unwrap();

@@ -141,9 +141,18 @@ fn now_human() -> String {
 fn parse_unix(s: &str) -> u64 {
     // Parse "YYYY-MM-DD HH:MM:SS" (UTC) back to unix seconds.
     let b = s.as_bytes();
-    if b.len() < 19 { return 0; }
+    if b.len() < 19 {
+        return 0;
+    }
     let num = |a: usize, z: usize| -> i64 { s[a..z].parse().unwrap_or(0) };
-    let (y, mo, d, h, mi, se) = (num(0, 4), num(5, 7), num(8, 10), num(11, 13), num(14, 16), num(17, 19));
+    let (y, mo, d, h, mi, se) = (
+        num(0, 4),
+        num(5, 7),
+        num(8, 10),
+        num(11, 13),
+        num(14, 16),
+        num(17, 19),
+    );
     // civil -> days since epoch (Howard Hinnant's algorithm)
     let y2 = if mo <= 2 { y - 1 } else { y };
     let era = if y2 >= 0 { y2 } else { y2 - 399 } / 400;
@@ -202,11 +211,21 @@ pub fn slugify(name: &str) -> String {
 /// Keep Unicode, strip path separators and dangerous chars, cap length.
 pub fn safe_filename(name: &str) -> Option<String> {
     let base = name.replace('\\', "/");
-    let base = base.split('/').filter(|s| !s.is_empty()).last()?;
+    let base = base.split('/').rfind(|s| !s.is_empty())?;
     let mut out: String = base
         .chars()
         .map(|c| match c {
-            '\u{0}'..='\u{1f}' | '\u{7f}' | '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+            '\u{0}'..='\u{1f}'
+            | '\u{7f}'
+            | '/'
+            | '\\'
+            | ':'
+            | '*'
+            | '?'
+            | '"'
+            | '<'
+            | '>'
+            | '|' => '_',
             _ => c,
         })
         .collect();
@@ -245,15 +264,67 @@ pub fn sha256_hex(data: &[u8]) -> String {
     hex(&h.finalize())
 }
 
+/// Hash a password with Argon2id (random per-user salt, PHC string).
 pub fn hash_password(password: &str) -> String {
-    sha256_hex(password.as_bytes())
+    use argon2::password_hash::PasswordHasher;
+    use argon2::Argon2;
+    Argon2::default()
+        .hash_password(password.as_bytes())
+        .map(|h| h.to_string())
+        .unwrap_or_else(|_| sha256_hex(password.as_bytes()))
+}
+
+/// Constant-time-ish legacy check for pre-Argon2 SHA-256 hex hashes.
+fn is_legacy_hash(stored: &str) -> bool {
+    stored.len() == 64 && stored.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Verify a password against either an Argon2 PHC string or a legacy SHA-256 hex hash.
+/// Returns (ok, needs_upgrade).
+pub fn verify_password(password: &str, stored: &str) -> (bool, bool) {
+    if stored.starts_with("$argon2") {
+        use argon2::password_hash::{PasswordHash, PasswordVerifier};
+        use argon2::Argon2;
+        let ok = PasswordHash::new(stored)
+            .map(|parsed| {
+                Argon2::default()
+                    .verify_password(password.as_bytes(), &parsed)
+                    .is_ok()
+            })
+            .unwrap_or(false);
+        (ok, false)
+    } else if is_legacy_hash(stored) {
+        let legacy = sha256_hex(password.as_bytes());
+        // compare in constant time over equal-length hex
+        let a = legacy.as_bytes();
+        let b = stored.to_ascii_lowercase();
+        let b = b.as_bytes();
+        let mut diff = 0u8;
+        for i in 0..a.len().min(b.len()) {
+            diff |= a[i] ^ b[i];
+        }
+        let ok = diff == 0 && a.len() == b.len();
+        (ok, ok)
+    } else {
+        (false, false)
+    }
 }
 
 fn sanitize_label(label: &str, default: &str) -> String {
     let cleaned: String = label
         .chars()
         .map(|c| match c {
-            '\u{0}'..='\u{1f}' | '\u{7f}' | '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+            '\u{0}'..='\u{1f}'
+            | '\u{7f}'
+            | '/'
+            | '\\'
+            | ':'
+            | '*'
+            | '?'
+            | '"'
+            | '<'
+            | '>'
+            | '|' => '_',
             _ => c,
         })
         .collect();
@@ -380,7 +451,10 @@ impl Store {
         drop(devices);
         let dir = self.device_dir(&slug);
         let _ = std::fs::create_dir_all(dir.join("files"));
-        self.index.lock().unwrap().insert(slug.clone(), HashSet::new());
+        self.index
+            .lock()
+            .unwrap()
+            .insert(slug.clone(), HashSet::new());
         Ok(DeviceLogin {
             slug,
             created: true,
@@ -390,13 +464,29 @@ impl Store {
     /// Log in an existing account by username + password.
     pub fn login(&self, user: &str, password: &str) -> Result<DeviceLogin, LoginError> {
         let (name, password) = Self::validate_credentials(user, password)?;
-        let devices = self.devices.lock().unwrap();
-        match devices.get(&name) {
-            Some(rec) if rec.password == hash_password(&password) => Ok(DeviceLogin {
-                slug: rec.slug.clone(),
-                created: false,
-            }),
-            Some(_) => Err(LoginError::WrongPassword),
+        let mut devices = self.devices.lock().unwrap();
+        match devices.get_mut(&name) {
+            Some(rec) => {
+                let (ok, upgrade) = verify_password(&password, &rec.password);
+                if !ok {
+                    return Err(LoginError::WrongPassword);
+                }
+                if upgrade {
+                    // Transparently migrate legacy SHA-256 hashes to Argon2id on successful login.
+                    rec.password = hash_password(&password);
+                    let slug = rec.slug.clone();
+                    self.save_devices_locked(&devices);
+                    Ok(DeviceLogin {
+                        slug,
+                        created: false,
+                    })
+                } else {
+                    Ok(DeviceLogin {
+                        slug: rec.slug.clone(),
+                        created: false,
+                    })
+                }
+            }
             None => Err(LoginError::WrongPassword),
         }
     }
@@ -465,27 +555,61 @@ impl Store {
         std::fs::create_dir_all(&files_dir)?;
 
         // Duplicate check: same hash in this account OR in any other account.
-        let here = self.index.lock().unwrap().get(slug).map(|s| s.contains(&sha)).unwrap_or(false);
+        let here = self
+            .index
+            .lock()
+            .unwrap()
+            .get(slug)
+            .map(|s| s.contains(&sha))
+            .unwrap_or(false);
         if here {
             let existing = self.find_stored_name(slug, &sha).unwrap_or_default();
-            self.append_sighting(slug, &FileEntry {
-                hash: sha.clone(), name: name.clone(), category: category.clone(), source: source.clone(),
-                size, mime: mime.to_string(), received: now_human(), stored_as: existing.clone(),
-                duplicate_of: Some(existing.clone()), duplicate_owner: None,
-            });
+            self.append_sighting(
+                slug,
+                &FileEntry {
+                    hash: sha.clone(),
+                    name: name.clone(),
+                    category: category.clone(),
+                    source: source.clone(),
+                    size,
+                    mime: mime.to_string(),
+                    received: now_human(),
+                    stored_as: existing.clone(),
+                    duplicate_of: Some(existing.clone()),
+                    duplicate_owner: None,
+                },
+            );
             let _ = std::fs::remove_file(tmp_path);
             self.bump_dupes(&sha);
-            return Ok(RecordResult { duplicate: true, stored_as: existing, hash: sha });
+            return Ok(RecordResult {
+                duplicate: true,
+                stored_as: existing,
+                hash: sha,
+            });
         }
         if let Some((owner, stored)) = self.find_first_copy(&sha) {
-            self.append_sighting(slug, &FileEntry {
-                hash: sha.clone(), name: name.clone(), category: category.clone(), source: source.clone(),
-                size, mime: mime.to_string(), received: now_human(), stored_as: stored.clone(),
-                duplicate_of: Some(stored.clone()), duplicate_owner: Some(owner.clone()),
-            });
+            self.append_sighting(
+                slug,
+                &FileEntry {
+                    hash: sha.clone(),
+                    name: name.clone(),
+                    category: category.clone(),
+                    source: source.clone(),
+                    size,
+                    mime: mime.to_string(),
+                    received: now_human(),
+                    stored_as: stored.clone(),
+                    duplicate_of: Some(stored.clone()),
+                    duplicate_owner: Some(owner.clone()),
+                },
+            );
             let _ = std::fs::remove_file(tmp_path);
             self.bump_dupes(&sha);
-            return Ok(RecordResult { duplicate: true, stored_as: stored, hash: sha });
+            return Ok(RecordResult {
+                duplicate: true,
+                stored_as: stored,
+                hash: sha,
+            });
         }
 
         let stored_as = self.pick_final_name(slug, &name, &sha);
@@ -541,7 +665,11 @@ impl Store {
         }
         if let Ok(line) = serde_json::to_string(entry) {
             use std::io::Write;
-            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+            {
                 let _ = writeln!(f, "{}", line);
             }
         }
@@ -552,14 +680,16 @@ impl Store {
         let devices = self.devices.lock().unwrap();
         let mut best: Option<(String, String, String)> = None;
         for rec in devices.values() {
-            let Some(text) = std::fs::read_to_string(self.index_path(&rec.slug)).ok() else { continue };
+            let Some(text) = std::fs::read_to_string(self.index_path(&rec.slug)).ok() else {
+                continue;
+            };
             for line in text.lines() {
                 if let Ok(e) = serde_json::from_str::<FileEntry>(line) {
-                    if e.hash == hash && e.duplicate_of.is_none() {
-                        if best.as_ref().map(|b| e.received < b.2).unwrap_or(true) {
-                            best = Some((rec.slug.clone(), e.stored_as.clone(), e.received.clone()));
+                    if e.hash == hash && e.duplicate_of.is_none()
+                        && best.as_ref().map(|b| e.received < b.2).unwrap_or(true) {
+                            best =
+                                Some((rec.slug.clone(), e.stored_as.clone(), e.received.clone()));
                         }
-                    }
                 }
             }
         }
@@ -586,15 +716,32 @@ impl Store {
     pub fn duplicates(&self) -> Vec<serde_json::Value> {
         let devices = self.devices.lock().unwrap();
         // hash -> (first, copies)
-        struct G { first: Option<FileEntry>, first_slug: String, copies: Vec<FileEntry>, copy_slug: Vec<String> }
+        struct G {
+            first: Option<FileEntry>,
+            first_slug: String,
+            copies: Vec<FileEntry>,
+            copy_slug: Vec<String>,
+        }
         let mut map: HashMap<String, G> = HashMap::new();
         for rec in devices.values() {
-            let Ok(text) = std::fs::read_to_string(self.index_path(&rec.slug)) else { continue };
+            let Ok(text) = std::fs::read_to_string(self.index_path(&rec.slug)) else {
+                continue;
+            };
             for line in text.lines() {
-                let Ok(e) = serde_json::from_str::<FileEntry>(line) else { continue };
-                let g = map.entry(e.hash.clone()).or_insert(G { first: None, first_slug: rec.slug.clone(), copies: vec![], copy_slug: vec![] });
+                let Ok(e) = serde_json::from_str::<FileEntry>(line) else {
+                    continue;
+                };
+                let g = map.entry(e.hash.clone()).or_insert(G {
+                    first: None,
+                    first_slug: rec.slug.clone(),
+                    copies: vec![],
+                    copy_slug: vec![],
+                });
                 if e.duplicate_of.is_none() {
-                    if g.first.is_none() { g.first = Some(e.clone()); g.first_slug = rec.slug.clone(); }
+                    if g.first.is_none() {
+                        g.first = Some(e.clone());
+                        g.first_slug = rec.slug.clone();
+                    }
                 } else {
                     g.copies.push(e);
                     g.copy_slug.push(rec.slug.clone());
@@ -639,9 +786,15 @@ impl Store {
     fn remove_from_index(&self, slug: &str, stored_as: &str, hash: &str) {
         let idx_path = self.index_path(slug);
         if let Ok(text) = std::fs::read_to_string(&idx_path) {
-            let kept: Vec<String> = text.lines().filter(|l| {
-                serde_json::from_str::<FileEntry>(l).map(|e| e.stored_as != stored_as || e.duplicate_of.is_some()).unwrap_or(true)
-            }).map(|s| s.to_string()).collect();
+            let kept: Vec<String> = text
+                .lines()
+                .filter(|l| {
+                    serde_json::from_str::<FileEntry>(l)
+                        .map(|e| e.stored_as != stored_as || e.duplicate_of.is_some())
+                        .unwrap_or(true)
+                })
+                .map(|s| s.to_string())
+                .collect();
             let _ = std::fs::write(&idx_path, kept.join("\n") + "\n");
         }
         if let Ok(mut idx) = self.index.lock() {
@@ -658,30 +811,57 @@ impl Store {
         }
         if let Ok(line) = serde_json::to_string(entry) {
             use std::io::Write;
-            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&idx_path) {
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&idx_path)
+            {
                 let _ = writeln!(f, "{}", line);
             }
         }
         if let Ok(mut idx) = self.index.lock() {
-            idx.entry(slug.to_string()).or_default().insert(entry.hash.clone());
+            idx.entry(slug.to_string())
+                .or_default()
+                .insert(entry.hash.clone());
         }
     }
 
     /// Soft-delete: move a stored file into the bin for 30 days (restorable).
     pub fn delete_file(&self, slug: &str, stored_as: &str) -> bool {
-        if safe_filename(stored_as).as_deref() != Some(stored_as) { return false; }
-        let entry = self.list(slug).into_iter().find(|e| e.stored_as == stored_as);
-        let Some(entry) = entry else { return false; };
+        if safe_filename(stored_as).as_deref() != Some(stored_as) {
+            return false;
+        }
+        let entry = self
+            .list(slug)
+            .into_iter()
+            .find(|e| e.stored_as == stored_as);
+        let Some(entry) = entry else {
+            return false;
+        };
         let path = self.files_dir(slug).join(stored_as);
-        let Ok(_meta) = std::fs::metadata(&path) else { return false; };
+        let Ok(_meta) = std::fs::metadata(&path) else {
+            return false;
+        };
         let _ = std::fs::create_dir_all(self.bin_dir());
-        let id = format!("{:x}{:x}", SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0), std::process::id());
+        let id = format!(
+            "{:x}{:x}",
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0),
+            std::process::id()
+        );
         let bin_file = format!("{}_{}", id, stored_as);
         let bin_path = self.bin_dir().join(&bin_file);
         let moved = std::fs::rename(&path, &bin_path).is_ok()
             || (std::fs::copy(&path, &bin_path).is_ok() && std::fs::remove_file(&path).is_ok());
-        if !moved { return false; }
-        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        if !moved {
+            return false;
+        }
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
         let rec = BinRecord {
             id,
             device: slug.to_string(),
@@ -708,12 +888,15 @@ impl Store {
     pub fn bin_list(&self, slug_filter: Option<&str>) -> Vec<serde_json::Value> {
         self.purge_expired();
         let bin = self.bin.lock().unwrap();
-        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
         bin.iter()
             .filter(|r| slug_filter.map(|s| r.device == s).unwrap_or(true))
             .map(|r| {
                 let left = parse_unix(&r.expires_at).saturating_sub(now);
-                let days_left = (left + 86399) / 86400;
+                let days_left = left.div_ceil(86400);
                 serde_json::json!({
                     "id": r.id, "device": r.device, "stored_as": r.stored_as, "name": r.name,
                     "hash": r.hash, "category": r.category, "source": r.source, "size": r.size,
@@ -755,10 +938,16 @@ impl Store {
             return None;
         }
         let entry = FileEntry {
-            hash: rec.hash.clone(), name: rec.name.clone(), category: rec.category.clone(),
-            source: rec.source.clone(), size: rec.size, mime: rec.mime.clone(),
-            received: rec.received.clone(), stored_as: target_name,
-            duplicate_of: None, duplicate_owner: None,
+            hash: rec.hash.clone(),
+            name: rec.name.clone(),
+            category: rec.category.clone(),
+            source: rec.source.clone(),
+            size: rec.size,
+            mime: rec.mime.clone(),
+            received: rec.received.clone(),
+            stored_as: target_name,
+            duplicate_of: None,
+            duplicate_owner: None,
         };
         self.add_to_index(&rec.device, &entry);
         self.save_bin_locked(&bin);
@@ -768,7 +957,9 @@ impl Store {
     /// Delete a bin item permanently right now.
     pub fn purge_bin(&self, id: &str) -> bool {
         let mut bin = self.bin.lock().unwrap();
-        let Some(pos) = bin.iter().position(|r| r.id == id) else { return false; };
+        let Some(pos) = bin.iter().position(|r| r.id == id) else {
+            return false;
+        };
         let rec = bin.remove(pos);
         let _ = std::fs::remove_file(self.bin_dir().join(&rec.bin_file));
         self.save_bin_locked(&bin);
@@ -777,7 +968,10 @@ impl Store {
 
     /// Permanently remove bin items whose retention window has passed. Returns count purged.
     pub fn purge_expired(&self) -> usize {
-        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
         let mut bin = self.bin.lock().unwrap();
         let before = bin.len();
         let mut kept: Vec<BinRecord> = Vec::with_capacity(bin.len());
@@ -962,7 +1156,7 @@ impl Store {
 
         // Final chunk: validate, then record.
         let tmp = sess.tmp.clone();
-        let digest = hex(&sess.sha.clone().finalize());
+        let _digest = hex(&sess.sha.clone().finalize());
         let mut sha = sess.sha.clone();
         // Re-hash from disk to be safe (handles any rewrite path).
         {
@@ -1038,7 +1232,8 @@ mod tests {
     use super::*;
 
     fn tmpdir(name: &str) -> PathBuf {
-        let p = std::env::temp_dir().join(format!("fs-store-test-{}-{}", name, uuid::Uuid::new_v4()));
+        let p =
+            std::env::temp_dir().join(format!("fs-store-test-{}-{}", name, uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&p).unwrap();
         p
     }
@@ -1047,7 +1242,10 @@ mod tests {
     fn slugify_basic() {
         assert_eq!(slugify("Ashish's S24 🔥"), "ashish-s-s24");
         assert_eq!(slugify("  "), format!("device-{}", &sha256_hex(b"  ")[..8]));
-        assert_eq!(slugify("अशीष"), format!("device-{}", &sha256_hex("अशीष".as_bytes())[..8]));
+        assert_eq!(
+            slugify("अशीष"),
+            format!("device-{}", &sha256_hex("अशीष".as_bytes())[..8])
+        );
     }
 
     #[test]
@@ -1066,9 +1264,18 @@ mod tests {
         assert!(a.created);
         assert_eq!(a.slug, "phone");
         assert_eq!(s.login("Phone", "secret1").unwrap().slug, "phone");
-        assert_eq!(s.login("Phone", "wrong").unwrap_err(), LoginError::WrongPassword);
-        assert_eq!(s.login("Nobody", "secret1").unwrap_err(), LoginError::WrongPassword);
-        assert_eq!(s.register("Phone", "other").unwrap_err(), LoginError::AlreadyExists);
+        assert_eq!(
+            s.login("Phone", "wrong").unwrap_err(),
+            LoginError::WrongPassword
+        );
+        assert_eq!(
+            s.login("Nobody", "secret1").unwrap_err(),
+            LoginError::WrongPassword
+        );
+        assert_eq!(
+            s.register("Phone", "other").unwrap_err(),
+            LoginError::AlreadyExists
+        );
         // Second user whose name slugifies to the same base gets a suffix.
         let b = s.register("phone", "other1").unwrap();
         assert!(b.created);
@@ -1104,12 +1311,34 @@ mod tests {
         let tmp = s.temp_path();
         std::fs::write(&tmp, b"hello photo").unwrap();
         let hash = sha256_hex(b"hello photo");
-        let r1 = s.record(&l.slug, &tmp, hash.clone(), "IMG_1.jpg", "camera", "DCIM", 11, "image/jpeg").unwrap();
+        let r1 = s
+            .record(
+                &l.slug,
+                &tmp,
+                hash.clone(),
+                "IMG_1.jpg",
+                "camera",
+                "DCIM",
+                11,
+                "image/jpeg",
+            )
+            .unwrap();
         assert!(!r1.duplicate);
         assert!(s.files_dir(&l.slug).join(&r1.stored_as).exists());
         let tmp2 = s.temp_path();
         std::fs::write(&tmp2, b"hello photo").unwrap();
-        let r2 = s.record(&l.slug, &tmp2, hash.clone(), "Copy.jpg", "downloads", "DL", 11, "image/jpeg").unwrap();
+        let r2 = s
+            .record(
+                &l.slug,
+                &tmp2,
+                hash.clone(),
+                "Copy.jpg",
+                "downloads",
+                "DL",
+                11,
+                "image/jpeg",
+            )
+            .unwrap();
         assert!(r2.duplicate);
         assert_eq!(r2.stored_as, r1.stored_as);
         assert!(!tmp2.exists());
@@ -1127,20 +1356,95 @@ mod tests {
         let data: Vec<u8> = (0..1000u32).map(|i| (i % 251) as u8).collect();
         let hash = sha256_hex(&data);
         // Chunk 1
-        let o1 = s.upload_chunk(&l.slug, "u1", 0, &data[..400], false, "a.bin", "downloads", "DL", "application/octet-stream", Some(1000), Some(&hash)).unwrap();
+        let o1 = s
+            .upload_chunk(
+                &l.slug,
+                "u1",
+                0,
+                &data[..400],
+                false,
+                "a.bin",
+                "downloads",
+                "DL",
+                "application/octet-stream",
+                Some(1000),
+                Some(&hash),
+            )
+            .unwrap();
         assert_eq!(o1, ChunkOutcome::Appended { received: 400 });
         // Idempotent retry of chunk 1
-        let o1b = s.upload_chunk(&l.slug, "u1", 0, &data[..400], false, "a.bin", "downloads", "DL", "application/octet-stream", Some(1000), Some(&hash)).unwrap();
+        let o1b = s
+            .upload_chunk(
+                &l.slug,
+                "u1",
+                0,
+                &data[..400],
+                false,
+                "a.bin",
+                "downloads",
+                "DL",
+                "application/octet-stream",
+                Some(1000),
+                Some(&hash),
+            )
+            .unwrap();
         assert_eq!(o1b, ChunkOutcome::AlreadyHas { received: 400 });
         // Jump ahead -> told to rewind
-        let oa = s.upload_chunk(&l.slug, "u1", 600, &data[600..800], false, "a.bin", "downloads", "DL", "", Some(1000), Some(&hash)).unwrap();
+        let oa = s
+            .upload_chunk(
+                &l.slug,
+                "u1",
+                600,
+                &data[600..800],
+                false,
+                "a.bin",
+                "downloads",
+                "DL",
+                "",
+                Some(1000),
+                Some(&hash),
+            )
+            .unwrap();
         assert_eq!(oa, ChunkOutcome::OffsetAhead { received: 400 });
         // Chunk 2 then final chunk 3
-        let o2 = s.upload_chunk(&l.slug, "u1", 400, &data[400..700], false, "a.bin", "downloads", "DL", "", Some(1000), Some(&hash)).unwrap();
+        let o2 = s
+            .upload_chunk(
+                &l.slug,
+                "u1",
+                400,
+                &data[400..700],
+                false,
+                "a.bin",
+                "downloads",
+                "DL",
+                "",
+                Some(1000),
+                Some(&hash),
+            )
+            .unwrap();
         assert_eq!(o2, ChunkOutcome::Appended { received: 700 });
-        let o3 = s.upload_chunk(&l.slug, "u1", 700, &data[700..], true, "a.bin", "downloads", "DL", "", Some(1000), Some(&hash)).unwrap();
+        let o3 = s
+            .upload_chunk(
+                &l.slug,
+                "u1",
+                700,
+                &data[700..],
+                true,
+                "a.bin",
+                "downloads",
+                "DL",
+                "",
+                Some(1000),
+                Some(&hash),
+            )
+            .unwrap();
         match o3 {
-            ChunkOutcome::Finished { duplicate, stored_as, hash: h, received } => {
+            ChunkOutcome::Finished {
+                duplicate,
+                stored_as,
+                hash: h,
+                received,
+            } => {
                 assert!(!duplicate);
                 assert_eq!(h, hash);
                 assert_eq!(received, 1000);
@@ -1150,11 +1454,51 @@ mod tests {
             other => panic!("expected Finished, got {:?}", other),
         }
         // Retrying the final chunk on the same upload_id returns the cached completion.
-        let o4 = s.upload_chunk(&l.slug, "u1", 0, &data, true, "a.bin", "downloads", "DL", "", Some(1000), Some(&hash)).unwrap();
-        assert!(matches!(o4, ChunkOutcome::Finished { duplicate: false, .. }));
+        let o4 = s
+            .upload_chunk(
+                &l.slug,
+                "u1",
+                0,
+                &data,
+                true,
+                "a.bin",
+                "downloads",
+                "DL",
+                "",
+                Some(1000),
+                Some(&hash),
+            )
+            .unwrap();
+        assert!(matches!(
+            o4,
+            ChunkOutcome::Finished {
+                duplicate: false,
+                ..
+            }
+        ));
         // A fresh upload_id for the same bytes is recognized as a duplicate.
-        let o5 = s.upload_chunk(&l.slug, "u1-new", 0, &data, true, "a2.bin", "downloads", "DL", "", Some(1000), Some(&hash)).unwrap();
-        assert!(matches!(o5, ChunkOutcome::Finished { duplicate: true, .. }));
+        let o5 = s
+            .upload_chunk(
+                &l.slug,
+                "u1-new",
+                0,
+                &data,
+                true,
+                "a2.bin",
+                "downloads",
+                "DL",
+                "",
+                Some(1000),
+                Some(&hash),
+            )
+            .unwrap();
+        assert!(matches!(
+            o5,
+            ChunkOutcome::Finished {
+                duplicate: true,
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -1165,12 +1509,36 @@ mod tests {
         let b = s.register("Bob", "pass1234").unwrap();
         let data = b"same photo bytes";
         let h = sha256_hex(data);
-        let t1 = s.temp_path(); std::fs::write(&t1, data).unwrap();
-        let r1 = s.record(&a.slug, &t1, h.clone(), "IMG_1.jpg", "camera", "DCIM", data.len() as i64, "image/jpeg").unwrap();
+        let t1 = s.temp_path();
+        std::fs::write(&t1, data).unwrap();
+        let r1 = s
+            .record(
+                &a.slug,
+                &t1,
+                h.clone(),
+                "IMG_1.jpg",
+                "camera",
+                "DCIM",
+                data.len() as i64,
+                "image/jpeg",
+            )
+            .unwrap();
         assert!(!r1.duplicate);
         // Same bytes from Bob's account: no second copy, reported as duplicate.
-        let t2 = s.temp_path(); std::fs::write(&t2, data).unwrap();
-        let r2 = s.record(&b.slug, &t2, h.clone(), "IMG_1_copy.jpg", "camera", "DCIM", data.len() as i64, "image/jpeg").unwrap();
+        let t2 = s.temp_path();
+        std::fs::write(&t2, data).unwrap();
+        let r2 = s
+            .record(
+                &b.slug,
+                &t2,
+                h.clone(),
+                "IMG_1_copy.jpg",
+                "camera",
+                "DCIM",
+                data.len() as i64,
+                "image/jpeg",
+            )
+            .unwrap();
         assert!(r2.duplicate);
         assert_eq!(r2.stored_as, r1.stored_as);
         assert!(!b.slug.is_empty());
@@ -1181,8 +1549,20 @@ mod tests {
         assert_eq!(groups[0]["first"]["device"], "alice");
         assert_eq!(groups[0]["copies"][0]["device"], "bob");
         // Same account resend under a new name also counts as a sighting.
-        let t3 = s.temp_path(); std::fs::write(&t3, data).unwrap();
-        let r3 = s.record(&a.slug, &t3, h.clone(), "again.jpg", "downloads", "DL", data.len() as i64, "image/jpeg").unwrap();
+        let t3 = s.temp_path();
+        std::fs::write(&t3, data).unwrap();
+        let r3 = s
+            .record(
+                &a.slug,
+                &t3,
+                h.clone(),
+                "again.jpg",
+                "downloads",
+                "DL",
+                data.len() as i64,
+                "image/jpeg",
+            )
+            .unwrap();
         assert!(r3.duplicate);
         assert_eq!(s.duplicates()[0]["count"], 3);
     }
@@ -1192,8 +1572,20 @@ mod tests {
         let d = tmpdir("delete");
         let s = Store::open(d).unwrap();
         let a = s.register("Del", "pass1234").unwrap();
-        let t = s.temp_path(); std::fs::write(&t, b"to delete").unwrap();
-        let r = s.record(&a.slug, &t, sha256_hex(b"to delete"), "x.txt", "file", "src", 9, "text/plain").unwrap();
+        let t = s.temp_path();
+        std::fs::write(&t, b"to delete").unwrap();
+        let r = s
+            .record(
+                &a.slug,
+                &t,
+                sha256_hex(b"to delete"),
+                "x.txt",
+                "file",
+                "src",
+                9,
+                "text/plain",
+            )
+            .unwrap();
         assert!(s.files_dir(&a.slug).join(&r.stored_as).exists());
         assert!(s.delete_file(&a.slug, &r.stored_as));
         assert!(!s.files_dir(&a.slug).join(&r.stored_as).exists());
@@ -1206,8 +1598,20 @@ mod tests {
         let d = tmpdir("bin");
         let s = Store::open(d.clone()).unwrap();
         let a = s.register("BinUser", "pass1234").unwrap();
-        let t = s.temp_path(); std::fs::write(&t, b"bin test bytes").unwrap();
-        let r = s.record(&a.slug, &t, sha256_hex(b"bin test bytes"), "keep.txt", "files", "src", 14, "text/plain").unwrap();
+        let t = s.temp_path();
+        std::fs::write(&t, b"bin test bytes").unwrap();
+        let r = s
+            .record(
+                &a.slug,
+                &t,
+                sha256_hex(b"bin test bytes"),
+                "keep.txt",
+                "files",
+                "src",
+                14,
+                "text/plain",
+            )
+            .unwrap();
         assert!(s.delete_file(&a.slug, &r.stored_as));
         assert!(s.list(&a.slug).is_empty(), "not in files after delete");
         assert!(!s.files_dir(&a.slug).join(&r.stored_as).exists());
@@ -1229,8 +1633,20 @@ mod tests {
         let d = tmpdir("binpurge");
         let s = Store::open(d.clone()).unwrap();
         let a = s.register("PurgeUser", "pass1234").unwrap();
-        let t = s.temp_path(); std::fs::write(&t, b"purge me").unwrap();
-        let r = s.record(&a.slug, &t, sha256_hex(b"purge me"), "gone.txt", "files", "src", 8, "text/plain").unwrap();
+        let t = s.temp_path();
+        std::fs::write(&t, b"purge me").unwrap();
+        let r = s
+            .record(
+                &a.slug,
+                &t,
+                sha256_hex(b"purge me"),
+                "gone.txt",
+                "files",
+                "src",
+                8,
+                "text/plain",
+            )
+            .unwrap();
         assert!(s.delete_file(&a.slug, &r.stored_as));
         let bin = s.bin_list(None);
         let id = bin[0]["id"].as_str().unwrap().to_string();
@@ -1247,8 +1663,20 @@ mod tests {
         let d = tmpdir("binexpire");
         let s = Store::open(d.clone()).unwrap();
         let a = s.register("ExpUser", "pass1234").unwrap();
-        let t = s.temp_path(); std::fs::write(&t, b"expire me").unwrap();
-        let r = s.record(&a.slug, &t, sha256_hex(b"expire me"), "old.txt", "files", "src", 9, "text/plain").unwrap();
+        let t = s.temp_path();
+        std::fs::write(&t, b"expire me").unwrap();
+        let r = s
+            .record(
+                &a.slug,
+                &t,
+                sha256_hex(b"expire me"),
+                "old.txt",
+                "files",
+                "src",
+                9,
+                "text/plain",
+            )
+            .unwrap();
         assert!(s.delete_file(&a.slug, &r.stored_as));
         // Force expiry by rewriting the bin index with a past expires_at.
         {
@@ -1266,8 +1694,55 @@ mod tests {
         let d = tmpdir("badhash");
         let s = Store::open(d).unwrap();
         let l = s.register("Bad", "1111").unwrap();
-        let err = s.upload_chunk(&l.slug, "u2", 0, b"data", true, "a.bin", "downloads", "DL", "", Some(4), Some(&"0".repeat(64))).unwrap_err();
+        let err = s
+            .upload_chunk(
+                &l.slug,
+                "u2",
+                0,
+                b"data",
+                true,
+                "a.bin",
+                "downloads",
+                "DL",
+                "",
+                Some(4),
+                Some(&"0".repeat(64)),
+            )
+            .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
-        assert!(s.cancel_upload(&l.slug, "u2") == false);
+        assert!(!s.cancel_upload(&l.slug, "u2"));
+    }
+
+    #[test]
+    fn legacy_sha256_password_upgrades_to_argon2_on_login() {
+        let s = Store::open(tmpdir("legacy-upgrade")).unwrap();
+        let l = s.register("legacy", "secret123").unwrap();
+        // Force a legacy hash (simulating pre-Argon2 data).
+        let legacy = sha256_hex(b"secret123");
+        {
+            let mut devs = s.devices.lock().unwrap();
+            devs.get_mut("legacy").unwrap().password = legacy.clone();
+            s.save_devices_locked(&devs);
+        }
+        assert_eq!(
+            s.login("legacy", "wrong").err(),
+            Some(LoginError::WrongPassword)
+        );
+        let ok = s.login("legacy", "secret123").unwrap();
+        assert_eq!(ok.slug, l.slug);
+        let now = s
+            .devices
+            .lock()
+            .unwrap()
+            .get("legacy")
+            .unwrap()
+            .password
+            .clone();
+        assert!(
+            now.starts_with("$argon2"),
+            "expected argon2 upgrade, got {}",
+            now
+        );
+        assert!(s.login("legacy", "secret123").is_ok());
     }
 }

@@ -1,6 +1,6 @@
 //! Append-only index of indexed files (JSONL, one record per hash, last wins).
 
-use super::{Chunk, IndexRecord};
+use super::IndexRecord;
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -23,7 +23,10 @@ impl SearchIndex {
                 }
             }
         }
-        Ok(SearchIndex { path: path.to_path_buf(), records })
+        Ok(SearchIndex {
+            path: path.to_path_buf(),
+            records,
+        })
     }
 
     pub fn last_by_hash(&self) -> &HashMap<String, IndexRecord> {
@@ -32,8 +35,12 @@ impl SearchIndex {
 
     pub fn append(&mut self, rec: &IndexRecord) -> io::Result<()> {
         use std::io::Write;
-        let line = serde_json::to_string(rec).map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
-        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&self.path)?;
+        let line =
+            serde_json::to_string(rec).map_err(io::Error::other)?;
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)?;
         writeln!(f, "{line}")?;
         self.records.insert(rec.hash.clone(), rec.clone());
         Ok(())
@@ -76,6 +83,7 @@ impl SearchIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::search::Chunk;
 
     fn rec(hash: &str, status: &str, chunks: Vec<Chunk>) -> IndexRecord {
         IndexRecord {
@@ -97,10 +105,25 @@ mod tests {
         let p = d.path().join("search/index.jsonl");
         let mut idx = SearchIndex::open(&p).unwrap();
         let v: Vec<f32> = (0..256).map(|i| i as f32 / 256.0).collect();
-        idx.append(&rec("h1", "indexed", vec![
-            Chunk { kind: "image".into(), text: "a.jpg".into(), ts: None, vec: Some(v.clone()) },
-            Chunk { kind: "image".into(), text: "b.jpg".into(), ts: None, vec: Some(vec![0.5; 4]) },
-        ])).unwrap();
+        idx.append(&rec(
+            "h1",
+            "indexed",
+            vec![
+                Chunk {
+                    kind: "image".into(),
+                    text: "a.jpg".into(),
+                    ts: None,
+                    vec: Some(v.clone()),
+                },
+                Chunk {
+                    kind: "image".into(),
+                    text: "b.jpg".into(),
+                    ts: None,
+                    vec: Some(vec![0.5; 4]),
+                },
+            ],
+        ))
+        .unwrap();
         idx.append(&rec("h2", "skipped", vec![])).unwrap();
         assert_eq!(idx.stats(), (1, 1, 0));
         drop(idx);
@@ -113,11 +136,24 @@ mod tests {
         assert_eq!(vecs.len(), 2);
         assert!(vecs.iter().any(|(h, _)| *h == "h1"));
 
-        idx.append(&rec("h2", "indexed", vec![Chunk { kind: "text".into(), text: "x".into(), ts: None, vec: Some(vec![1.0; 4]) }])).unwrap();
+        idx.append(&rec(
+            "h2",
+            "indexed",
+            vec![Chunk {
+                kind: "text".into(),
+                text: "x".into(),
+                ts: None,
+                vec: Some(vec![1.0; 4]),
+            }],
+        ))
+        .unwrap();
         assert_eq!(idx.last_by_hash()["h2"].status, "indexed");
         drop(idx);
         let raw = std::fs::read_to_string(&p).unwrap();
-        assert!(raw.lines().last().unwrap().contains("\"vec\":\""), "vectors are base64-encoded in the file");
+        assert!(
+            raw.lines().last().unwrap().contains("\"vec\":\""),
+            "vectors are base64-encoded in the file"
+        );
         let lines = std::fs::read_to_string(&p).unwrap().lines().count();
         assert_eq!(lines, 3);
         let idx = SearchIndex::open(&p).unwrap();

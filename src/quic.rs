@@ -1,10 +1,10 @@
 //! Self-signed cert generation for QUIC/HTTP3 (LAN-only, no trust chain needed).
 
 use rcgen::{generate_simple_self_signed, CertifiedKey};
+use salvo::conn::rustls::RustlsConfig;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use salvo::conn::rustls::RustlsConfig;
 
 pub struct CertPem {
     pub cert: Vec<u8>,
@@ -32,7 +32,7 @@ pub fn ensure_cert(cert_dir: &Path, lan_ips: &[String]) -> io::Result<CertPem> {
         }
     }
     let CertifiedKey { cert, signing_key } = generate_simple_self_signed(names)
-        .map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))?;
+        .map_err(|e| io::Error::other(e.to_string()))?;
     let cert_pem = cert.pem();
     let key_pem = signing_key.serialize_pem();
     std::fs::write(&cert_path, cert_pem.as_bytes())?;
@@ -77,30 +77,33 @@ pub fn cert_reload_stream(
     initial: RustlsConfig,
     reload_dir: Option<PathBuf>,
 ) -> std::pin::Pin<Box<dyn futures_util::Stream<Item = RustlsConfig> + Send + 'static>> {
-    Box::pin(futures_util::stream::unfold((initial, reload_dir, 0u64, true), |(initial, dir, last, first)| async move {
-        let Some(dir) = dir else {
-            if first {
-                return Some((initial.clone(), (initial, None, 0, false)));
-            }
-            // Park forever after the single yield.
-            std::future::pending::<()>().await;
-            return None;
-        };
-        loop {
-            let stamp = cert_mtime(&dir);
-            if first || stamp != last {
-                match load_rustls(&dir) {
-                    Some(cfg) => {
-                        return Some((cfg, (initial, Some(dir), stamp, false)));
-                    }
-                    None => {
-                        tracing::error!("failed to load TLS certs from {}", dir.display());
+    Box::pin(futures_util::stream::unfold(
+        (initial, reload_dir, 0u64, true),
+        |(initial, dir, last, first)| async move {
+            let Some(dir) = dir else {
+                if first {
+                    return Some((initial.clone(), (initial, None, 0, false)));
+                }
+                // Park forever after the single yield.
+                std::future::pending::<()>().await;
+                return None;
+            };
+            loop {
+                let stamp = cert_mtime(&dir);
+                if first || stamp != last {
+                    match load_rustls(&dir) {
+                        Some(cfg) => {
+                            return Some((cfg, (initial, Some(dir), stamp, false)));
+                        }
+                        None => {
+                            tracing::error!("failed to load TLS certs from {}", dir.display());
+                        }
                     }
                 }
+                tokio::time::sleep(Duration::from_secs(10)).await;
             }
-            tokio::time::sleep(Duration::from_secs(10)).await;
-        }
-    }))
+        },
+    ))
 }
 
 fn cert_mtime(dir: &Path) -> u64 {

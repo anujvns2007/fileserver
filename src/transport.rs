@@ -152,9 +152,15 @@ pub async fn h3_exchange(
     let req = req.body(())?;
 
     let res = async {
-        let mut stream = send_request.send_request(req).await.context("h3 send_request")?;
+        let mut stream = send_request
+            .send_request(req)
+            .await
+            .context("h3 send_request")?;
         if !body.is_empty() {
-            stream.send_data(Bytes::from(body)).await.context("h3 send_data")?;
+            stream
+                .send_data(Bytes::from(body))
+                .await
+                .context("h3 send_data")?;
         }
         stream.finish().await.context("h3 finish")?;
         let resp = stream.recv_response().await.context("h3 recv_response")?;
@@ -219,10 +225,8 @@ pub async fn http_request(
     body: Vec<u8>,
 ) -> Result<(u16, HeaderMap, Vec<u8>)> {
     let stream = tokio::net::TcpStream::connect(addr).await?;
-    let (mut sender, conn) = hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(
-        stream,
-    ))
-    .await?;
+    let (mut sender, conn) =
+        hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream)).await?;
     tokio::spawn(async move {
         let _ = conn.await;
     });
@@ -245,9 +249,16 @@ pub async fn http_request(
 
 /// Probe which transports the server answers on, in QUIC → gRPC → HTTP order.
 pub async fn negotiate(addr: SocketAddr) -> Transport {
-    if h3_exchange(addr, "localhost", Method::GET, "/api/health", vec![], vec![])
-        .await
-        .is_ok()
+    if h3_exchange(
+        addr,
+        "localhost",
+        Method::GET,
+        "/api/health",
+        vec![],
+        vec![],
+    )
+    .await
+    .is_ok()
     {
         return Transport::Quic;
     }

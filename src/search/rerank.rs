@@ -30,11 +30,20 @@ impl Reranker {
             .map_err(|e| Fail::Decode(e.to_string()))?
             .with_intra_threads(intra)
             .map_err(|e| Fail::Decode(e.to_string()))?;
-        let session = b.commit_from_file(&p).map_err(|e| Fail::Decode(format!("rerank load: {e}")))?;
-        let has_token_type_ids = session.inputs().iter().any(|i| i.name() == "token_type_ids");
+        let session = b
+            .commit_from_file(&p)
+            .map_err(|e| Fail::Decode(format!("rerank load: {e}")))?;
+        let has_token_type_ids = session
+            .inputs()
+            .iter()
+            .any(|i| i.name() == "token_type_ids");
         let tokenizer = tokenizers::from_file(dir.join("tokenizer.json"))
             .map_err(|e| Fail::Decode(format!("rerank tokenizer: {e}")))?;
-        Ok(Reranker { session: std::sync::Mutex::new(session), tokenizer, has_token_type_ids })
+        Ok(Reranker {
+            session: std::sync::Mutex::new(session),
+            tokenizer,
+            has_token_type_ids,
+        })
     }
 
     /// Score (query, passage) pairs; higher = more relevant. Same order as input.
@@ -57,7 +66,10 @@ impl Reranker {
                     .next()
                     .ok_or_else(|| Fail::Decode("empty rerank encoding".into()))?;
                 let mut e_ids: Vec<i64> = enc.ids().iter().map(|&x| x as i64).collect();
-                let mut e_tids: Vec<i64> = enc.type_ids().map(|t| t.iter().map(|&x| x as i64).collect()).unwrap_or_else(|| vec![0; e_ids.len()]);
+                let mut e_tids: Vec<i64> = enc
+                    .type_ids()
+                    .map(|t| t.iter().map(|&x| x as i64).collect())
+                    .unwrap_or_else(|| vec![0; e_ids.len()]);
                 truncate_pair(&mut e_ids, &mut e_tids, RERANK_MAX_TOKENS);
                 ids.push(e_ids);
                 type_ids.push(e_tids);
@@ -72,20 +84,26 @@ impl Reranker {
         let max_len = ids.iter().map(|v| v.len()).max().unwrap_or(0);
         let mut flat_ids = Vec::with_capacity(b * max_len);
         let mut flat_mask = Vec::with_capacity(b * max_len);
-        let mut flat_tids = if self.has_token_type_ids { Vec::with_capacity(b * max_len) } else { Vec::new() };
+        let mut flat_tids = if self.has_token_type_ids {
+            Vec::with_capacity(b * max_len)
+        } else {
+            Vec::new()
+        };
         for (row, trow) in ids.iter().zip(type_ids.iter()) {
             flat_ids.extend_from_slice(row);
-            flat_ids.extend(std::iter::repeat(0).take(max_len - row.len()));
-            flat_mask.extend(std::iter::repeat(1i64).take(row.len()));
-            flat_mask.extend(std::iter::repeat(0).take(max_len - row.len()));
+            flat_ids.extend(std::iter::repeat_n(0, max_len - row.len()));
+            flat_mask.extend(std::iter::repeat_n(1i64, row.len()));
+            flat_mask.extend(std::iter::repeat_n(0, max_len - row.len()));
             if self.has_token_type_ids {
                 flat_tids.extend_from_slice(trow);
-                flat_tids.extend(std::iter::repeat(0).take(max_len - trow.len()));
+                flat_tids.extend(std::iter::repeat_n(0, max_len - trow.len()));
             }
         }
         let shape = vec![b as i64, max_len as i64];
-        let ids_t = ort::value::Tensor::from_array((shape.clone(), flat_ids)).map_err(|e| Fail::Decode(e.to_string()))?;
-        let mask_t = ort::value::Tensor::from_array((shape.clone(), flat_mask)).map_err(|e| Fail::Decode(e.to_string()))?;
+        let ids_t = ort::value::Tensor::from_array((shape.clone(), flat_ids))
+            .map_err(|e| Fail::Decode(e.to_string()))?;
+        let mask_t = ort::value::Tensor::from_array((shape.clone(), flat_mask))
+            .map_err(|e| Fail::Decode(e.to_string()))?;
         let mut sess = self.session.lock().unwrap_or_else(|p| p.into_inner());
         let outputs = if self.has_token_type_ids {
             let tid_t = ort::value::Tensor::from_array((shape, flat_tids)).map_err(|e| Fail::Decode(e.to_string()))?;
@@ -94,12 +112,19 @@ impl Reranker {
             sess.run(ort::inputs!["input_ids" => ids_t, "attention_mask" => mask_t])
         }
         .map_err(|e| Fail::Decode(format!("rerank run: {e}")))?;
-        let first = outputs.iter().next().map(|(_, v)| v).ok_or_else(|| Fail::Decode("rerank no output".into()))?;
+        let first = outputs
+            .iter()
+            .next()
+            .map(|(_, v)| v)
+            .ok_or_else(|| Fail::Decode("rerank no output".into()))?;
         let (_, data) = first
             .try_extract_tensor::<f32>()
             .map_err(|e| Fail::Decode(format!("rerank extract: {e}")))?;
         if data.len() != b {
-            return Err(Fail::Decode(format!("rerank output len {} != batch {b}", data.len())));
+            return Err(Fail::Decode(format!(
+                "rerank output len {} != batch {b}",
+                data.len()
+            )));
         }
         Ok(data.to_vec())
     }
@@ -124,7 +149,11 @@ fn truncate_pair_lengths_for_test(ids: &[i64], type_ids: &[i64], max: usize) -> 
 /// Order indices by score desc (stable), for scores aligned with `items` order.
 pub fn order_by_score(scores: &[f32]) -> Vec<usize> {
     let mut idx: Vec<usize> = (0..scores.len()).collect();
-    idx.sort_by(|&a, &b| scores[b].partial_cmp(&scores[a]).unwrap_or(std::cmp::Ordering::Equal));
+    idx.sort_by(|&a, &b| {
+        scores[b]
+            .partial_cmp(&scores[a])
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
     idx
 }
 
@@ -140,8 +169,14 @@ mod tests {
 
     #[test]
     fn truncation_keeps_first_512_tokens() {
-        assert_eq!(truncate_pair_lengths_for_test(&vec![1; 600], &vec![0; 600], RERANK_MAX_TOKENS), 512);
-        assert_eq!(truncate_pair_lengths_for_test(&vec![1; 20], &vec![0; 20], RERANK_MAX_TOKENS), 20);
+        assert_eq!(
+            truncate_pair_lengths_for_test(&vec![1; 600], &vec![0; 600], RERANK_MAX_TOKENS),
+            512
+        );
+        assert_eq!(
+            truncate_pair_lengths_for_test(&[1; 20], &[0; 20], RERANK_MAX_TOKENS),
+            20
+        );
     }
 
     #[test]
@@ -152,7 +187,10 @@ mod tests {
         let s = r
             .score(
                 "beach sunset",
-                &["sunset over the sea".to_string(), "quarterly tax form".to_string()],
+                &[
+                    "sunset over the sea".to_string(),
+                    "quarterly tax form".to_string(),
+                ],
             )
             .unwrap();
         assert!(s[0] > s[1], "{s:?}");

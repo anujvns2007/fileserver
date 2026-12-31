@@ -23,11 +23,19 @@ pub fn available(dir: &Path) -> bool {
 impl Asr {
     /// Load from the ASR model folder (`<models-dir>/tinyasr`).
     pub fn load(dir: &Path) -> Result<Self, Fail> {
-        let asr = std::fs::read(dir.join("en-es-it-pt.tzf")).map_err(|_| Fail::MissingModel("asr"))?;
-        let vad = std::fs::read(dir.join("silero_vad.onnx")).map_err(|_| Fail::MissingModel("asr"))?;
-        let mut models = tinyasr::Models::load(tinyasr::Files { asr: &asr, vad: &vad })
-            .map_err(|e| Fail::Decode(format!("tinyasr load: {e}")))?;
-        let threads = std::thread::available_parallelism().map(|n| n.get().saturating_sub(1)).unwrap_or(1).clamp(1, 4);
+        let asr =
+            std::fs::read(dir.join("en-es-it-pt.tzf")).map_err(|_| Fail::MissingModel("asr"))?;
+        let vad =
+            std::fs::read(dir.join("silero_vad.onnx")).map_err(|_| Fail::MissingModel("asr"))?;
+        let mut models = tinyasr::Models::load(tinyasr::Files {
+            asr: &asr,
+            vad: &vad,
+        })
+        .map_err(|e| Fail::Decode(format!("tinyasr load: {e}")))?;
+        let threads = std::thread::available_parallelism()
+            .map(|n| n.get().saturating_sub(1))
+            .unwrap_or(1)
+            .clamp(1, 4);
         models.set_threads(threads);
         Ok(Asr { models })
     }
@@ -36,7 +44,11 @@ impl Asr {
     pub fn transcribe(&self, pcm: &[f32]) -> Result<Vec<Segment>, Fail> {
         let mut segs: Vec<Segment> = Vec::new();
         let langs = self.models.langs();
-        let langs: Vec<&str> = if langs.contains(&"en") { vec!["en"] } else { langs.into_iter().take(1).collect() };
+        let langs: Vec<&str> = if langs.contains(&"en") {
+            vec!["en"]
+        } else {
+            langs.into_iter().take(1).collect()
+        };
         if langs.is_empty() {
             return Err(Fail::Decode("asr model has no languages".into()));
         }
@@ -57,7 +69,10 @@ impl Asr {
             }
             let start = words.first().map(|w| w.start).unwrap_or(0.0);
             let end = words.last().map(|w| w.end).unwrap_or(start);
-            segs.push(Segment { text, ts: [start, end] });
+            segs.push(Segment {
+                text,
+                ts: [start, end],
+            });
         }
         Ok(segs)
     }
@@ -74,7 +89,11 @@ pub fn segment_chunks(segs: &[Segment]) -> Vec<RawChunk> {
             continue;
         }
         if !cur.is_empty() && cur.len() + seg.text.len() + 1 > 800 {
-            out.push(RawChunk { kind: "spoken", text: std::mem::take(&mut cur), ts: Some([ts0.unwrap_or(0.0), ts1]) });
+            out.push(RawChunk {
+                kind: "spoken",
+                text: std::mem::take(&mut cur),
+                ts: Some([ts0.unwrap_or(0.0), ts1]),
+            });
             ts0 = None;
         }
         if ts0.is_none() {
@@ -87,20 +106,27 @@ pub fn segment_chunks(segs: &[Segment]) -> Vec<RawChunk> {
         ts1 = seg.ts[1];
     }
     if !cur.is_empty() {
-        out.push(RawChunk { kind: "spoken", text: cur, ts: Some([ts0.unwrap_or(0.0), ts1]) });
+        out.push(RawChunk {
+            kind: "spoken",
+            text: cur,
+            ts: Some([ts0.unwrap_or(0.0), ts1]),
+        });
     }
     out
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::models::{model_dir, spec};
+    use super::*;
 
     #[test]
     fn segment_chunks_groups_words_with_time_ranges() {
         let segs: Vec<Segment> = (0..200)
-            .map(|i| Segment { text: format!("word{i:03}"), ts: [i as f32, i as f32 + 1.0] })
+            .map(|i| Segment {
+                text: format!("word{i:03}"),
+                ts: [i as f32, i as f32 + 1.0],
+            })
             .collect();
         let chunks = segment_chunks(&segs);
         assert!(chunks.len() >= 2);

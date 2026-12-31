@@ -62,7 +62,8 @@ impl Embedder {
             if !p.exists() {
                 return Err(Fail::MissingModel("embed"));
             }
-            let mut b = ort::session::Session::builder(env).map_err(|e| Fail::Decode(e.to_string()))?;
+            let mut b =
+                ort::session::Session::builder(env).map_err(|e| Fail::Decode(e.to_string()))?;
             b = b
                 .with_auto_device(ort::session::builder::AutoDevicePolicy::PreferCPU)
                 .map_err(|e| Fail::Decode(e.to_string()))?
@@ -70,11 +71,16 @@ impl Embedder {
                 .map_err(|e| Fail::Decode(e.to_string()))?
                 .with_optimization_level(ort::session::builder::GraphOptimizationLevel::Level3)
                 .map_err(|e| Fail::Decode(e.to_string()))?;
-            b.commit_from_file(&p).map_err(|e| Fail::Decode(format!("load {file}: {e}")))
+            b.commit_from_file(&p)
+                .map_err(|e| Fail::Decode(format!("load {file}: {e}")))
         };
         let text = mk("model_q4.onnx")?;
         let vision = mk("vision_encoder_q4.onnx")?;
-        let vision_inputs = vision.inputs().iter().map(|i| i.name().to_string()).collect();
+        let vision_inputs = vision
+            .inputs()
+            .iter()
+            .map(|i| i.name().to_string())
+            .collect();
         let tokenizer = tokenizers::from_file(dir.join("tokenizer.json"))
             .map_err(|e| Fail::Decode(format!("tokenizer: {e}")))?;
         let id = |tok: &str| -> Result<i64, Fail> {
@@ -146,7 +152,11 @@ impl Embedder {
 
     /// Embed text; `is_query` selects the query task prefix vs document prefix.
     pub fn embed_text(&self, text: &str, is_query: bool) -> Result<Vec<f32>, Fail> {
-        let full = if is_query { format!("{QUERY_PREFIX}{text}") } else { text.to_string() };
+        let full = if is_query {
+            format!("{QUERY_PREFIX}{text}")
+        } else {
+            text.to_string()
+        };
         let mut ids = self.encode_ids(&full)?;
         if ids.len() > MAX_SEQ_TOKENS {
             ids.truncate(MAX_SEQ_TOKENS);
@@ -177,7 +187,7 @@ impl Embedder {
         let mut ids: Vec<i64> = Vec::with_capacity(n_img + 8);
         ids.extend(self.encode_ids("\n\n")?);
         ids.push(self.boi_id);
-        ids.extend(std::iter::repeat(self.image_token_id).take(n_img));
+        ids.extend(std::iter::repeat_n(self.image_token_id, n_img));
         ids.push(self.eoi_id);
         ids.extend(self.encode_ids("\n\n")?);
         if ids.last() != Some(&self.eos_id) {
@@ -186,7 +196,12 @@ impl Embedder {
         self.run_text(&ids, Some(&features))
     }
 
-    fn run_vision(&self, pixel_values: Vec<f32>, positions: Vec<i64>, n_patches: usize) -> Result<Vec<f32>, Fail> {
+    fn run_vision(
+        &self,
+        pixel_values: Vec<f32>,
+        positions: Vec<i64>,
+        n_patches: usize,
+    ) -> Result<Vec<f32>, Fail> {
         let pv = ort::value::Tensor::from_array((vec![1i64, n_patches as i64, 768], pixel_values))
             .map_err(|e| Fail::Decode(e.to_string()))?;
         let pos = ort::value::Tensor::from_array((vec![1i64, n_patches as i64, 2], positions))
@@ -211,7 +226,12 @@ impl Embedder {
         let (w0, h0) = (img.width(), img.height());
         let (th, tw) = target_size(h0, w0);
         let rgb = if (th, tw) != (h0, w0) {
-            image::imageops::resize(&img.to_rgb8(), tw, th, image::imageops::FilterType::CatmullRom)
+            image::imageops::resize(
+                &img.to_rgb8(),
+                tw,
+                th,
+                image::imageops::FilterType::CatmullRom,
+            )
         } else {
             img.to_rgb8()
         };
@@ -224,7 +244,10 @@ impl Embedder {
             for pw in 0..patches_w {
                 for dy in 0..PATCH_SIZE as usize {
                     for dx in 0..PATCH_SIZE as usize {
-                        let p = rgb.get_pixel((pw * PATCH_SIZE as usize + dx) as u32, (ph * PATCH_SIZE as usize + dy) as u32);
+                        let p = rgb.get_pixel(
+                            (pw * PATCH_SIZE as usize + dx) as u32,
+                            (ph * PATCH_SIZE as usize + dy) as u32,
+                        );
                         for c in 0..3 {
                             pv.push(p.0[c] as f32 / 255.0);
                         }
@@ -307,10 +330,19 @@ mod tests {
         let dir = std::env::var("FILESERVER_TEST_MODELS").expect("FILESERVER_TEST_MODELS");
         let e = Embedder::load(&Path::new(&dir).join("embeddinggemma-2")).unwrap();
         let q = e.embed_text("beach sunset", true).unwrap();
-        let related = e.embed_text(&doc_prefix("x.jpg", "sunset over the sea"), false).unwrap();
-        let unrelated = e.embed_text(&doc_prefix("y.pdf", "quarterly tax form"), false).unwrap();
+        let related = e
+            .embed_text(&doc_prefix("x.jpg", "sunset over the sea"), false)
+            .unwrap();
+        let unrelated = e
+            .embed_text(&doc_prefix("y.pdf", "quarterly tax form"), false)
+            .unwrap();
         let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f32>();
-        assert!(dot(&q, &related) > dot(&q, &unrelated), "{} vs {}", dot(&q, &related), dot(&q, &unrelated));
+        assert!(
+            dot(&q, &related) > dot(&q, &unrelated),
+            "{} vs {}",
+            dot(&q, &related),
+            dot(&q, &unrelated)
+        );
     }
 
     #[test]
@@ -323,6 +355,11 @@ mod tests {
         let cat = e.embed_text("a cat", true).unwrap();
         let car = e.embed_text("a car", true).unwrap();
         let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f32>();
-        assert!(dot(&v, &cat) > dot(&v, &car), "{} vs {}", dot(&v, &cat), dot(&v, &car));
+        assert!(
+            dot(&v, &cat) > dot(&v, &car),
+            "{} vs {}",
+            dot(&v, &cat),
+            dot(&v, &car)
+        );
     }
 }

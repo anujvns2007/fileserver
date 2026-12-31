@@ -13,7 +13,7 @@ pub mod rerank;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{mpsc, Arc, Mutex};
 
 /// Engine configuration. `owned_models_dir` is true only when `models_dir` is
 /// the app's default folder (Remove is offered only for owned folders).
@@ -55,7 +55,11 @@ pub struct Chunk {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ts: Option<[f32; 2]>,
-    #[serde(default, skip_serializing_if = "Option::is_none", with = "opt_f32_base64")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "opt_f32_base64"
+    )]
     pub vec: Option<Vec<f32>>,
 }
 
@@ -110,10 +114,15 @@ mod opt_f32_base64 {
             .decode(s.as_bytes())
             .map_err(serde::de::Error::custom)?;
         if bytes.len() % 4 != 0 {
-            return Err(serde::de::Error::custom("vector length not a multiple of 4"));
+            return Err(serde::de::Error::custom(
+                "vector length not a multiple of 4",
+            ));
         }
         Ok(Some(
-            bytes.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect(),
+            bytes
+                .as_chunks::<4>().0.iter()
+                .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                .collect(),
         ))
     }
 }
@@ -183,7 +192,15 @@ pub fn should_reindex(rec: Option<&IndexRecord>, embed: bool, asr: bool) -> bool
 }
 
 /// Build an IndexRecord from extracted raw chunks (text only; vectors added later by `attach_vectors`).
-pub fn chunks_to_record(hash: &str, title: &str, source: &str, raw: &[extract::RawChunk], status: &str, reason: Option<String>, vectors: bool) -> IndexRecord {
+pub fn chunks_to_record(
+    hash: &str,
+    title: &str,
+    source: &str,
+    raw: &[extract::RawChunk],
+    status: &str,
+    reason: Option<String>,
+    vectors: bool,
+) -> IndexRecord {
     IndexRecord {
         v: 1,
         hash: hash.to_string(),
@@ -195,7 +212,12 @@ pub fn chunks_to_record(hash: &str, title: &str, source: &str, raw: &[extract::R
         vectors,
         chunks: raw
             .iter()
-            .map(|c| Chunk { kind: c.kind.to_string(), text: c.text.clone(), ts: c.ts, vec: None })
+            .map(|c| Chunk {
+                kind: c.kind.to_string(),
+                text: c.text.clone(),
+                ts: c.ts,
+                vec: None,
+            })
             .collect(),
     }
 }
@@ -205,7 +227,8 @@ pub fn visible_hashes(store: &crate::store::Store) -> HashMap<String, String> {
     let mut out = HashMap::new();
     for rec in store.devices_snapshot() {
         for e in store.list(&rec.slug) {
-            out.entry(e.hash.clone()).or_insert_with(|| rec.slug.clone());
+            out.entry(e.hash.clone())
+                .or_insert_with(|| rec.slug.clone());
         }
     }
     out
@@ -241,6 +264,8 @@ pub struct SearchEngine {
     rerank: Mutex<ModelSlot<rerank::Reranker>>,
     asr: Mutex<ModelSlot<asr::Asr>>,
     downloading: Mutex<HashSet<String>>,
+    /// Models whose files look installed but failed to load into memory.
+    load_failed: Mutex<HashSet<String>>,
     progress: Arc<Mutex<HashMap<String, (u64, u64)>>>,
     store: Arc<crate::store::Store>,
     pub max_image_bytes: u64,
@@ -253,7 +278,9 @@ fn slot_ready<T>(slot: &ModelSlot<T>) -> bool {
 impl SearchEngine {
     pub fn new(cfg: SearchConfig, store: Arc<crate::store::Store>) -> Arc<SearchEngine> {
         let idx_path = cfg.dest.join("search").join("index.jsonl");
-        let idx = index::SearchIndex::open(&idx_path).unwrap_or_else(|_| index::SearchIndex::open(&cfg.dest.join("search").join("index.jsonl")).unwrap());
+        let idx = index::SearchIndex::open(&idx_path).unwrap_or_else(|_| {
+            index::SearchIndex::open(&cfg.dest.join("search").join("index.jsonl")).unwrap()
+        });
         let (tx, rx) = mpsc::channel::<Job>();
         let engine = Arc::new(SearchEngine {
             cfg,
@@ -265,6 +292,7 @@ impl SearchEngine {
             rerank: Mutex::new(ModelSlot::Unloaded),
             asr: Mutex::new(ModelSlot::Unloaded),
             downloading: Mutex::new(HashSet::new()),
+            load_failed: Mutex::new(HashSet::new()),
             progress: Arc::new(Mutex::new(HashMap::new())),
             store,
             max_image_bytes: 40 * 1024 * 1024,
@@ -314,7 +342,13 @@ impl SearchEngine {
             }
         }
         self.pending.fetch_add(1, Ordering::SeqCst);
-        let sent = self.tx.lock().unwrap().as_ref().map(|tx| tx.send(job).is_ok()).unwrap_or(false);
+        let sent = self
+            .tx
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|tx| tx.send(job).is_ok())
+            .unwrap_or(false);
         if !sent {
             self.pending.fetch_sub(1, Ordering::SeqCst);
         }
@@ -322,8 +356,21 @@ impl SearchEngine {
 
     /// Queue every visible file that has no record or needs re-processing.
     pub fn backfill(&self) {
-        let embed_ready = self.embed_ready();
-        let asr_ready = self.asr_ready();
+        // Readiness comes from the model files on disk, not the lazily-loaded slots:
+        // at startup (and right after a model download) nothing is loaded yet.
+        self.backfill_with(
+            matches!(
+                models::model_state(&self.cfg.models_dir, "embed"),
+                ModelState::Ready
+            ),
+            matches!(
+                models::model_state(&self.cfg.models_dir, "asr"),
+                ModelState::Ready
+            ),
+        );
+    }
+
+    fn backfill_with(&self, embed_ready: bool, asr_ready: bool) {
         let recs: HashMap<String, IndexRecord> = self.index.lock().unwrap().last_by_hash().clone();
         for rec in self.store.devices_snapshot() {
             for e in self.store.list(&rec.slug) {
@@ -342,12 +389,6 @@ impl SearchEngine {
         }
     }
 
-    fn embed_ready(&self) -> bool {
-        slot_ready(&*self.embed.lock().unwrap())
-    }
-    fn asr_ready(&self) -> bool {
-        slot_ready(&*self.asr.lock().unwrap())
-    }
     fn rerank_ready(&self) -> bool {
         slot_ready(&*self.rerank.lock().unwrap())
     }
@@ -355,11 +396,15 @@ impl SearchEngine {
     fn ensure_embed(&self) -> Option<Arc<embed::Embedder>> {
         let mut slot = self.embed.lock().unwrap();
         if let ModelSlot::Unloaded = *slot {
-            let loaded = if matches!(models::model_state(&self.cfg.models_dir, "embed"), ModelState::Ready) {
+            let loaded = if matches!(
+                models::model_state(&self.cfg.models_dir, "embed"),
+                ModelState::Ready
+            ) {
                 match embed::Embedder::load(&models::model_dir(&self.cfg.models_dir, "embed")) {
                     Ok(e) => Some(Arc::new(e)),
                     Err(e) => {
                         tracing::warn!("search: embed model load failed: {e}");
+                        self.load_failed.lock().unwrap().insert("embed".into());
                         None
                     }
                 }
@@ -377,11 +422,15 @@ impl SearchEngine {
     fn ensure_asr(&self) -> Option<Arc<asr::Asr>> {
         let mut slot = self.asr.lock().unwrap();
         if let ModelSlot::Unloaded = *slot {
-            let loaded = if matches!(models::model_state(&self.cfg.models_dir, "asr"), ModelState::Ready) {
+            let loaded = if matches!(
+                models::model_state(&self.cfg.models_dir, "asr"),
+                ModelState::Ready
+            ) {
                 match asr::Asr::load(&models::model_dir(&self.cfg.models_dir, "asr")) {
                     Ok(a) => Some(Arc::new(a)),
                     Err(e) => {
                         tracing::warn!("search: asr model load failed: {e}");
+                        self.load_failed.lock().unwrap().insert("asr".into());
                         None
                     }
                 }
@@ -399,11 +448,15 @@ impl SearchEngine {
     fn ensure_rerank(&self) -> Option<Arc<rerank::Reranker>> {
         let mut slot = self.rerank.lock().unwrap();
         if let ModelSlot::Unloaded = *slot {
-            let loaded = if matches!(models::model_state(&self.cfg.models_dir, "rerank"), ModelState::Ready) {
+            let loaded = if matches!(
+                models::model_state(&self.cfg.models_dir, "rerank"),
+                ModelState::Ready
+            ) {
                 match rerank::Reranker::load(&models::model_dir(&self.cfg.models_dir, "rerank")) {
                     Ok(r) => Some(Arc::new(r)),
                     Err(e) => {
                         tracing::warn!("search: rerank model load failed: {e}");
+                        self.load_failed.lock().unwrap().insert("rerank".into());
                         None
                     }
                 }
@@ -426,13 +479,23 @@ impl SearchEngine {
                 if e.source == "media" {
                     let asr = self.ensure_asr();
                     match asr {
-                        None => chunks_to_record(&job.hash, &job.name, "media", &[], "unavailable_model", Some("asr".into()), false),
+                        None => chunks_to_record(
+                            &job.hash,
+                            &job.name,
+                            "media",
+                            &[],
+                            "unavailable_model",
+                            Some("asr".into()),
+                            false,
+                        ),
                         Some(a) => {
                             let mut segs: Vec<asr::Segment> = Vec::new();
                             let mut failed: Option<(String, Option<String>)> = None;
                             let max_secs = 4.0 * 3600.0;
-                            let r = audio::decode_to_16k_mono(&job.path, max_secs, |win, _start| {
-                                match a.transcribe(win) {
+                            let r = audio::decode_to_16k_mono(
+                                &job.path,
+                                max_secs,
+                                |win, _start| match a.transcribe(win) {
                                     Ok(mut s) => {
                                         let off = segs.last().map(|x| x.ts[1]).unwrap_or(0.0);
                                         for mut seg in s.drain(..) {
@@ -442,8 +505,8 @@ impl SearchEngine {
                                         Ok(())
                                     }
                                     Err(e) => Err(e),
-                                }
-                            });
+                                },
+                            );
                             if let Err(e) = r {
                                 let reason = match e {
                                     Fail::TooLarge => "too_large".to_string(),
@@ -452,28 +515,69 @@ impl SearchEngine {
                                 failed = Some((reason, Some(e.to_string())));
                             }
                             match failed {
-                                Some((reason, _)) => chunks_to_record(&job.hash, &job.name, "media", &[], "skipped", Some(reason), false),
+                                Some((reason, _)) => chunks_to_record(
+                                    &job.hash,
+                                    &job.name,
+                                    "media",
+                                    &[],
+                                    "skipped",
+                                    Some(reason),
+                                    false,
+                                ),
                                 None => {
                                     let raw = asr::segment_chunks(&segs);
-                                    chunks_to_record(&job.hash, &job.name, "spoken", &raw, "indexed", None, false)
+                                    chunks_to_record(
+                                        &job.hash, &job.name, "spoken", &raw, "indexed", None,
+                                        false,
+                                    )
                                 }
                             }
                         }
                     }
                 } else if e.source == "vision" {
-                    let big = std::fs::metadata(&job.path).map(|m| m.len() > self.max_image_bytes).unwrap_or(false);
+                    let big = std::fs::metadata(&job.path)
+                        .map(|m| m.len() > self.max_image_bytes)
+                        .unwrap_or(false);
                     if big {
-                        chunks_to_record(&job.hash, &job.name, "vision", &[], "skipped", Some("too_large".into()), false)
+                        chunks_to_record(
+                            &job.hash,
+                            &job.name,
+                            "vision",
+                            &[],
+                            "skipped",
+                            Some("too_large".into()),
+                            false,
+                        )
                     } else {
                         e.source = "vision";
-                        chunks_to_record(&job.hash, &job.name, "vision", &e.chunks, "indexed", None, false)
+                        chunks_to_record(
+                            &job.hash, &job.name, "vision", &e.chunks, "indexed", None, false,
+                        )
                     }
                 } else if e.source == "filename" {
-                    chunks_to_record(&job.hash, &job.name, "filename", &[], "skipped", Some("unsupported_or_no_text".into()), false)
+                    chunks_to_record(
+                        &job.hash,
+                        &job.name,
+                        "filename",
+                        &[],
+                        "skipped",
+                        Some("unsupported_or_no_text".into()),
+                        false,
+                    )
                 } else {
-                    let status = if e.chunks.is_empty() { "skipped" } else { "indexed" };
-                    let reason = if e.chunks.is_empty() { Some("no_text".into()) } else { None };
-                    chunks_to_record(&job.hash, &job.name, e.source, &e.chunks, status, reason, false)
+                    let status = if e.chunks.is_empty() {
+                        "skipped"
+                    } else {
+                        "indexed"
+                    };
+                    let reason = if e.chunks.is_empty() {
+                        Some("no_text".into())
+                    } else {
+                        None
+                    };
+                    chunks_to_record(
+                        &job.hash, &job.name, e.source, &e.chunks, status, reason, false,
+                    )
                 }
             }
             Err(e) => {
@@ -481,7 +585,15 @@ impl SearchEngine {
                     Fail::Decode(m) if m == "no_text" => "no_text".to_string(),
                     _ => "decode_failed".to_string(),
                 };
-                chunks_to_record(&job.hash, &job.name, "filename", &[], "skipped", Some(reason), false)
+                chunks_to_record(
+                    &job.hash,
+                    &job.name,
+                    "filename",
+                    &[],
+                    "skipped",
+                    Some(reason),
+                    false,
+                )
             }
         };
 
@@ -493,12 +605,18 @@ impl SearchEngine {
                     if c.kind == "image" {
                         match emb.embed_image(&job.path, &c.text) {
                             Ok(v) => c.vec = Some(v),
-                            Err(_) => { ok = false; break; }
+                            Err(_) => {
+                                ok = false;
+                                break;
+                            }
                         }
                     } else {
                         match emb.embed_text(&embed::doc_prefix(&job.name, &c.text), false) {
                             Ok(v) => c.vec = Some(v),
-                            Err(_) => { ok = false; break; }
+                            Err(_) => {
+                                ok = false;
+                                break;
+                            }
                         }
                     }
                 }
@@ -528,28 +646,36 @@ impl SearchEngine {
         let embed = match embed {
             Some(e) => e,
             None => {
-            // Degraded: filename-only literal substring.
-            let visible = visible_hashes(&self.store);
-            let titles = visible_titles(&self.store);
-            let hits = rank::filename_only(q, &visible, &titles, &filters, limit);
-            let results: Vec<serde_json::Value> = hits
+                // Degraded: filename-only literal substring.
+                let visible = visible_hashes(&self.store);
+                let titles = visible_titles(&self.store);
+                let hits = rank::filename_only(q, &visible, &titles, &filters, limit);
+                let results: Vec<serde_json::Value> = hits
                 .into_iter()
                 .map(|h| {
                     let (name, stored_as, device, category, mime, size, received) = self.lookup(&h.hash);
                     serde_json::json!({"name": name, "stored_as": stored_as, "device": device, "category": category, "mime": mime, "size": size, "received": received, "score": h.score, "snippet": h.snippet, "badges": h.badges, "chunk_ts": null})
                 })
                 .collect();
-            return serde_json::json!({"ok": true, "mode": "filename", "results": results, "models_missing": missing, "query": q});
+                return serde_json::json!({"ok": true, "mode": "filename", "results": results, "models_missing": missing, "query": q});
             }
         };
 
         let qvec = match embed.as_ref().embed_text(q, true) {
             Ok(v) => v,
-            Err(e) => return serde_json::json!({"ok": false, "error": e.to_string(), "models_missing": missing}),
+            Err(e) => {
+                return serde_json::json!({"ok": false, "error": e.to_string(), "models_missing": missing})
+            }
         };
 
         let (candidates, titles) = self.gather_candidates(&filters);
-        let (mut rows, mode) = rank::rank_candidates(q, &candidates, Some(&qvec), &filters, rank::TOP_CANDIDATES.max(limit));
+        let (mut rows, mode) = rank::rank_candidates(
+            q,
+            &candidates,
+            Some(&qvec),
+            &filters,
+            rank::TOP_CANDIDATES.max(limit),
+        );
 
         // Rerank top candidates when the reranker is ready.
         if let Some(rr) = rerank {
@@ -558,7 +684,11 @@ impl SearchEngine {
                     .iter()
                     .map(|r| {
                         if r.kind == "spoken" || r.kind == "text" {
-                            let base = candidates.iter().find(|c| c.hash == r.hash).map(|c| c.chunk_text.clone()).unwrap_or_default();
+                            let base = candidates
+                                .iter()
+                                .find(|c| c.hash == r.hash)
+                                .map(|c| c.chunk_text.clone())
+                                .unwrap_or_default();
                             format!("{}: {}", r.title, base)
                         } else {
                             r.title.clone()
@@ -595,7 +725,10 @@ impl SearchEngine {
         serde_json::json!({"ok": true, "mode": mode, "results": results, "models_missing": missing, "query": q})
     }
 
-    fn gather_candidates(&self, filters: &rank::Filters) -> (Vec<rank::Candidate>, Vec<(String, String, String)>) {
+    fn gather_candidates(
+        &self,
+        _filters: &rank::Filters,
+    ) -> (Vec<rank::Candidate>, Vec<(String, String, String)>) {
         let mut out = Vec::new();
         let mut titles = Vec::new();
         let mut seen = HashSet::new();
@@ -605,13 +738,17 @@ impl SearchEngine {
                 if seen.insert(e.hash.clone()) {
                     titles.push((e.hash.clone(), e.name.clone(), e.category.clone()));
                 }
-                per_hash.entry(e.hash.clone()).or_insert_with(|| (e.name.clone(), e.category.clone(), e.mime.clone()));
+                per_hash
+                    .entry(e.hash.clone())
+                    .or_insert_with(|| (e.name.clone(), e.category.clone(), e.mime.clone()));
             }
         }
         let idx = self.index.lock().unwrap();
         let mut with_chunks: HashSet<String> = HashSet::new();
         for rec in idx.last_by_hash().values() {
-            let Some((title, category, _mime)) = per_hash.get(&rec.hash) else { continue };
+            let Some((title, category, _mime)) = per_hash.get(&rec.hash) else {
+                continue;
+            };
             for c in &rec.chunks {
                 with_chunks.insert(rec.hash.clone());
                 out.push(rank::Candidate {
@@ -650,28 +787,53 @@ impl SearchEngine {
         for rec in self.store.devices_snapshot() {
             for e in self.store.list(&rec.slug) {
                 if e.hash == hash {
-                    return (e.name, e.stored_as, rec.slug.clone(), e.category, e.mime, e.size, e.received);
+                    return (
+                        e.name,
+                        e.stored_as,
+                        rec.slug.clone(),
+                        e.category,
+                        e.mime,
+                        e.size,
+                        e.received,
+                    );
                 }
             }
         }
-        (String::new(), String::new(), String::new(), String::new(), String::new(), 0, String::new())
+        (
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            0,
+            String::new(),
+        )
     }
 
+    /// Models a caller cannot rely on right now: not installed, invalid on disk,
+    /// or installed but failed to load (e.g. a corrupt model of the right size).
     fn models_missing(&self) -> Vec<&'static str> {
+        let failed = self.load_failed.lock().unwrap();
         let mut out = Vec::new();
-        if !self.embed_ready() && !matches!(models::model_state(&self.cfg.models_dir, "embed"), ModelState::Ready) {
-            out.push("embed");
-        }
-        if !self.rerank_ready() && !matches!(models::model_state(&self.cfg.models_dir, "rerank"), ModelState::Ready) {
-            out.push("rerank");
-        }
-        if !self.asr_ready() && !matches!(models::model_state(&self.cfg.models_dir, "asr"), ModelState::Ready) {
-            out.push("asr");
+        for id in ["embed", "rerank", "asr"] {
+            if failed.contains(id)
+                || !matches!(
+                    models::model_state(&self.cfg.models_dir, id),
+                    ModelState::Ready
+                )
+            {
+                out.push(id);
+            }
         }
         out
     }
 
-    pub fn voice_search(&self, wav: &[u8], filters: rank::Filters, limit: usize) -> Result<serde_json::Value, (u16, String)> {
+    pub fn voice_search(
+        &self,
+        wav: &[u8],
+        filters: rank::Filters,
+        limit: usize,
+    ) -> Result<serde_json::Value, (u16, String)> {
         let pcm = match audio::parse_wav_16k(wav) {
             Ok(v) => v,
             Err(e) => return Err((400, format!("invalid wav: {e}"))),
@@ -682,12 +844,21 @@ impl SearchEngine {
         };
         let silent = pcm.iter().all(|s| s.abs() < 1e-4);
         if silent || pcm.is_empty() {
-            return Ok(serde_json::json!({"ok": true, "transcript": "", "results": [], "mode": "empty", "models_missing": self.models_missing()}));
+            return Ok(
+                serde_json::json!({"ok": true, "transcript": "", "results": [], "mode": "empty", "models_missing": self.models_missing()}),
+            );
         }
         let segs = asr.transcribe(&pcm).map_err(|e| (500, e.to_string()))?;
-        let transcript: String = segs.iter().map(|s| s.text.trim()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
+        let transcript: String = segs
+            .iter()
+            .map(|s| s.text.trim())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
         if transcript.trim().is_empty() {
-            return Ok(serde_json::json!({"ok": true, "transcript": "", "results": [], "mode": "empty", "models_missing": self.models_missing()}));
+            return Ok(
+                serde_json::json!({"ok": true, "transcript": "", "results": [], "mode": "empty", "models_missing": self.models_missing()}),
+            );
         }
         let mut res = self.search(&transcript, filters, limit);
         res["transcript"] = serde_json::json!(transcript);
@@ -717,7 +888,10 @@ impl SearchEngine {
     }
 
     pub fn models_list(&self) -> Vec<serde_json::Value> {
-        let total = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(2, 8);
+        let total = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+            .clamp(2, 8);
         let _ = total;
         let downloading: Vec<String> = self.downloading.lock().unwrap().iter().cloned().collect();
         models::MODELS
@@ -774,6 +948,7 @@ impl SearchEngine {
             engine.downloading.lock().unwrap().remove(&id_owned);
             prog.lock().unwrap().remove(&id_owned);
             // Unload slots so the next call reloads the newly installed model, then backfill.
+            engine.load_failed.lock().unwrap().remove(&id_owned);
             if id_owned == "embed" {
                 *engine.embed.lock().unwrap() = ModelSlot::Unloaded;
             } else if id_owned == "asr" {
@@ -800,6 +975,7 @@ impl SearchEngine {
             let _ = std::fs::remove_file(mdir.join(format!("{}.part", f.local)));
         }
         let _ = std::fs::remove_dir(&mdir);
+        self.load_failed.lock().unwrap().remove(id);
         if id == "embed" {
             *self.embed.lock().unwrap() = ModelSlot::Unloaded;
         } else if id == "asr" {
@@ -837,20 +1013,127 @@ mod engine_tests {
     #[test]
     fn should_reindex_truth_table() {
         assert!(should_reindex(None, false, false));
-        assert!(!should_reindex(Some(&rec("indexed", "text", true, embed::EMBED_MODEL_ID)), true, true));
-        assert!(should_reindex(Some(&rec("indexed", "text", false, embed::EMBED_MODEL_ID)), true, false));
-        assert!(!should_reindex(Some(&rec("indexed", "text", false, embed::EMBED_MODEL_ID)), false, false));
-        assert!(should_reindex(Some(&rec("unavailable_model", "media", false, embed::EMBED_MODEL_ID)), false, true));
-        assert!(!should_reindex(Some(&rec("unavailable_model", "media", false, embed::EMBED_MODEL_ID)), true, false));
-        assert!(should_reindex(Some(&rec("indexed", "text", true, "old-model")), true, false));
-        assert!(!should_reindex(Some(&rec("skipped", "filename", false, embed::EMBED_MODEL_ID)), true, true));
+        assert!(!should_reindex(
+            Some(&rec("indexed", "text", true, embed::EMBED_MODEL_ID)),
+            true,
+            true
+        ));
+        assert!(should_reindex(
+            Some(&rec("indexed", "text", false, embed::EMBED_MODEL_ID)),
+            true,
+            false
+        ));
+        assert!(!should_reindex(
+            Some(&rec("indexed", "text", false, embed::EMBED_MODEL_ID)),
+            false,
+            false
+        ));
+        assert!(should_reindex(
+            Some(&rec(
+                "unavailable_model",
+                "media",
+                false,
+                embed::EMBED_MODEL_ID
+            )),
+            false,
+            true
+        ));
+        assert!(!should_reindex(
+            Some(&rec(
+                "unavailable_model",
+                "media",
+                false,
+                embed::EMBED_MODEL_ID
+            )),
+            true,
+            false
+        ));
+        assert!(should_reindex(
+            Some(&rec("indexed", "text", true, "old-model")),
+            true,
+            false
+        ));
+        assert!(!should_reindex(
+            Some(&rec("skipped", "filename", false, embed::EMBED_MODEL_ID)),
+            true,
+            true
+        ));
+    }
+
+    #[test]
+    fn backfill_queues_vectorless_records_when_embed_model_is_on_disk() {
+        let d = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::store::Store::open(d.path().join("dest")).unwrap());
+        let login = store.register("maya", "pass").unwrap();
+        let cfg = SearchConfig {
+            dest: d.path().join("dest"),
+            models_dir: d.path().join("models"),
+            owned_models_dir: false,
+        };
+        // Engine starts with an empty library: nothing queued at startup.
+        let engine = SearchEngine::new(cfg, Arc::clone(&store));
+        let tmp = store.temp_path();
+        std::fs::write(&tmp, b"hello world").unwrap();
+        let h = crate::store::sha256_hex(b"hello world");
+        let rr = store
+            .record(
+                &login.slug,
+                &tmp,
+                h.clone(),
+                "note.txt",
+                "file",
+                "x",
+                11,
+                "text/plain",
+            )
+            .unwrap();
+        // An earlier text-only pass (no models yet) wrote a vectors:false record.
+        engine
+            .index
+            .lock()
+            .unwrap()
+            .append(&chunks_to_record(
+                &rr.hash,
+                "note.txt",
+                "text",
+                &[extract::RawChunk {
+                    kind: "text",
+                    text: "hello world".into(),
+                    ts: None,
+                }],
+                "indexed",
+                None,
+                false,
+            ))
+            .unwrap();
+        // Models were just installed on disk: no slot is loaded yet in this process.
+        engine.backfill_with(true, false);
+        let mut queued = false;
+        for _ in 0..50 {
+            if engine.in_flight.lock().unwrap().contains(&rr.hash)
+                || engine.pending.load(Ordering::SeqCst) > 0
+            {
+                queued = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(queued, "vectorless record must be queued for embedding");
     }
 
     #[test]
     fn chunks_to_record_maps_fields() {
         let raw = vec![
-            extract::RawChunk { kind: "text", text: "hello".into(), ts: None },
-            extract::RawChunk { kind: "spoken", text: "said".into(), ts: Some([1.0, 2.0]) },
+            extract::RawChunk {
+                kind: "text",
+                text: "hello".into(),
+                ts: None,
+            },
+            extract::RawChunk {
+                kind: "spoken",
+                text: "said".into(),
+                ts: Some([1.0, 2.0]),
+            },
         ];
         let r = chunks_to_record("h1", "note.txt", "text", &raw, "indexed", None, false);
         assert_eq!(r.v, 1);
@@ -870,13 +1153,27 @@ mod engine_tests {
         let tmp = store.temp_path();
         std::fs::write(&tmp, b"hello").unwrap();
         let h = crate::store::sha256_hex(b"hello");
-        let rr = store.record(&login.slug, &tmp, h.clone(), "a.txt", "file", "x", 5, "text/plain").unwrap();
+        let rr = store
+            .record(
+                &login.slug,
+                &tmp,
+                h.clone(),
+                "a.txt",
+                "file",
+                "x",
+                5,
+                "text/plain",
+            )
+            .unwrap();
         let v = visible_hashes(&store);
         assert!(v.contains_key(&rr.hash));
         let del = store.delete_file(&login.slug, &rr.stored_as);
         if del {
             let v = visible_hashes(&store);
-            assert!(!v.contains_key(&rr.hash), "deleted file must leave visible set");
+            assert!(
+                !v.contains_key(&rr.hash),
+                "deleted file must leave visible set"
+            );
         }
     }
 
@@ -888,9 +1185,24 @@ mod engine_tests {
         let tmp = store.temp_path();
         std::fs::write(&tmp, b"hello zanzibar note").unwrap();
         let h = crate::store::sha256_hex(b"hello zanzibar note");
-        let rr = store.record(&login.slug, &tmp, h.clone(), "note.txt", "file", "x", 19, "text/plain").unwrap();
+        let rr = store
+            .record(
+                &login.slug,
+                &tmp,
+                h.clone(),
+                "note.txt",
+                "file",
+                "x",
+                19,
+                "text/plain",
+            )
+            .unwrap();
         let models_dir = d.path().join("models");
-        let cfg = SearchConfig { dest: d.path().join("dest"), models_dir, owned_models_dir: false };
+        let cfg = SearchConfig {
+            dest: d.path().join("dest"),
+            models_dir,
+            owned_models_dir: false,
+        };
         let engine = SearchEngine::new(cfg, Arc::clone(&store));
         engine.enqueue(&login.slug, &rr.stored_as, &rr.hash);
         let mut ok = false;
@@ -910,13 +1222,24 @@ mod engine_tests {
         assert!(ok, "worker did not index text file within 5s");
         let res = engine.search("zanzibar", rank::Filters::default(), 10);
         assert_eq!(res["mode"], "filename");
-        assert_eq!(res["results"].as_array().unwrap().len(), 0, "filename-only mode matches filenames, not body text: {res}");
-        assert!(res["models_missing"].as_array().unwrap().iter().any(|m| m == "embed"));
+        assert_eq!(
+            res["results"].as_array().unwrap().len(),
+            0,
+            "filename-only mode matches filenames, not body text: {res}"
+        );
+        assert!(res["models_missing"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m == "embed"));
         let res = engine.search("note", rank::Filters::default(), 10);
         assert_eq!(res["results"].as_array().unwrap().len(), 1, "{res}");
         let st = engine.status();
         assert_eq!(st["models"]["embed"], "missing");
-        assert!(st.get("models_dir").is_none(), "public status must not expose host paths");
+        assert!(
+            st.get("models_dir").is_none(),
+            "public status must not expose host paths"
+        );
     }
 }
 
@@ -932,13 +1255,32 @@ mod skipped_visibility_tests {
         let tmp = store.temp_path();
         std::fs::write(&tmp, b"heic bytes").unwrap();
         let h = crate::store::sha256_hex(b"heic bytes");
-        let rr = store.record(&login.slug, &tmp, h.clone(), "holiday.heic", "camera", "DCIM", 10, "image/heic").unwrap();
-        let cfg = SearchConfig { dest: d.path().join("dest"), models_dir: d.path().join("models"), owned_models_dir: false };
+        let rr = store
+            .record(
+                &login.slug,
+                &tmp,
+                h.clone(),
+                "holiday.heic",
+                "camera",
+                "DCIM",
+                10,
+                "image/heic",
+            )
+            .unwrap();
+        let cfg = SearchConfig {
+            dest: d.path().join("dest"),
+            models_dir: d.path().join("models"),
+            owned_models_dir: false,
+        };
         let engine = SearchEngine::new(cfg, Arc::clone(&store));
         // No record in the index (skipped / not yet indexed) — must still be searchable.
         let (cands, _titles) = engine.gather_candidates(&rank::Filters::default());
-        assert!(cands.iter().any(|c| c.hash == rr.hash && c.title == "holiday.heic" && c.kind == "filename"),
-            "unindexed visible file must be a title-only candidate: {cands:?}");
+        assert!(
+            cands
+                .iter()
+                .any(|c| c.hash == rr.hash && c.title == "holiday.heic" && c.kind == "filename"),
+            "unindexed visible file must be a title-only candidate: {cands:?}"
+        );
     }
 
     #[test]
@@ -959,7 +1301,11 @@ mod skipped_visibility_tests {
         let qv = vec![1.0f32; embed::DIM];
         let (rows, mode) = rank::rank_candidates("holiday", &cands, Some(&qv), &f, 30);
         assert_eq!(mode, "hybrid");
-        assert_eq!(rows.len(), 1, "skipped HEIC must be found by filename in hybrid mode");
+        assert_eq!(
+            rows.len(),
+            1,
+            "skipped HEIC must be found by filename in hybrid mode"
+        );
         assert_eq!(rows[0].title, "holiday.heic");
     }
 }
@@ -973,9 +1319,15 @@ mod ort_env_tests {
     fn all_three_models_load_in_one_process() {
         let dir = std::env::var("FILESERVER_TEST_MODELS").expect("FILESERVER_TEST_MODELS");
         let root = std::path::Path::new(&dir);
-        let e = embed::Embedder::load(&models::model_dir(root, "embed")).map(|_| ()).map_err(|x| x.to_string());
-        let r = rerank::Reranker::load(&models::model_dir(root, "rerank")).map(|_| ()).map_err(|x| x.to_string());
-        let a = asr::Asr::load(&models::model_dir(root, "asr")).map(|_| ()).map_err(|x| x.to_string());
+        let e = embed::Embedder::load(&models::model_dir(root, "embed"))
+            .map(|_| ())
+            .map_err(|x| x.to_string());
+        let r = rerank::Reranker::load(&models::model_dir(root, "rerank"))
+            .map(|_| ())
+            .map_err(|x| x.to_string());
+        let a = asr::Asr::load(&models::model_dir(root, "asr"))
+            .map(|_| ())
+            .map_err(|x| x.to_string());
         assert!(e.is_ok(), "embed: {e:?}");
         assert!(r.is_ok(), "rerank: {r:?}");
         assert!(a.is_ok(), "asr: {a:?}");

@@ -17,7 +17,10 @@ fn print_banner(dest: &std::path::Path, ips: &[String], port: u16, https: bool) 
     println!("{}", "=".repeat(64));
     println!("File server (Rust/Salvo) is running — no auth, LAN only");
     println!("Dest: {}", dest.display());
-    println!("Transports: HTTP/1.1 + HTTP/2 + gRPC-Web (TCP {}), HTTP/3/QUIC (UDP {})", port, port);
+    println!(
+        "Transports: HTTP/1.1 + HTTP/2 + gRPC-Web (TCP {}), HTTP/3/QUIC (UDP {})",
+        port, port
+    );
     println!("Open on your phone (same Wi-Fi):");
     if https {
         for ip in ips {
@@ -56,14 +59,20 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--version" || a == "-V") {
+        println!("fileserver {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        println!("fileserver {} — LAN photo/file sync server\n\nUsage: fileserver [--port N] [--dest DIR] [--cert-dir DIR] [--tls-cert F --tls-key F [--tls-chain F]] [--http] [--no-quic] [--index FILE] [--local-http PORT] [--models-dir DIR] [--no-search] [--version]", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     // Default to 443 for HTTPS (short URL with no port); 8765 only in --http mode.
     let https = !args.iter().any(|a| a == "--http");
     let port: u16 = arg_value(&args, "--port")
         .and_then(|v| v.parse().ok())
         .unwrap_or(if https { 443 } else { 8765 });
-    let dest = PathBuf::from(
-        arg_value(&args, "--dest").unwrap_or_else(|| "uploads".to_string()),
-    );
+    let dest = PathBuf::from(arg_value(&args, "--dest").unwrap_or_else(|| "uploads".to_string()));
     let index_path = PathBuf::from(
         arg_value(&args, "--index").unwrap_or_else(|| "assets/index.html".to_string()),
     );
@@ -73,7 +82,18 @@ async fn main() -> anyhow::Result<()> {
         // Bundled app: index may sit next to the executable or ../Resources.
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
-                for cand in [dir.join(&index_path), dir.join("..").join("Resources").join("assets").join("index.html"), dir.join("..").join("share").join("photosync").join("assets").join("index.html")] {
+                for cand in [
+                    dir.join(&index_path),
+                    dir.join("..")
+                        .join("Resources")
+                        .join("assets")
+                        .join("index.html"),
+                    dir.join("..")
+                        .join("share")
+                        .join("photosync")
+                        .join("assets")
+                        .join("index.html"),
+                ] {
                     if cand.exists() {
                         index_path = cand;
                         break;
@@ -93,7 +113,11 @@ async fn main() -> anyhow::Result<()> {
             None => fileserver::search::models::default_models_dir(),
         };
         let owned = explicit.is_none() || fileserver::search::models::is_owned_default(&models_dir);
-        let cfg = fileserver::search::SearchConfig { dest: dest.clone(), models_dir, owned_models_dir: owned };
+        let cfg = fileserver::search::SearchConfig {
+            dest: dest.clone(),
+            models_dir,
+            owned_models_dir: owned,
+        };
         Some(fileserver::search::SearchEngine::new(cfg, store.clone()))
     };
     let ips = quic::lan_addresses();
@@ -104,15 +128,20 @@ async fn main() -> anyhow::Result<()> {
     let mut chain_pem: Option<Vec<u8>> = None;
     let mut reload_dir: Option<PathBuf> = None;
     let (cert_pem, key_pem) = if let Some(c) = arg_value(&args, "--tls-cert") {
-        let key = arg_value(&args, "--tls-key").ok_or_else(|| anyhow::anyhow!("--tls-cert requires --tls-key"))?;
-        let chain = arg_value(&args, "--tls-chain").map(std::fs::read).transpose()?;
+        let key = arg_value(&args, "--tls-key")
+            .ok_or_else(|| anyhow::anyhow!("--tls-cert requires --tls-key"))?;
+        let chain = arg_value(&args, "--tls-chain")
+            .map(std::fs::read)
+            .transpose()?;
         chain_pem = chain;
         (std::fs::read(c)?, std::fs::read(key)?)
     } else if let Some(c) = arg_value(&args, "--cert-dir") {
         let dir = PathBuf::from(c);
         reload_dir = Some(dir.clone());
-        let cert = std::fs::read(dir.join("server.pem")).map_err(|_| anyhow::anyhow!("missing {}/server.pem", dir.display()))?;
-        let key = std::fs::read(dir.join("server.key")).map_err(|_| anyhow::anyhow!("missing {}/server.key", dir.display()))?;
+        let cert = std::fs::read(dir.join("server.pem"))
+            .map_err(|_| anyhow::anyhow!("missing {}/server.pem", dir.display()))?;
+        let key = std::fs::read(dir.join("server.key"))
+            .map_err(|_| anyhow::anyhow!("missing {}/server.key", dir.display()))?;
         let chain = std::fs::read(dir.join("chain.pem")).ok();
         chain_pem = chain;
         (cert, key)
@@ -156,7 +185,11 @@ async fn main() -> anyhow::Result<()> {
     // tags can't do self-signed certs from a file:// webview).
     if let Some(lp) = arg_value(&args, "--local-http") {
         let lp_addr = format!("127.0.0.1:{}", lp);
-        let state2 = AppState { store: store.clone(), index_path: index_path.clone(), search: search.clone() };
+        let state2 = AppState {
+            store: store.clone(),
+            index_path: index_path.clone(),
+            search: search.clone(),
+        };
         let app2 = router(state2);
         let l = TcpListener::new(lp_addr.clone()).bind().await;
         tokio::spawn(async move {

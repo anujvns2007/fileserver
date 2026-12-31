@@ -151,14 +151,8 @@ async fn upload_chunk_via(
             (body, status == 200)
         }
         Transport::Grpc => {
-            let (status, _, body) = transport::h2c_request(
-                addr,
-                Method::POST,
-                path,
-                grpc_headers(),
-                frame,
-            )
-            .await?;
+            let (status, _, body) =
+                transport::h2c_request(addr, Method::POST, path, grpc_headers(), frame).await?;
             (body, status == 200)
         }
         Transport::Http => return Err(anyhow!("use http_upload for HTTP transport")),
@@ -210,7 +204,11 @@ async fn upload_via_grpc(
             source: a.source.clone(),
             name: name.clone(),
             mime: mime_for(&name),
-            sha256: if final_chunk { sha.clone() } else { String::new() },
+            sha256: if final_chunk {
+                sha.clone()
+            } else {
+                String::new()
+            },
             size: total as i64,
             data: Bytes::copy_from_slice(&data[offset..end]),
         };
@@ -253,11 +251,7 @@ async fn upload_via_grpc(
     }
 }
 
-async fn upload_via_http(
-    addr: SocketAddr,
-    a: &Args,
-    path: &Path,
-) -> Result<()> {
+async fn upload_via_http(addr: SocketAddr, a: &Args, path: &Path) -> Result<()> {
     let data = tokio::fs::read(path).await?;
     let name = path
         .file_name()
@@ -292,7 +286,10 @@ async fn upload_via_http(
         Method::POST,
         "/api/upload",
         vec![
-            ("content-type", format!("multipart/form-data; boundary={}", boundary)),
+            (
+                "content-type",
+                format!("multipart/form-data; boundary={}", boundary),
+            ),
             ("x-device", a.device.clone()),
         ],
         body,
@@ -303,7 +300,11 @@ async fn upload_via_http(
         println!(
             "{} ✓ http {}{}",
             name,
-            if v["duplicate"] == true { "already present " } else { "" },
+            if v["duplicate"] == true {
+                "already present "
+            } else {
+                ""
+            },
             v["stored_as"].as_str().unwrap_or("")
         );
         Ok(())
@@ -401,10 +402,18 @@ async fn main() -> Result<()> {
         .await?;
         let v: serde_json::Value = serde_json::from_slice(&resp).unwrap_or_default();
         if status == 200 && v["ok"] == true {
-            println!("registered \"{}\" → {}", a.device, v["folder"].as_str().unwrap_or(""));
+            println!(
+                "registered \"{}\" → {}",
+                a.device,
+                v["folder"].as_str().unwrap_or("")
+            );
             return Ok(());
         }
-        return Err(anyhow!("register failed ({}): {}", status, v["message"].as_str().unwrap_or("unknown error")));
+        return Err(anyhow!(
+            "register failed ({}): {}",
+            status,
+            v["message"].as_str().unwrap_or("unknown error")
+        ));
     }
     // Always log in over HTTP first (account check).
     login(addr, &a.device, &a.pin).await?;

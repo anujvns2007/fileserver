@@ -31,7 +31,12 @@ pub fn decode_to_16k_mono(
         hint.with_extension(ext);
     }
     let mut format = symphonia::default::get_probe()
-        .probe(&hint, mss, FormatOptions::default(), MetadataOptions::default())
+        .probe(
+            &hint,
+            mss,
+            FormatOptions::default(),
+            MetadataOptions::default(),
+        )
         .map_err(|e| Fail::Decode(format!("probe: {e}")))?;
     let track = format
         .default_track(TrackType::Audio)
@@ -115,7 +120,12 @@ pub fn parse_wav_16k(bytes: &[u8]) -> Result<Vec<f32>, Fail> {
     let mut data: Option<(usize, usize)> = None;
     while pos + 8 <= bytes.len() {
         let id = &bytes[pos..pos + 4];
-        let len = u32::from_le_bytes([bytes[pos + 4], bytes[pos + 5], bytes[pos + 6], bytes[pos + 7]]) as usize;
+        let len = u32::from_le_bytes([
+            bytes[pos + 4],
+            bytes[pos + 5],
+            bytes[pos + 6],
+            bytes[pos + 7],
+        ]) as usize;
         let body = pos + 8;
         if body + len > bytes.len() {
             return Err(Fail::Decode("truncated WAV chunk".into()));
@@ -126,7 +136,12 @@ pub fn parse_wav_16k(bytes: &[u8]) -> Result<Vec<f32>, Fail> {
             }
             let fmt = u16::from_le_bytes([bytes[body], bytes[body + 1]]);
             let channels = u16::from_le_bytes([bytes[body + 2], bytes[body + 3]]);
-            let rate = u32::from_le_bytes([bytes[body + 4], bytes[body + 5], bytes[body + 6], bytes[body + 7]]);
+            let rate = u32::from_le_bytes([
+                bytes[body + 4],
+                bytes[body + 5],
+                bytes[body + 6],
+                bytes[body + 7],
+            ]);
             let bits = u16::from_le_bytes([bytes[body + 14], bytes[body + 15]]);
             if fmt != 1 || channels != 1 || rate != VOICE_SAMPLE_RATE || bits != 16 {
                 return Err(Fail::Decode(format!(
@@ -147,7 +162,7 @@ pub fn parse_wav_16k(bytes: &[u8]) -> Result<Vec<f32>, Fail> {
         return Err(Fail::Decode("odd data length".into()));
     }
     let mut out = Vec::with_capacity(len / 2);
-    for c in bytes[off..off + len].chunks_exact(2) {
+    for c in bytes[off..off + len].as_chunks::<2>().0 {
         out.push(i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0);
     }
     Ok(out)
@@ -182,7 +197,11 @@ mod tests {
 
     fn sine(secs: f32, hz: f32) -> Vec<f32> {
         let n = (secs * VOICE_SAMPLE_RATE as f32) as usize;
-        (0..n).map(|i| (2.0 * std::f32::consts::PI * hz * i as f32 / VOICE_SAMPLE_RATE as f32).sin() * 0.5).collect()
+        (0..n)
+            .map(|i| {
+                (2.0 * std::f32::consts::PI * hz * i as f32 / VOICE_SAMPLE_RATE as f32).sin() * 0.5
+            })
+            .collect()
     }
 
     #[test]

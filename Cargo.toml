@@ -57,6 +57,7 @@ flate2 = "1"
 symphonia = { version = "0.6", default-features = false, features = ["mp3", "aac", "isomp4", "ogg", "vorbis", "wav", "flac", "aiff", "mkv", "pcm"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "stream"] }
 tempfile = "3"
+argon2 = "0.6.0"
 
 [build-dependencies]
 protox = "0.10"

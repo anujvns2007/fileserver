@@ -4,7 +4,6 @@
 use bytes::Bytes;
 use salvo::http::{HeaderMap, HeaderValue, StatusCode};
 use salvo::prelude::*;
-use salvo::routing::FlowCtrl;
 use salvo::Request;
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -139,13 +138,22 @@ pub fn router(state: AppState) -> Router {
                 .push(Router::with_path("api/search/voice").post(search_voice_handler))
                 .push(Router::with_path("api/search/status").get(search_status_handler))
                 .push(Router::with_path("api/search/models").get(search_models_handler))
-                .push(Router::with_path("api/search/models/{id}/download").post(search_model_download_handler))
-                .push(Router::with_path("api/search/models/{id}").delete(search_model_remove_handler))
+                .push(
+                    Router::with_path("api/search/models/{id}/download")
+                        .post(search_model_download_handler),
+                )
+                .push(
+                    Router::with_path("api/search/models/{id}").delete(search_model_remove_handler),
+                )
                 .push(Router::with_path("api/search/reindex").post(search_reindex_handler))
                 .push(Router::with_path("api/admin/save").post(admin_save_handler))
                 .push(Router::with_path("api/admin/import").post(admin_import_handler))
                 .push(Router::with_path("api/files/{name}").delete(delete_file_handler))
-                .push(Router::with_path("api/bin").get(bin_list_handler).post(bin_bulk_delete_handler))
+                .push(
+                    Router::with_path("api/bin")
+                        .get(bin_list_handler)
+                        .post(bin_bulk_delete_handler),
+                )
                 .push(Router::with_path("api/bin/{id}/restore").post(bin_restore_handler))
                 .push(Router::with_path("api/bin/{id}").delete(bin_purge_handler))
                 .push(Router::with_path("api/bin/{id}/preview").get(bin_preview_handler))
@@ -212,33 +220,66 @@ async fn health_handler(req: &mut Request, depot: &mut Depot, res: &mut Response
 async fn share_fallback_handler(res: &mut Response) {
     // Reached only when the service worker could not intercept POST /share.
     res.status_code(StatusCode::SEE_OTHER);
-    res.headers_mut().insert("location", HeaderValue::from_static("/?share_unsupported=1"));
+    res.headers_mut().insert(
+        "location",
+        HeaderValue::from_static("/?share_unsupported=1"),
+    );
 }
 
 #[handler]
 async fn static_asset_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let name = req.uri().path().trim_start_matches('/').to_string();
-    let allowed = ["favicon.svg", "icon-192.png", "icon-512.png", "apple-touch-icon.png", "photo-editor.js", "manifest.webmanifest", "sw.js"];
+    let allowed = [
+        "favicon.svg",
+        "icon-192.png",
+        "icon-512.png",
+        "apple-touch-icon.png",
+        "photo-editor.js",
+        "manifest.webmanifest",
+        "sw.js",
+    ];
     if !allowed.contains(&name.as_str()) {
-        return json_resp(res, StatusCode::NOT_FOUND, json!({"ok": false, "error": "not found"}));
+        return json_resp(
+            res,
+            StatusCode::NOT_FOUND,
+            json!({"ok": false, "error": "not found"}),
+        );
     }
     let st = state(depot);
     let dir = st.index_path.parent().unwrap_or(std::path::Path::new("."));
     match tokio::fs::read(dir.join(&name)).await {
         Ok(bytes) => {
-            let ct = if name.ends_with(".svg") { "image/svg+xml" } else if name.ends_with(".js") { "application/javascript; charset=utf-8" } else if name.ends_with(".webmanifest") { "application/manifest+json; charset=utf-8" } else { "image/png" };
-            res.headers_mut().insert("content-type", HeaderValue::from_static(ct));
+            let ct = if name.ends_with(".svg") {
+                "image/svg+xml"
+            } else if name.ends_with(".js") {
+                "application/javascript; charset=utf-8"
+            } else if name.ends_with(".webmanifest") {
+                "application/manifest+json; charset=utf-8"
+            } else {
+                "image/png"
+            };
+            res.headers_mut()
+                .insert("content-type", HeaderValue::from_static(ct));
             if name == "sw.js" {
-                res.headers_mut().insert("service-worker-allowed", HeaderValue::from_static("/"));
+                res.headers_mut()
+                    .insert("service-worker-allowed", HeaderValue::from_static("/"));
             }
             if name.ends_with(".js") || name.ends_with(".webmanifest") {
-                res.headers_mut().insert("cache-control", HeaderValue::from_static("no-cache"));
+                res.headers_mut()
+                    .insert("cache-control", HeaderValue::from_static("no-cache"));
             } else {
-                res.headers_mut().insert("cache-control", HeaderValue::from_static("public, max-age=86400"));
+                res.headers_mut().insert(
+                    "cache-control",
+                    HeaderValue::from_static("public, max-age=86400"),
+                );
             }
             res.render(Bytes::from(bytes));
         }
-        Err(_) => json_resp(res, StatusCode::NOT_FOUND, json!({"ok": false, "error": "not found"})),
+        Err(_) => json_resp(
+            res,
+            StatusCode::NOT_FOUND,
+            json!({"ok": false, "error": "not found"}),
+        ),
     }
 }
 
@@ -320,7 +361,7 @@ async fn upload_handler(req: &mut Request, depot: &mut Depot, res: &mut Response
             )
         }
     };
-    let store = st.store().clone();
+    let store = st.store();
     let make_tmp = move || store.temp_path();
     let parsed = match crate::multipart::parse_streaming(req, make_tmp).await {
         Ok(p) => p,
@@ -342,8 +383,16 @@ async fn upload_handler(req: &mut Request, depot: &mut Depot, res: &mut Response
             )
         }
     };
-    let category = parsed.fields.get("category").cloned().unwrap_or_else(|| "file".into());
-    let source = parsed.fields.get("source").cloned().unwrap_or_else(|| "unknown".into());
+    let category = parsed
+        .fields
+        .get("category")
+        .cloned()
+        .unwrap_or_else(|| "file".into());
+    let source = parsed
+        .fields
+        .get("source")
+        .cloned()
+        .unwrap_or_else(|| "unknown".into());
     let declared_hash = parsed.fields.get("hash").cloned().unwrap_or_default();
     if !declared_hash.is_empty() && !declared_hash.eq_ignore_ascii_case(&file.sha256) {
         let _ = std::fs::remove_file(&file.tmp_path);
@@ -366,14 +415,14 @@ async fn upload_handler(req: &mut Request, depot: &mut Depot, res: &mut Response
         Ok(r) => {
             notify_indexed(st, &slug, &r);
             json_resp(
-            res,
-            StatusCode::OK,
-            json!({
-                "ok": true, "hash": r.hash, "name": file.filename, "size": file.size,
-                "duplicate": r.duplicate, "stored_as": r.stored_as, "category": category, "source": source,
-            }),
-        )
-        },
+                res,
+                StatusCode::OK,
+                json!({
+                    "ok": true, "hash": r.hash, "name": file.filename, "size": file.size,
+                    "duplicate": r.duplicate, "stored_as": r.stored_as, "category": category, "source": source,
+                }),
+            )
+        }
         Err(e) => json_resp(
             res,
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -385,7 +434,11 @@ async fn upload_handler(req: &mut Request, depot: &mut Depot, res: &mut Response
 #[handler]
 async fn files_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     // ?all=1 lists every account's files (for the "all users" view in the phone UI).
-    let want_all = req.uri().query().map(|q| q.split('&').any(|kv| kv == "all=1")).unwrap_or(false);
+    let want_all = req
+        .uri()
+        .query()
+        .map(|q| q.split('&').any(|kv| kv == "all=1"))
+        .unwrap_or(false);
     if want_all {
         let st = state(depot);
         let mut items: Vec<Value> = Vec::new();
@@ -400,7 +453,11 @@ async fn files_handler(req: &mut Request, depot: &mut Depot, res: &mut Response)
         }
         items.sort_by(|a, b| b["received"].as_str().cmp(&a["received"].as_str()));
         let total: i64 = items.iter().map(|i| i["size"].as_i64().unwrap_or(0)).sum();
-        return json_resp(res, StatusCode::OK, json!({"ok": true, "count": items.len(), "total_bytes": total, "items": items, "all": true}));
+        return json_resp(
+            res,
+            StatusCode::OK,
+            json!({"ok": true, "count": items.len(), "total_bytes": total, "items": items, "all": true}),
+        );
     }
     match device_from(req, depot) {
         Some((slug, store)) => {
@@ -453,7 +510,11 @@ async fn download_handler(req: &mut Request, depot: &mut Depot, res: &mut Respon
     let safe = match crate::store::safe_filename(&decoded) {
         Some(s) => s,
         None => {
-            return json_resp(res, StatusCode::BAD_REQUEST, json!({"ok": false, "error": "bad name"}))
+            return json_resp(
+                res,
+                StatusCode::BAD_REQUEST,
+                json!({"ok": false, "error": "bad name"}),
+            )
         }
     };
     let (slug, store) = match device_from(req, depot) {
@@ -470,19 +531,37 @@ async fn download_handler(req: &mut Request, depot: &mut Depot, res: &mut Respon
     let real = match std::fs::canonicalize(&target) {
         Ok(p) => p,
         Err(_) => {
-            return json_resp(res, StatusCode::NOT_FOUND, json!({"ok": false, "error": "not found"}))
+            return json_resp(
+                res,
+                StatusCode::NOT_FOUND,
+                json!({"ok": false, "error": "not found"}),
+            )
         }
     };
     let base = std::fs::canonicalize(store.files_dir(&slug)).unwrap_or_default();
     if !real.starts_with(&base) {
-        return json_resp(res, StatusCode::BAD_REQUEST, json!({"ok": false, "error": "bad name"}));
+        return json_resp(
+            res,
+            StatusCode::BAD_REQUEST,
+            json!({"ok": false, "error": "bad name"}),
+        );
     }
     let meta = match tokio::fs::metadata(&real).await {
         Ok(m) => m,
-        Err(_) => return json_resp(res, StatusCode::NOT_FOUND, json!({"ok": false, "error": "not found"})),
+        Err(_) => {
+            return json_resp(
+                res,
+                StatusCode::NOT_FOUND,
+                json!({"ok": false, "error": "not found"}),
+            )
+        }
     };
     let total = meta.len();
-    let inline = req.uri().query().map(|q| q.split('&').any(|kv| kv == "inline=1")).unwrap_or(false);
+    let inline = req
+        .uri()
+        .query()
+        .map(|q| q.split('&').any(|kv| kv == "inline=1"))
+        .unwrap_or(false);
     let mime = mime_for_name(&safe);
     let ascii = safe.replace('"', "_");
     let quoted: String = {
@@ -500,10 +579,15 @@ async fn download_handler(req: &mut Request, depot: &mut Depot, res: &mut Respon
     let disp_val = HeaderValue::from_str(&format!(
         "{}; filename=\"{}\"; filename*=UTF-8''{}",
         disp, ascii, quoted
-    )).ok();
+    ))
+    .ok();
 
     // Byte-range support (required by iOS Safari to play/seek video).
-    let range = req.headers().get("range").and_then(|v| v.to_str().ok()).map(|s| s.to_string());
+    let range = req
+        .headers()
+        .get("range")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
     let mut start = 0u64;
     let mut end = total.saturating_sub(1);
     let mut partial = false;
@@ -520,37 +604,64 @@ async fn download_handler(req: &mut Request, depot: &mut Depot, res: &mut Respon
                 } else if let Ok(s) = a.parse::<u64>() {
                     start = s.min(total.saturating_sub(1));
                     if !b.is_empty() {
-                        if let Ok(e) = b.parse::<u64>() { end = e.min(total.saturating_sub(1)); }
+                        if let Ok(e) = b.parse::<u64>() {
+                            end = e.min(total.saturating_sub(1));
+                        }
                     }
                     partial = true;
                 }
             }
         }
     }
-    let len = if total == 0 { 0 } else { end.saturating_sub(start) + 1 };
+    let len = if total == 0 {
+        0
+    } else {
+        end.saturating_sub(start) + 1
+    };
     use std::io::{Read, Seek, SeekFrom};
     let mut f = match std::fs::File::open(&real) {
         Ok(f) => f,
-        Err(_) => return json_resp(res, StatusCode::NOT_FOUND, json!({"ok": false, "error": "not found"})),
+        Err(_) => {
+            return json_resp(
+                res,
+                StatusCode::NOT_FOUND,
+                json!({"ok": false, "error": "not found"}),
+            )
+        }
     };
     if partial && f.seek(SeekFrom::Start(start)).is_err() {
-        return json_resp(res, StatusCode::INTERNAL_SERVER_ERROR, json!({"ok": false, "error": "seek failed"}));
+        return json_resp(
+            res,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({"ok": false, "error": "seek failed"}),
+        );
     }
     let mut buf = Vec::with_capacity(len as usize);
     if len > 0 && f.take(len).read_to_end(&mut buf).is_err() {
-        return json_resp(res, StatusCode::INTERNAL_SERVER_ERROR, json!({"ok": false, "error": "read failed"}));
+        return json_resp(
+            res,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({"ok": false, "error": "read failed"}),
+        );
     }
     cors(res);
-    res.headers_mut().insert("content-type", HeaderValue::from_static(mime));
-    res.headers_mut().insert("accept-ranges", HeaderValue::from_static("bytes"));
-    if let Some(d) = disp_val { res.headers_mut().insert("content-disposition", d); }
+    res.headers_mut()
+        .insert("content-type", HeaderValue::from_static(mime));
+    res.headers_mut()
+        .insert("accept-ranges", HeaderValue::from_static("bytes"));
+    if let Some(d) = disp_val {
+        res.headers_mut().insert("content-disposition", d);
+    }
     if partial {
         res.status_code(StatusCode::PARTIAL_CONTENT);
         if let Ok(v) = HeaderValue::from_str(&format!("bytes {}-{}/{}", start, end, total)) {
             res.headers_mut().insert("content-range", v);
         }
     }
-    res.headers_mut().insert("content-length", HeaderValue::from_str(&len.to_string()).unwrap_or(HeaderValue::from_static("0")));
+    res.headers_mut().insert(
+        "content-length",
+        HeaderValue::from_str(&len.to_string()).unwrap_or(HeaderValue::from_static("0")),
+    );
     res.render(Bytes::from(buf));
 }
 
@@ -580,7 +691,10 @@ fn mime_for_name(name: &str) -> &'static str {
 }
 
 fn is_loopback(req: &Request) -> bool {
-    req.remote_addr().ip().map(|ip| ip.is_loopback()).unwrap_or(false)
+    req.remote_addr()
+        .ip()
+        .map(|ip| ip.is_loopback())
+        .unwrap_or(false)
 }
 
 /// Queue a newly stored file for background indexing (no-op for duplicates).
@@ -593,49 +707,87 @@ fn notify_indexed(st: &AppState, slug: &str, r: &crate::store::RecordResult) {
 }
 
 #[handler]
-async fn duplicates_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+async fn duplicates_handler(_req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let st = state(depot);
     let groups = st.store().duplicates();
-    let total: usize = groups.iter().map(|g| g["count"].as_u64().unwrap_or(1) as usize - 1).sum();
-    json_resp(res, StatusCode::OK, json!({"ok": true, "groups": groups, "total_duplicates": total}));
+    let total: usize = groups
+        .iter()
+        .map(|g| g["count"].as_u64().unwrap_or(1) as usize - 1)
+        .sum();
+    json_resp(
+        res,
+        StatusCode::OK,
+        json!({"ok": true, "groups": groups, "total_duplicates": total}),
+    );
 }
 
 #[handler]
 async fn accounts_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     if !is_loopback(req) {
-        return json_resp(res, StatusCode::FORBIDDEN, json!({"ok": false, "error": "localhost only"}));
+        return json_resp(
+            res,
+            StatusCode::FORBIDDEN,
+            json!({"ok": false, "error": "localhost only"}),
+        );
     }
     let st = state(depot);
-    json_resp(res, StatusCode::OK, json!({"ok": true, "accounts": st.store().accounts()}));
+    json_resp(
+        res,
+        StatusCode::OK,
+        json!({"ok": true, "accounts": st.store().accounts()}),
+    );
 }
 
 #[handler]
 async fn server_info_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     if !is_loopback(req) {
-        return json_resp(res, StatusCode::FORBIDDEN, json!({"ok": false, "error": "localhost only"}));
+        return json_resp(
+            res,
+            StatusCode::FORBIDDEN,
+            json!({"ok": false, "error": "localhost only"}),
+        );
     }
     let st = state(depot);
-    json_resp(res, StatusCode::OK, json!({
-        "ok": true, "dest": st.store().dest().to_string_lossy(),
-        "files_root": st.store().dest().join("devices").to_string_lossy(),
-        "accounts": st.store().accounts(),
-    }));
+    json_resp(
+        res,
+        StatusCode::OK,
+        json!({
+            "ok": true, "dest": st.store().dest().to_string_lossy(),
+            "files_root": st.store().dest().join("devices").to_string_lossy(),
+            "accounts": st.store().accounts(),
+        }),
+    );
 }
 
 #[handler]
-async fn qr_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+async fn qr_handler(req: &mut Request, _depot: &mut Depot, res: &mut Response) {
     if !is_loopback(req) {
-        return json_resp(res, StatusCode::FORBIDDEN, json!({"ok": false, "error": "localhost only"}));
+        return json_resp(
+            res,
+            StatusCode::FORBIDDEN,
+            json!({"ok": false, "error": "localhost only"}),
+        );
     }
     let q = urllib::parse_query(req.uri().query().unwrap_or(""));
     let data = q.get("data").cloned().unwrap_or_default();
     if data.is_empty() {
-        return json_resp(res, StatusCode::BAD_REQUEST, json!({"ok": false, "error": "data required"}));
+        return json_resp(
+            res,
+            StatusCode::BAD_REQUEST,
+            json!({"ok": false, "error": "data required"}),
+        );
     }
-    let code = match qrcode::QrCode::with_error_correction_level(data.as_bytes(), qrcode::EcLevel::M) {
-        Ok(c) => c,
-        Err(_) => return json_resp(res, StatusCode::BAD_REQUEST, json!({"ok": false, "error": "too long for QR"})),
-    };
+    let code =
+        match qrcode::QrCode::with_error_correction_level(data.as_bytes(), qrcode::EcLevel::M) {
+            Ok(c) => c,
+            Err(_) => {
+                return json_resp(
+                    res,
+                    StatusCode::BAD_REQUEST,
+                    json!({"ok": false, "error": "too long for QR"}),
+                )
+            }
+        };
     let colors = code.to_colors();
     let n = code.width();
     let quiet = 4usize;
@@ -651,7 +803,8 @@ async fn qr_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     }
     svg.push_str("'/></svg>");
     cors(res);
-    res.headers_mut().insert("content-type", HeaderValue::from_static("image/svg+xml"));
+    res.headers_mut()
+        .insert("content-type", HeaderValue::from_static("image/svg+xml"));
     res.render(svg);
 }
 
@@ -672,9 +825,17 @@ mod urllib {
         let mut i = 0;
         while i < b.len() {
             if b[i] == b'%' && i + 2 < b.len() {
-                if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) { out.push(v); i += 3; continue; }
+                if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                    out.push(v);
+                    i += 3;
+                    continue;
+                }
             }
-            if b[i] == b'+' { out.push(b' '); } else { out.push(b[i]); }
+            if b[i] == b'+' {
+                out.push(b' ');
+            } else {
+                out.push(b[i]);
+            }
             i += 1;
         }
         String::from_utf8_lossy(&out).to_string()
@@ -684,7 +845,11 @@ mod urllib {
 #[handler]
 async fn admin_files_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     if !is_loopback(req) {
-        return json_resp(res, StatusCode::FORBIDDEN, json!({"ok": false, "error": "localhost only"}));
+        return json_resp(
+            res,
+            StatusCode::FORBIDDEN,
+            json!({"ok": false, "error": "localhost only"}),
+        );
     }
     let st = state(depot);
     let mut items: Vec<Value> = Vec::new();
@@ -702,85 +867,193 @@ async fn admin_files_handler(req: &mut Request, depot: &mut Depot, res: &mut Res
     }
     items.sort_by(|a, b| b["received"].as_str().cmp(&a["received"].as_str()));
     let total: i64 = items.iter().map(|i| i["size"].as_i64().unwrap_or(0)).sum();
-    json_resp(res, StatusCode::OK, json!({"ok": true, "count": items.len(), "total_bytes": total, "items": items}));
+    json_resp(
+        res,
+        StatusCode::OK,
+        json!({"ok": true, "count": items.len(), "total_bytes": total, "items": items}),
+    );
 }
 
 #[handler]
 async fn admin_import_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     if !is_loopback(req) {
-        return json_resp(res, StatusCode::FORBIDDEN, json!({"ok": false, "error": "localhost only"}));
+        return json_resp(
+            res,
+            StatusCode::FORBIDDEN,
+            json!({"ok": false, "error": "localhost only"}),
+        );
     }
     let st = state(depot);
-    let store = st.store().clone();
+    let store = st.store();
     let make_tmp = move || store.temp_path();
     let parsed = match crate::multipart::parse_streaming(req, make_tmp).await {
         Ok(p) => p,
-        Err(e) => return json_resp(res, StatusCode::BAD_REQUEST, json!({"ok": false, "error": e.to_string()})),
+        Err(e) => {
+            return json_resp(
+                res,
+                StatusCode::BAD_REQUEST,
+                json!({"ok": false, "error": e.to_string()}),
+            )
+        }
     };
     let device = parsed.fields.get("device").cloned().unwrap_or_default();
     let slug = match st.store().slug_for_device(&device) {
         Some(s) => s,
-        None => return json_resp(res, StatusCode::BAD_REQUEST, json!({"ok": false, "error": "unknown account"})),
+        None => {
+            return json_resp(
+                res,
+                StatusCode::BAD_REQUEST,
+                json!({"ok": false, "error": "unknown account"}),
+            )
+        }
     };
     let Some(file) = parsed.file else {
-        return json_resp(res, StatusCode::BAD_REQUEST, json!({"ok": false, "error": "no file part"}));
+        return json_resp(
+            res,
+            StatusCode::BAD_REQUEST,
+            json!({"ok": false, "error": "no file part"}),
+        );
     };
     let name = file.filename.clone();
     let mime = mime_for_name(&name);
-    match st.store().record(&slug, &file.tmp_path, file.sha256.clone(), &name, "imported", "desktop", file.size as i64, mime) {
-        Ok(r) => { notify_indexed(st, &slug, &r); json_resp(res, StatusCode::OK, json!({"ok": true, "hash": r.hash, "duplicate": r.duplicate, "stored_as": r.stored_as, "size": file.size})) }, 
-        Err(e) => json_resp(res, StatusCode::INTERNAL_SERVER_ERROR, json!({"ok": false, "error": e.to_string()})),
+    match st.store().record(
+        &slug,
+        &file.tmp_path,
+        file.sha256.clone(),
+        &name,
+        "imported",
+        "desktop",
+        file.size as i64,
+        mime,
+    ) {
+        Ok(r) => {
+            notify_indexed(st, &slug, &r);
+            json_resp(
+                res,
+                StatusCode::OK,
+                json!({"ok": true, "hash": r.hash, "duplicate": r.duplicate, "stored_as": r.stored_as, "size": file.size}),
+            )
+        }
+        Err(e) => json_resp(
+            res,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({"ok": false, "error": e.to_string()}),
+        ),
     }
 }
 
 #[handler]
 async fn admin_save_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     if !is_loopback(req) {
-        return json_resp(res, StatusCode::FORBIDDEN, json!({"ok": false, "error": "localhost only"}));
+        return json_resp(
+            res,
+            StatusCode::FORBIDDEN,
+            json!({"ok": false, "error": "localhost only"}),
+        );
     }
-    let body = req.payload_with_max_size(512 * 1024 * 1024).await.cloned().unwrap_or_default();
+    let body = req
+        .payload_with_max_size(512 * 1024 * 1024)
+        .await
+        .cloned()
+        .unwrap_or_default();
     let v: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     let device = v.get("device").and_then(|x| x.as_str()).unwrap_or("");
     let name = v.get("name").and_then(|x| x.as_str()).unwrap_or("");
-    let mime = v.get("mime").and_then(|x| x.as_str()).unwrap_or("application/octet-stream");
-    let category = v.get("category").and_then(|x| x.as_str()).unwrap_or("edited");
+    let mime = v
+        .get("mime")
+        .and_then(|x| x.as_str())
+        .unwrap_or("application/octet-stream");
+    let category = v
+        .get("category")
+        .and_then(|x| x.as_str())
+        .unwrap_or("edited");
     let data_b64 = v.get("data_base64").and_then(|x| x.as_str()).unwrap_or("");
     let st = state(depot);
     let slug = match st.store().slug_for_device(device) {
         Some(s) => s,
-        None => return json_resp(res, StatusCode::BAD_REQUEST, json!({"ok": false, "error": "unknown account"})),
+        None => {
+            return json_resp(
+                res,
+                StatusCode::BAD_REQUEST,
+                json!({"ok": false, "error": "unknown account"}),
+            )
+        }
     };
-    let data = match base64::Engine::decode(&base64::engine::general_purpose::STANDARD, data_b64.as_bytes()) {
+    let data = match base64::Engine::decode(
+        &base64::engine::general_purpose::STANDARD,
+        data_b64.as_bytes(),
+    ) {
         Ok(d) => d,
-        Err(_) => return json_resp(res, StatusCode::BAD_REQUEST, json!({"ok": false, "error": "bad base64"})),
+        Err(_) => {
+            return json_resp(
+                res,
+                StatusCode::BAD_REQUEST,
+                json!({"ok": false, "error": "bad base64"}),
+            )
+        }
     };
     let tmp = st.store().temp_path();
     if std::fs::write(&tmp, &data).is_err() {
-        return json_resp(res, StatusCode::INTERNAL_SERVER_ERROR, json!({"ok": false, "error": "write failed"}));
+        return json_resp(
+            res,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({"ok": false, "error": "write failed"}),
+        );
     }
     let hash = crate::store::sha256_hex(&data);
-    match st.store().record(&slug, &tmp, hash.clone(), name, category, "desktop-edit", data.len() as i64, mime) {
-        Ok(r) => { notify_indexed(st, &slug, &r); json_resp(res, StatusCode::OK, json!({"ok": true, "hash": r.hash, "duplicate": r.duplicate, "stored_as": r.stored_as, "size": data.len()})) }, 
-        Err(e) => json_resp(res, StatusCode::INTERNAL_SERVER_ERROR, json!({"ok": false, "error": e.to_string()})),
+    match st.store().record(
+        &slug,
+        &tmp,
+        hash.clone(),
+        name,
+        category,
+        "desktop-edit",
+        data.len() as i64,
+        mime,
+    ) {
+        Ok(r) => {
+            notify_indexed(st, &slug, &r);
+            json_resp(
+                res,
+                StatusCode::OK,
+                json!({"ok": true, "hash": r.hash, "duplicate": r.duplicate, "stored_as": r.stored_as, "size": data.len()}),
+            )
+        }
+        Err(e) => json_resp(
+            res,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({"ok": false, "error": e.to_string()}),
+        ),
     }
 }
-
 
 #[handler]
 async fn bin_preview_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let id = req.param::<String>("id").unwrap_or_default();
     let st = state(depot);
     let Some((path, stored)) = st.store().bin_file(&id) else {
-        return json_resp(res, StatusCode::NOT_FOUND, json!({"ok": false, "error": "not found"}));
+        return json_resp(
+            res,
+            StatusCode::NOT_FOUND,
+            json!({"ok": false, "error": "not found"}),
+        );
     };
     match tokio::fs::read(&path).await {
         Ok(bytes) => {
             cors(res);
-            res.headers_mut().insert("content-type", HeaderValue::from_static(mime_for_name(&stored)));
-            res.headers_mut().insert("content-disposition", HeaderValue::from_static("inline"));
+            res.headers_mut().insert(
+                "content-type",
+                HeaderValue::from_static(mime_for_name(&stored)),
+            );
+            res.headers_mut()
+                .insert("content-disposition", HeaderValue::from_static("inline"));
             res.render(Bytes::from(bytes));
         }
-        Err(_) => json_resp(res, StatusCode::NOT_FOUND, json!({"ok": false, "error": "not found"})),
+        Err(_) => json_resp(
+            res,
+            StatusCode::NOT_FOUND,
+            json!({"ok": false, "error": "not found"}),
+        ),
     }
 }
 
@@ -792,12 +1065,24 @@ async fn bin_list_handler(req: &mut Request, depot: &mut Depot, res: &mut Respon
         .headers()
         .get("x-device")
         .and_then(|v| v.to_str().ok())
-        .or_else(|| req.uri().query().and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix("device="))))
+        .or_else(|| {
+            req.uri()
+                .query()
+                .and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix("device=")))
+        })
         .map(urlencoding_decode)
         .unwrap_or_default();
-    let slug = if dev.is_empty() { None } else { st.store().slug_for_device(&dev) };
+    let slug = if dev.is_empty() {
+        None
+    } else {
+        st.store().slug_for_device(&dev)
+    };
     let items = st.store().bin_list(slug.as_deref());
-    json_resp(res, StatusCode::OK, json!({"ok": true, "items": items, "count": items.len(), "retention_days": 30}));
+    json_resp(
+        res,
+        StatusCode::OK,
+        json!({"ok": true, "items": items, "count": items.len(), "retention_days": 30}),
+    );
 }
 
 #[handler]
@@ -813,7 +1098,11 @@ async fn bin_restore_handler(req: &mut Request, depot: &mut Depot, res: &mut Res
             }
             json_resp(res, StatusCode::OK, json!({"ok": true, "device": slug}))
         }
-        None => json_resp(res, StatusCode::NOT_FOUND, json!({"ok": false, "error": "not found in bin"})),
+        None => json_resp(
+            res,
+            StatusCode::NOT_FOUND,
+            json!({"ok": false, "error": "not found in bin"}),
+        ),
     }
 }
 
@@ -824,7 +1113,11 @@ async fn bin_purge_handler(req: &mut Request, depot: &mut Depot, res: &mut Respo
     if st.store().purge_bin(&id) {
         json_resp(res, StatusCode::OK, json!({"ok": true}))
     } else {
-        json_resp(res, StatusCode::NOT_FOUND, json!({"ok": false, "error": "not found in bin"}))
+        json_resp(
+            res,
+            StatusCode::NOT_FOUND,
+            json!({"ok": false, "error": "not found in bin"}),
+        )
     }
 }
 
@@ -833,34 +1126,76 @@ async fn bin_purge_handler(req: &mut Request, depot: &mut Depot, res: &mut Respo
 async fn bin_bulk_delete_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let (slug, _store) = match device_from(req, depot) {
         Some(x) => x,
-        None => return json_resp(res, StatusCode::BAD_REQUEST, json!({"ok": false, "error": "unknown device"})),
+        None => {
+            return json_resp(
+                res,
+                StatusCode::BAD_REQUEST,
+                json!({"ok": false, "error": "unknown device"}),
+            )
+        }
     };
-    let body = req.payload_with_max_size(1024 * 1024).await.cloned().unwrap_or_default();
+    let body = req
+        .payload_with_max_size(1024 * 1024)
+        .await
+        .cloned()
+        .unwrap_or_default();
     let v: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-    let names: Vec<String> = v["names"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
+    let names: Vec<String> = v["names"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
     let st = state(depot);
     let mut moved = Vec::new();
     let mut failed = Vec::new();
     for n in names {
-        if st.store().delete_file(&slug, &n) { moved.push(n); } else { failed.push(n); }
+        if st.store().delete_file(&slug, &n) {
+            moved.push(n);
+        } else {
+            failed.push(n);
+        }
     }
-    json_resp(res, StatusCode::OK, json!({"ok": true, "moved": moved, "failed": failed}))
+    json_resp(
+        res,
+        StatusCode::OK,
+        json!({"ok": true, "moved": moved, "failed": failed}),
+    )
 }
 
 #[handler]
 async fn delete_file_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     if !is_loopback(req) {
-        return json_resp(res, StatusCode::FORBIDDEN, json!({"ok": false, "error": "localhost only"}));
+        return json_resp(
+            res,
+            StatusCode::FORBIDDEN,
+            json!({"ok": false, "error": "localhost only"}),
+        );
     }
     let name = urlencoding_decode(&req.param::<String>("name").unwrap_or_default());
     let (slug, _store) = match device_from(req, depot) {
         Some(x) => x,
-        None => return json_resp(res, StatusCode::BAD_REQUEST, json!({"ok": false, "error": "unknown device"})),
+        None => {
+            return json_resp(
+                res,
+                StatusCode::BAD_REQUEST,
+                json!({"ok": false, "error": "unknown device"}),
+            )
+        }
     };
     let st = state(depot);
     let ok = st.store().delete_file(&slug, &name);
-    if ok { json_resp(res, StatusCode::OK, json!({"ok": true})) }
-    else { json_resp(res, StatusCode::NOT_FOUND, json!({"ok": false, "error": "not found"})) }
+    if ok {
+        json_resp(res, StatusCode::OK, json!({"ok": true}))
+    } else {
+        json_resp(
+            res,
+            StatusCode::NOT_FOUND,
+            json!({"ok": false, "error": "not found"}),
+        )
+    }
 }
 
 // ---------- gRPC / gRPC-Web ----------
@@ -918,7 +1253,8 @@ fn grpc_reply(req: &Request, res: &mut Response, msg: Bytes, status: u32, messag
     res.headers_mut()
         .insert("content-type", HeaderValue::from_static(ct));
     let sha = HeaderValue::from_static("same-origin");
-    res.headers_mut().insert("grpc-accept-encoding", HeaderValue::from_static("identity"));
+    res.headers_mut()
+        .insert("grpc-accept-encoding", HeaderValue::from_static("identity"));
     let _ = sha;
     let mut trailers = HeaderMap::new();
     if let Ok(v) = HeaderValue::from_str(&status.to_string()) {
@@ -1075,7 +1411,11 @@ async fn grpc_upload_chunk(req: &mut Request, depot: &mut Depot, res: &mut Respo
             return grpc_reply(req, res, grpc_message_ok(&reply), 16, "unknown device");
         }
     };
-    let declared_size = if msg.size > 0 { Some(msg.size as u64) } else { None };
+    let declared_size = if msg.size > 0 {
+        Some(msg.size as u64)
+    } else {
+        None
+    };
     let declared_hash = if msg.sha256.is_empty() {
         None
     } else {
@@ -1156,7 +1496,11 @@ async fn grpc_upload_chunk(req: &mut Request, depot: &mut Depot, res: &mut Respo
                 error: e.to_string(),
                 ..Default::default()
             };
-            let code = if e.kind() == std::io::ErrorKind::InvalidData { 3 } else { 13 };
+            let code = if e.kind() == std::io::ErrorKind::InvalidData {
+                3
+            } else {
+                13
+            };
             grpc_reply(req, res, grpc_message_ok(&reply), code, &e.to_string());
         }
     }
@@ -1239,15 +1583,31 @@ async fn grpc_unknown(req: &mut Request, res: &mut Response) {
 // ---------------------------------------------------------------------------
 
 /// Resolve the caller's filters from query params (`device` or `all=1`, `kind`).
-fn search_filters(req: &Request, st: &AppState, device_from_header: bool) -> Result<crate::search::rank::Filters, (StatusCode, String)> {
-    let q = req.uri().query().map(urllib::parse_query).unwrap_or_default();
+fn search_filters(
+    req: &Request,
+    st: &AppState,
+    device_from_header: bool,
+) -> Result<crate::search::rank::Filters, (StatusCode, String)> {
+    let q = req
+        .uri()
+        .query()
+        .map(urllib::parse_query)
+        .unwrap_or_default();
     let want_all = q.get("all").map(|v| v == "1").unwrap_or(false);
     let device = if device_from_header {
-        req.headers().get("x-device").and_then(|v| v.to_str().ok()).map(urlencoding_decode).unwrap_or_default()
+        req.headers()
+            .get("x-device")
+            .and_then(|v| v.to_str().ok())
+            .map(urlencoding_decode)
+            .unwrap_or_default()
     } else {
         q.get("device").cloned().unwrap_or_default()
     };
-    let mut f = crate::search::rank::Filters { device: None, kind: q.get("kind").cloned(), visible: crate::search::visible_hashes(st.store()) };
+    let mut f = crate::search::rank::Filters {
+        device: None,
+        kind: q.get("kind").cloned(),
+        visible: crate::search::visible_hashes(st.store()),
+    };
     if !want_all {
         if device.is_empty() {
             return Err((StatusCode::BAD_REQUEST, "missing device".into()));
@@ -1264,11 +1624,22 @@ fn search_filters(req: &Request, st: &AppState, device_from_header: bool) -> Res
 async fn search_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let st = state(depot);
     let Some(engine) = &st.search else {
-        return json_resp(res, StatusCode::OK, json!({"ok": true, "mode": "disabled", "results": [], "models_missing": ["embed", "rerank", "asr"]}));
+        return json_resp(
+            res,
+            StatusCode::OK,
+            json!({"ok": true, "mode": "disabled", "results": [], "models_missing": ["embed", "rerank", "asr"]}),
+        );
     };
-    let q = req.uri().query().map(urllib::parse_query).unwrap_or_default();
+    let q = req
+        .uri()
+        .query()
+        .map(urllib::parse_query)
+        .unwrap_or_default();
     let query = q.get("q").cloned().unwrap_or_default();
-    let limit = q.get("limit").and_then(|v| v.parse::<usize>().ok()).unwrap_or(30);
+    let limit = q
+        .get("limit")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(30);
     let filters = match search_filters(req, st, false) {
         Ok(f) => f,
         Err((code, msg)) => return json_resp(res, code, json!({"ok": false, "error": msg})),
@@ -1276,33 +1647,73 @@ async fn search_handler(req: &mut Request, depot: &mut Depot, res: &mut Response
     let engine = Arc::clone(engine);
     match tokio::task::spawn_blocking(move || engine.search(&query, filters, limit)).await {
         Ok(v) => {
-            let status = if v["ok"] == false { StatusCode::INTERNAL_SERVER_ERROR } else { StatusCode::OK };
+            let status = if v["ok"] == false {
+                StatusCode::INTERNAL_SERVER_ERROR
+            } else {
+                StatusCode::OK
+            };
             json_resp(res, status, v)
         }
-        Err(e) => json_resp(res, StatusCode::INTERNAL_SERVER_ERROR, json!({"ok": false, "error": e.to_string()})),
+        Err(e) => json_resp(
+            res,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({"ok": false, "error": e.to_string()}),
+        ),
     }
 }
 
 #[handler]
 async fn search_voice_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let st = state(depot);
-    let ct = req.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    let ct = req
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
     if !ct.starts_with("audio/wav") {
-        return json_resp(res, StatusCode::BAD_REQUEST, json!({"ok": false, "error": "expected audio/wav"}));
+        return json_resp(
+            res,
+            StatusCode::BAD_REQUEST,
+            json!({"ok": false, "error": "expected audio/wav"}),
+        );
     }
     let declared = req.header::<usize>("content-length").unwrap_or(0);
     if declared > 2 * 1024 * 1024 {
-        return json_resp(res, StatusCode::PAYLOAD_TOO_LARGE, json!({"ok": false, "error": "audio clip too large (max 2 MB)"}));
+        return json_resp(
+            res,
+            StatusCode::PAYLOAD_TOO_LARGE,
+            json!({"ok": false, "error": "audio clip too large (max 2 MB)"}),
+        );
     }
-    let body = req.payload_with_max_size(2 * 1024 * 1024 + 1).await.cloned().unwrap_or_default();
+    let body = req
+        .payload_with_max_size(2 * 1024 * 1024 + 1)
+        .await
+        .cloned()
+        .unwrap_or_default();
     if body.len() > 2 * 1024 * 1024 {
-        return json_resp(res, StatusCode::PAYLOAD_TOO_LARGE, json!({"ok": false, "error": "audio clip too large (max 2 MB)"}));
+        return json_resp(
+            res,
+            StatusCode::PAYLOAD_TOO_LARGE,
+            json!({"ok": false, "error": "audio clip too large (max 2 MB)"}),
+        );
     }
     let Some(engine) = &st.search else {
-        return json_resp(res, StatusCode::SERVICE_UNAVAILABLE, json!({"ok": false, "error": "search disabled"}));
+        return json_resp(
+            res,
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({"ok": false, "error": "search disabled"}),
+        );
     };
-    let q = req.uri().query().map(urllib::parse_query).unwrap_or_default();
-    let limit = q.get("limit").and_then(|v| v.parse::<usize>().ok()).unwrap_or(30);
+    let q = req
+        .uri()
+        .query()
+        .map(urllib::parse_query)
+        .unwrap_or_default();
+    let limit = q
+        .get("limit")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(30);
     let filters = match search_filters(req, st, false) {
         Ok(f) => f,
         Err((code, msg)) => return json_resp(res, code, json!({"ok": false, "error": msg})),
@@ -1314,7 +1725,11 @@ async fn search_voice_handler(req: &mut Request, depot: &mut Depot, res: &mut Re
             let status = StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
             json_resp(res, status, json!({"ok": false, "error": msg}))
         }
-        Err(e) => json_resp(res, StatusCode::INTERNAL_SERVER_ERROR, json!({"ok": false, "error": e.to_string()})),
+        Err(e) => json_resp(
+            res,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({"ok": false, "error": e.to_string()}),
+        ),
     }
 }
 
@@ -1323,67 +1738,115 @@ async fn search_status_handler(depot: &mut Depot, res: &mut Response) {
     let st = state(depot);
     match &st.search {
         Some(e) => json_resp(res, StatusCode::OK, e.status()),
-        None => json_resp(res, StatusCode::OK, json!({"ready": false, "models": {"embed": "missing", "rerank": "missing", "asr": "missing"}, "indexed": 0, "skipped": 0, "failed": 0, "pending": 0, "dim": 256})),
+        None => json_resp(
+            res,
+            StatusCode::OK,
+            json!({"ready": false, "models": {"embed": "missing", "rerank": "missing", "asr": "missing"}, "indexed": 0, "skipped": 0, "failed": 0, "pending": 0, "dim": 256}),
+        ),
     }
 }
 
 #[handler]
 async fn search_models_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     if !is_loopback(req) {
-        return json_resp(res, StatusCode::FORBIDDEN, json!({"ok": false, "error": "localhost only"}));
+        return json_resp(
+            res,
+            StatusCode::FORBIDDEN,
+            json!({"ok": false, "error": "localhost only"}),
+        );
     }
     let st = state(depot);
     let Some(e) = &st.search else {
-        return json_resp(res, StatusCode::OK, json!({"ok": true, "models": [], "models_dir": "", "owned": false}));
+        return json_resp(
+            res,
+            StatusCode::OK,
+            json!({"ok": true, "models": [], "models_dir": "", "owned": false}),
+        );
     };
-    let models: Vec<Value> = e.models_list().into_iter().map(|mut m| {
-        if let Some(id) = m["id"].as_str() {
-            m["progress"] = e.download_progress(id);
-        }
-        m
-    }).collect();
-    json_resp(res, StatusCode::OK, json!({
-        "ok": true, "models": models,
-        "models_dir": e.cfg.models_dir.to_string_lossy(), "owned": e.cfg.owned_models_dir,
-    }));
+    let models: Vec<Value> = e
+        .models_list()
+        .into_iter()
+        .map(|mut m| {
+            if let Some(id) = m["id"].as_str() {
+                m["progress"] = e.download_progress(id);
+            }
+            m
+        })
+        .collect();
+    json_resp(
+        res,
+        StatusCode::OK,
+        json!({
+            "ok": true, "models": models,
+            "models_dir": e.cfg.models_dir.to_string_lossy(), "owned": e.cfg.owned_models_dir,
+        }),
+    );
 }
 
 #[handler]
 async fn search_model_download_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     if !is_loopback(req) {
-        return json_resp(res, StatusCode::FORBIDDEN, json!({"ok": false, "error": "localhost only"}));
+        return json_resp(
+            res,
+            StatusCode::FORBIDDEN,
+            json!({"ok": false, "error": "localhost only"}),
+        );
     }
     let st = state(depot);
     let id = req.param::<String>("id").unwrap_or_default();
     let Some(e) = &st.search else {
-        return json_resp(res, StatusCode::SERVICE_UNAVAILABLE, json!({"ok": false, "error": "search disabled"}));
+        return json_resp(
+            res,
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({"ok": false, "error": "search disabled"}),
+        );
     };
     match e.download_model(&id) {
         Ok(()) => json_resp(res, StatusCode::OK, json!({"ok": true, "id": id})),
-        Err(msg) => json_resp(res, StatusCode::BAD_REQUEST, json!({"ok": false, "error": msg})),
+        Err(msg) => json_resp(
+            res,
+            StatusCode::BAD_REQUEST,
+            json!({"ok": false, "error": msg}),
+        ),
     }
 }
 
 #[handler]
 async fn search_model_remove_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     if !is_loopback(req) {
-        return json_resp(res, StatusCode::FORBIDDEN, json!({"ok": false, "error": "localhost only"}));
+        return json_resp(
+            res,
+            StatusCode::FORBIDDEN,
+            json!({"ok": false, "error": "localhost only"}),
+        );
     }
     let st = state(depot);
     let id = req.param::<String>("id").unwrap_or_default();
     let Some(e) = &st.search else {
-        return json_resp(res, StatusCode::SERVICE_UNAVAILABLE, json!({"ok": false, "error": "search disabled"}));
+        return json_resp(
+            res,
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({"ok": false, "error": "search disabled"}),
+        );
     };
     match e.remove_model(&id) {
         Ok(()) => json_resp(res, StatusCode::OK, json!({"ok": true, "id": id})),
-        Err(msg) => json_resp(res, StatusCode::BAD_REQUEST, json!({"ok": false, "error": msg})),
+        Err(msg) => json_resp(
+            res,
+            StatusCode::BAD_REQUEST,
+            json!({"ok": false, "error": msg}),
+        ),
     }
 }
 
 #[handler]
 async fn search_reindex_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     if !is_loopback(req) {
-        return json_resp(res, StatusCode::FORBIDDEN, json!({"ok": false, "error": "localhost only"}));
+        return json_resp(
+            res,
+            StatusCode::FORBIDDEN,
+            json!({"ok": false, "error": "localhost only"}),
+        );
     }
     let st = state(depot);
     if let Some(e) = &st.search {

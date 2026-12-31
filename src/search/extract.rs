@@ -59,7 +59,11 @@ pub fn chunk_text(text: &str) -> Vec<String> {
                     cut = rest[..b].chars().count();
                 }
             }
-            let byte_idx = rest.char_indices().nth(cut).map(|(i, _)| i).unwrap_or(rest.len());
+            let byte_idx = rest
+                .char_indices()
+                .nth(cut)
+                .map(|(i, _)| i)
+                .unwrap_or(rest.len());
             out.push(rest[..byte_idx].trim().to_string());
             rest = rest[byte_idx..].trim_start();
         }
@@ -73,7 +77,7 @@ pub fn chunk_text(text: &str) -> Vec<String> {
 
 pub fn html_to_text(html: &str) -> String {
     let mut out = String::with_capacity(html.len() / 2);
-    let mut in_tag = false;
+    let in_tag = false;
     let mut skip_until: Option<&str> = None;
     let bytes = html.as_bytes();
     let mut i = 0;
@@ -93,15 +97,28 @@ pub fn html_to_text(html: &str) -> String {
             for tag in ["script", "style"] {
                 let open = format!("<{tag}");
                 if lower[i..].starts_with(&open) {
-                    skip_until = Some(if tag == "script" { "</script>" } else { "</style>" });
+                    skip_until = Some(if tag == "script" {
+                        "</script>"
+                    } else {
+                        "</style>"
+                    });
                     break;
                 }
             }
             if skip_until.is_none() {
                 // Read the whole tag; block tags become whitespace.
-                let close = lower[i..].find('>').map(|p| i + p).unwrap_or(bytes.len() - 1);
+                let close = lower[i..]
+                    .find('>')
+                    .map(|p| i + p)
+                    .unwrap_or(bytes.len() - 1);
                 let tag = &lower[i..=close];
-                if tag.starts_with("<br") || tag.starts_with("</p") || tag.starts_with("</div") || tag.starts_with("</h") || tag.starts_with("</li") || tag.starts_with("</tr") {
+                if tag.starts_with("<br")
+                    || tag.starts_with("</p")
+                    || tag.starts_with("</div")
+                    || tag.starts_with("</h")
+                    || tag.starts_with("</li")
+                    || tag.starts_with("</tr")
+                {
                     out.push('\n');
                 }
                 i = close + 1;
@@ -136,14 +153,22 @@ pub fn html_to_text(html: &str) -> String {
         }
         if !in_tag {
             out.push(html[i..].chars().next().unwrap_or(c));
-            i += html[i..].chars().next().map(|ch| ch.len_utf8()).unwrap_or(1);
+            i += html[i..]
+                .chars()
+                .next()
+                .map(|ch| ch.len_utf8())
+                .unwrap_or(1);
         } else {
             i += 1;
         }
     }
     let _ = (in_tag, bytes);
     // Collapse runs of blank lines / spaces.
-    let mut lines: Vec<&str> = out.lines().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
+    let mut lines: Vec<&str> = out
+        .lines()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty())
+        .collect();
     lines.dedup();
     lines.join("\n")
 }
@@ -174,26 +199,65 @@ fn lower_ext(name: &str) -> String {
 }
 
 fn is_image_ext(ext: &str) -> bool {
-    matches!(ext, "jpg" | "jpeg" | "png" | "webp" | "gif" | "bmp" | "tif" | "tiff" | "heic" | "heif")
+    matches!(
+        ext,
+        "jpg" | "jpeg" | "png" | "webp" | "gif" | "bmp" | "tif" | "tiff" | "heic" | "heif"
+    )
 }
 
 fn is_text_ext(ext: &str) -> bool {
     matches!(
         ext,
-        "txt" | "md" | "markdown" | "json" | "csv" | "tsv" | "xml" | "html" | "htm" | "log"
-            | "yaml" | "yml" | "toml" | "ini" | "rs" | "py" | "js" | "ts" | "css" | "sh" | "c" | "cpp"
-            | "h" | "java" | "go" | "sql"
+        "txt"
+            | "md"
+            | "markdown"
+            | "json"
+            | "csv"
+            | "tsv"
+            | "xml"
+            | "html"
+            | "htm"
+            | "log"
+            | "yaml"
+            | "yml"
+            | "toml"
+            | "ini"
+            | "rs"
+            | "py"
+            | "js"
+            | "ts"
+            | "css"
+            | "sh"
+            | "c"
+            | "cpp"
+            | "h"
+            | "java"
+            | "go"
+            | "sql"
     )
 }
 
 fn extract_text_file(path: &Path, ext: &str) -> Result<Extracted, Fail> {
     use std::io::Read;
     let mut buf = Vec::new();
-    std::fs::File::open(path)?.take(MAX_TEXT_BYTES).read_to_end(&mut buf)?;
+    std::fs::File::open(path)?
+        .take(MAX_TEXT_BYTES)
+        .read_to_end(&mut buf)?;
     let raw = String::from_utf8_lossy(&buf);
-    let text = if matches!(ext, "html" | "htm" | "xml") { html_to_text(&raw) } else { raw.into_owned() };
+    let text = if matches!(ext, "html" | "htm" | "xml") {
+        html_to_text(&raw)
+    } else {
+        raw.into_owned()
+    };
     Ok(Extracted {
-        chunks: chunk_text(&text).into_iter().map(|t| RawChunk { kind: "text", text: t, ts: None }).collect(),
+        chunks: chunk_text(&text)
+            .into_iter()
+            .map(|t| RawChunk {
+                kind: "text",
+                text: t,
+                ts: None,
+            })
+            .collect(),
         source: "text",
     })
 }
@@ -204,41 +268,84 @@ fn extract_zip_xml(path: &Path, entry: &str) -> Result<Extracted, Fail> {
     let mut xml = String::new();
     {
         use std::io::Read;
-        let mut f = zip.by_name(entry).map_err(|e| Fail::Decode(e.to_string()))?;
+        let mut f = zip
+            .by_name(entry)
+            .map_err(|e| Fail::Decode(e.to_string()))?;
         let mut raw = Vec::new();
         f.by_ref().take(MAX_TEXT_BYTES).read_to_end(&mut raw)?;
         xml = String::from_utf8_lossy(&raw).into_owned();
     }
     let text = strip_tags(&xml);
     Ok(Extracted {
-        chunks: chunk_text(&text).into_iter().map(|t| RawChunk { kind: "text", text: t, ts: None }).collect(),
+        chunks: chunk_text(&text)
+            .into_iter()
+            .map(|t| RawChunk {
+                kind: "text",
+                text: t,
+                ts: None,
+            })
+            .collect(),
         source: "text",
     })
 }
 
 fn extract_pdf(path: &Path) -> Result<Extracted, Fail> {
     let bytes = std::fs::read(path)?;
-    let text = pdf_extract::extract_text_from_mem(&bytes).map_err(|e| Fail::Decode(e.to_string()))?;
-    let chunks: Vec<RawChunk> = chunk_text(&text).into_iter().map(|t| RawChunk { kind: "text", text: t, ts: None }).collect();
+    let text =
+        pdf_extract::extract_text_from_mem(&bytes).map_err(|e| Fail::Decode(e.to_string()))?;
+    let chunks: Vec<RawChunk> = chunk_text(&text)
+        .into_iter()
+        .map(|t| RawChunk {
+            kind: "text",
+            text: t,
+            ts: None,
+        })
+        .collect();
     if chunks.is_empty() {
         return Err(Fail::Decode("no_text".into()));
     }
-    Ok(Extracted { chunks, source: "text" })
+    Ok(Extracted {
+        chunks,
+        source: "text",
+    })
 }
 
 fn is_media(ext: &str) -> bool {
-    matches!(ext, "mp3" | "m4a" | "aac" | "wav" | "flac" | "ogg" | "oga" | "opus" | "aiff" | "aif"
-        | "mp4" | "m4v" | "mov" | "webm" | "mkv")
+    matches!(
+        ext,
+        "mp3"
+            | "m4a"
+            | "aac"
+            | "wav"
+            | "flac"
+            | "ogg"
+            | "oga"
+            | "opus"
+            | "aiff"
+            | "aif"
+            | "mp4"
+            | "m4v"
+            | "mov"
+            | "webm"
+            | "mkv"
+    )
 }
 
 pub fn extract(path: &Path, name: &str, mime: &str, _category: &str) -> Result<Extracted, Fail> {
     let ext = lower_ext(name);
     if is_image_ext(&ext) || mime.starts_with("image/") {
         if matches!(ext.as_str(), "heic" | "heif") {
-            return Ok(Extracted { chunks: vec![], source: "filename" });
+            return Ok(Extracted {
+                chunks: vec![],
+                source: "filename",
+            });
         }
         return Ok(Extracted {
-            chunks: vec![RawChunk { kind: "image", text: name.to_string(), ts: None }],
+            chunks: vec![RawChunk {
+                kind: "image",
+                text: name.to_string(),
+                ts: None,
+            }],
             source: "vision",
         });
     }
@@ -255,9 +362,15 @@ pub fn extract(path: &Path, name: &str, mime: &str, _category: &str) -> Result<E
         return extract_text_file(path, &ext);
     }
     if is_media(&ext) || mime.starts_with("audio/") || mime.starts_with("video/") {
-        return Ok(Extracted { chunks: vec![], source: "media" });
+        return Ok(Extracted {
+            chunks: vec![],
+            source: "media",
+        });
     }
-    Ok(Extracted { chunks: vec![], source: "filename" })
+    Ok(Extracted {
+        chunks: vec![],
+        source: "filename",
+    })
 }
 
 #[cfg(test)]
@@ -275,7 +388,10 @@ mod tests {
 
     #[test]
     fn html_strips_tags_and_script() {
-        assert_eq!(html_to_text("<p>Hi <b>there</b><script>x()</script></p>").trim(), "Hi there");
+        assert_eq!(
+            html_to_text("<p>Hi <b>there</b><script>x()</script></p>").trim(),
+            "Hi there"
+        );
         assert_eq!(html_to_text("a &amp; b<br>c").trim(), "a & b\nc");
     }
 
@@ -304,7 +420,11 @@ mod tests {
         assert!(e.chunks.iter().any(|c| c.text.contains("zanzibar")));
 
         let html = d.path().join("page.html");
-        std::fs::write(&html, "<html><body><h1>Hello</h1><p>quokka sighting</p></body></html>").unwrap();
+        std::fs::write(
+            &html,
+            "<html><body><h1>Hello</h1><p>quokka sighting</p></body></html>",
+        )
+        .unwrap();
         let e = extract(&html, "page.html", "text/html", "file").unwrap();
         assert!(e.chunks.iter().any(|c| c.text.contains("quokka")));
 
@@ -317,13 +437,23 @@ mod tests {
             zw.write_all(b"<w:document><w:body><w:p><w:r><w:t>narwhal memo</w:t></w:r></w:p></w:body></w:document>").unwrap();
             zw.finish().unwrap();
         }
-        let e = extract(&docx, "doc.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "file").unwrap();
+        let e = extract(
+            &docx,
+            "doc.docx",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "file",
+        )
+        .unwrap();
         assert!(e.chunks.iter().any(|c| c.text.contains("narwhal")));
 
         let pdf = d.path().join("paper.pdf");
         std::fs::write(&pdf, minimal_pdf("pangolin")).unwrap();
         let e = extract(&pdf, "paper.pdf", "application/pdf", "file").unwrap();
-        assert!(e.chunks.iter().any(|c| c.text.contains("pangolin")), "{:?}", e.chunks);
+        assert!(
+            e.chunks.iter().any(|c| c.text.contains("pangolin")),
+            "{:?}",
+            e.chunks
+        );
     }
 
     #[test]
@@ -368,11 +498,17 @@ mod tests {
             out.push_str(&format!("{} 0 obj\n{}\nendobj\n", i + 1, o));
         }
         let xref = out.len();
-        out.push_str(&format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1));
+        out.push_str(&format!(
+            "xref\n0 {}\n0000000000 65535 f \n",
+            objs.len() + 1
+        ));
         for off in &offsets {
             out.push_str(&format!("{off:010} 00000 n \n"));
         }
-        out.push_str(&format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1));
+        out.push_str(&format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objs.len() + 1
+        ));
         out.into_bytes()
     }
 }

@@ -1,7 +1,7 @@
 //! Hybrid lexical + vector fusion, filters and snippets.
 
 use super::SearchHit;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 #[derive(Debug, Clone)]
 pub struct Candidate {
@@ -30,6 +30,8 @@ pub struct Filters {
 pub struct Scored {
     pub hash: String,
     pub title: String,
+    /// Text of the winning chunk (used as the reranker passage).
+    pub chunk_text: String,
     pub snippet: String,
     pub chunk_ts: Option<[f32; 2]>,
     pub badges: Vec<String>,
@@ -86,7 +88,10 @@ pub fn kind_matches(kind: &str, category: &str, mime: &str, name: &str) -> bool 
     let ext = name.rsplit('.').next().unwrap_or("").to_lowercase();
     let is_audio = category.eq_ignore_ascii_case("audio")
         || mime.starts_with("audio/")
-        || matches!(ext.as_str(), "mp3" | "m4a" | "aac" | "wav" | "flac" | "ogg" | "oga" | "opus" | "aiff" | "aif");
+        || matches!(
+            ext.as_str(),
+            "mp3" | "m4a" | "aac" | "wav" | "flac" | "ogg" | "oga" | "opus" | "aiff" | "aif"
+        );
     let is_video = category.eq_ignore_ascii_case("video")
         || mime.starts_with("video/")
         || matches!(ext.as_str(), "mp4" | "m4v" | "mov" | "webm" | "mkv");
@@ -94,7 +99,10 @@ pub fn kind_matches(kind: &str, category: &str, mime: &str, name: &str) -> bool 
         || category.eq_ignore_ascii_case("camera")
         || category.eq_ignore_ascii_case("image")
         || mime.starts_with("image/")
-        || matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "webp" | "gif" | "bmp" | "tif" | "tiff" | "heic" | "heif");
+        || matches!(
+            ext.as_str(),
+            "jpg" | "jpeg" | "png" | "webp" | "gif" | "bmp" | "tif" | "tiff" | "heic" | "heif"
+        );
     match k.as_str() {
         "photos" | "photo" | "images" | "image" => is_photo,
         "videos" | "video" => is_video,
@@ -193,6 +201,7 @@ pub fn rank_candidates(
         .map(|(score, c)| Scored {
             hash: c.hash.clone(),
             title: c.title.clone(),
+            chunk_text: c.chunk_text.clone(),
             snippet: snippet(&c.chunk_text, query),
             chunk_ts: c.ts,
             badges: derive_badges(&c.kind),
@@ -201,12 +210,17 @@ pub fn rank_candidates(
             category: c.category.clone(),
         })
         .collect();
-    rows.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+    rows.sort_by(|a, b| {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
     rows.truncate(top);
 
-    let mode = if query_vec.is_some() {
+    let mode = if query_vec.is_some() && rows.iter().any(|r| r.score > WEIGHT_LEX) {
+        // Some candidate actually carried a vector and matched semantically.
         "hybrid"
-    } else if !literal.contains(' ') && rows.iter().any(|r| r.title.to_lowercase().contains(&literal)) {
+    } else if !literal.contains(' ') {
         "filename"
     } else {
         "lexical"
@@ -215,7 +229,13 @@ pub fn rank_candidates(
 }
 
 /// Filename-only fallback when no models are installed: literal substring on visible filenames.
-pub fn filename_only(query: &str, visible: &HashMap<String, String>, titles: &[(String, String, String)], filters: &Filters, top: usize) -> Vec<SearchHit> {
+pub fn filename_only(
+    query: &str,
+    visible: &HashMap<String, String>,
+    titles: &[(String, String, String)],
+    filters: &Filters,
+    top: usize,
+) -> Vec<SearchHit> {
     let q = query.trim().to_lowercase();
     if q.is_empty() {
         return Vec::new();
@@ -223,7 +243,9 @@ pub fn filename_only(query: &str, visible: &HashMap<String, String>, titles: &[(
     let mut out: Vec<SearchHit> = titles
         .iter()
         .filter(|(hash, _title, category)| {
-            let Some(owner) = visible.get(hash) else { return false };
+            let Some(owner) = visible.get(hash) else {
+                return false;
+            };
             if let Some(dev) = &filters.device {
                 if owner != dev {
                     return false;
@@ -275,9 +297,14 @@ mod tests {
 
     #[test]
     fn lexical_term_match_weights_filename_over_text() {
-        assert!(lexical_score("beach", "beach.jpg", "") > lexical_score("beach", "a.jpg", "the beach"));
+        assert!(
+            lexical_score("beach", "beach.jpg", "") > lexical_score("beach", "a.jpg", "the beach")
+        );
         assert_eq!(lexical_score("beach", "a.jpg", "nothing"), 0.0);
-        assert_eq!(lexical_score("beach sunset", "beach.jpg", "at sunset"), 0.75);
+        assert_eq!(
+            lexical_score("beach sunset", "beach.jpg", "at sunset"),
+            0.75
+        );
     }
 
     #[test]
@@ -302,8 +329,13 @@ mod tests {
         assert!(kind_matches("all", "file", "", "a.bin"));
         assert!(kind_matches("bogus", "file", "", "a.bin"));
         assert!(kind_matches("audio", "file", "audio/mpeg", "song.mp3"));
-        assert!(!kind_matches("documents", "audio", "audio/mpeg", "song.mp3") == false);
-        assert!(kind_matches("documents", "file", "application/pdf", "a.pdf"));
+        assert!(kind_matches("documents", "audio", "audio/mpeg", "song.mp3"));
+        assert!(kind_matches(
+            "documents",
+            "file",
+            "application/pdf",
+            "a.pdf"
+        ));
         assert!(kind_matches("photos", "camera", "image/jpeg", "x.heic"));
         assert!(kind_matches("videos", "video", "video/mp4", "v.mp4"));
         assert!(!kind_matches("videos", "camera", "image/jpeg", "x.jpg"));
@@ -311,7 +343,10 @@ mod tests {
 
     #[test]
     fn bin_or_not_visible_hashes_are_dropped() {
-        let cands = vec![c("h1", "beach.jpg", "", "image", None), c("h2", "beach2.jpg", "", "image", None)];
+        let cands = vec![
+            c("h1", "beach.jpg", "", "image", None),
+            c("h2", "beach2.jpg", "", "image", None),
+        ];
         let mut cands_with_audio = cands.clone();
         cands_with_audio.push(c("h3", "beach.mp3", "", "spoken", None));
         let mut f = Filters::default();
@@ -332,7 +367,11 @@ mod tests {
     #[test]
     fn filename_only_mode_uses_literal_substring() {
         let titles = vec![
-            ("h1".to_string(), "beach_sunset.jpg".to_string(), "camera".to_string()),
+            (
+                "h1".to_string(),
+                "beach_sunset.jpg".to_string(),
+                "camera".to_string(),
+            ),
             ("h2".to_string(), "tax.pdf".to_string(), "file".to_string()),
         ];
         let mut f = Filters::default();
@@ -341,7 +380,13 @@ mod tests {
         let hits = filename_only("beach", &f.visible, &titles, &f, 30);
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].title, "beach_sunset.jpg");
-        let (rows, mode) = rank_candidates("beach_sunset", &[c("h1", "beach_sunset.jpg", "", "image", None)], None, &f, 30);
+        let (rows, mode) = rank_candidates(
+            "beach_sunset",
+            &[c("h1", "beach_sunset.jpg", "", "image", None)],
+            None,
+            &f,
+            30,
+        );
         assert_eq!(mode, "filename");
         assert_eq!(rows[0].hash, "h1");
     }
