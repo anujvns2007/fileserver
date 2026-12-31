@@ -262,6 +262,11 @@ fn cmd_copy(text: &str) {
 }
 
 fn cmd_start(ctx: &Ctx, port: u16, dest: &str, cert_dir: &str) -> Result<(), String> {
+    // An orphan from a previously killed app instance holds the port; stop it first.
+    // (The current in-process child, if any, is tracked in ctx.child, not the pid file.)
+    if ctx.child.lock().unwrap().is_none() {
+        kill_stale_server();
+    }
     stop_locked(ctx);
     let dest = if dest.is_empty() {
         default_dest().to_string_lossy().to_string()
@@ -326,6 +331,10 @@ fn cmd_start(ctx: &Ctx, port: u16, dest: &str, cert_dir: &str) -> Result<(), Str
     let child = cmd
         .spawn()
         .map_err(|e| format!("spawn {}: {}", bin.display(), e))?;
+    if let Some(dir) = pid_path().parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(pid_path(), child.id().to_string());
     *ctx.child.lock().unwrap() = Some(child);
     *ctx.dest.lock().unwrap() = dest;
     *ctx.cert_dir.lock().unwrap() = cert_dir;
@@ -349,7 +358,52 @@ fn cmd_start(ctx: &Ctx, port: u16, dest: &str, cert_dir: &str) -> Result<(), Str
     Ok(())
 }
 
+/// Pid file for the child `fileserver`, so a previous instance that was killed
+/// without its close handler (e.g. `kill <app>` / crash) does not leave an orphan
+/// holding port 44790 and block the next launch.
+fn pid_path() -> PathBuf {
+    log_path().with_file_name("server.pid")
+}
+
+fn kill_stale_server() {
+    let path = pid_path();
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let Ok(pid) = text.trim().parse::<u32>() else {
+        let _ = std::fs::remove_file(&path);
+        return;
+    };
+    // Only kill it if it is alive and is a fileserver (never touch an unrelated pid
+    // that reused the number).
+    let ps = Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "comm="])
+        .output();
+    let comm = ps
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    if comm.contains("fileserver") {
+        let _ = Command::new("kill").args(["-TERM", &pid.to_string()]).status();
+        for _ in 0..25 {
+            std::thread::sleep(Duration::from_millis(100));
+            let alive = Command::new("ps")
+                .args(["-p", &pid.to_string(), "-o", "pid="])
+                .output()
+                .map(|o| !String::from_utf8_lossy(&o.stdout).trim().is_empty())
+                .unwrap_or(false);
+            if !alive {
+                break;
+            }
+        }
+    }
+    let _ = std::fs::remove_file(&path);
+}
+
 fn stop_locked(ctx: &Ctx) {
+    if ctx.child.lock().unwrap().is_none() {
+        return;
+    }
+    let _ = std::fs::remove_file(pid_path());
     if let Some(mut c) = ctx.child.lock().unwrap().take() {
         // Ask politely first (SIGTERM) so a file being finalized can complete, then force-kill.
         let pid = c.id().to_string();
