@@ -652,6 +652,41 @@ impl FaceStore {
         Ok(true)
     }
 
+    /// Drop every stored face (with its embeddings) for one image hash and remove
+    /// the hash's faces from the named people's reference embeddings.
+    pub fn remove_hash(&mut self, hash: &str) -> Result<bool, String> {
+        let Some(rec) = self.faces.remove(hash) else {
+            return Ok(false);
+        };
+        // Untagging is what keeps people.json from keeping reference embeddings of
+        // a face the user deleted.
+        let mut people_changed = false;
+        for f in &rec.faces {
+            if let Some(tag) = f.tag.as_deref() {
+                if let Some(p) = self
+                    .people
+                    .iter_mut()
+                    .find(|p| p.name.eq_ignore_ascii_case(tag))
+                {
+                    if let Some(pos) = p.embeds.iter().position(|e| cosine(e, &f.emb) > 0.999) {
+                        p.embeds.remove(pos);
+                        people_changed = true;
+                    }
+                }
+            }
+        }
+        let before = self.people.len();
+        self.people.retain(|p| !p.embeds.is_empty());
+        if before != self.people.len() {
+            people_changed = true;
+        }
+        self.rewrite_faces()?;
+        if people_changed {
+            self.save_people().map_err(|e| e.to_string())?;
+        }
+        Ok(true)
+    }
+
     fn rewrite_faces(&self) -> Result<(), String> {
         use std::io::Write;
         if let Some(dir) = self.faces_path.parent() {
@@ -753,6 +788,36 @@ mod tests {
         assert!(st3.people().is_empty());
         let f2c = st3.get("h2").unwrap().faces[0].clone();
         assert_eq!(st3.label_for(&f2c), None);
+    }
+
+    #[test]
+    fn remove_hash_drops_faces_and_person_references() {
+        let d = tempfile::tempdir().unwrap();
+        let mut st = FaceStore::open(d.path());
+        let e1 = unit(vec![1.0, 0.0, 0.0, 0.0]);
+        st.set_faces(
+            "h1",
+            FACE_MODEL_ID,
+            vec![RawFace {
+                bbox: [0.0, 0.0, 10.0, 10.0],
+                score: 0.9,
+                emb: e1.clone(),
+            }],
+        )
+        .unwrap();
+        st.tag_face("h1", 0, "Anuj").unwrap();
+        assert_eq!(st.people().len(), 1);
+        assert!(st.remove_hash("h1").unwrap());
+        assert!(st.get("h1").is_none());
+        assert!(
+            st.people().is_empty(),
+            "reference embedding must go with the face"
+        );
+        assert!(!st.remove_hash("h1").unwrap());
+        // Persisted: reopened store has neither the faces nor the person.
+        let st2 = FaceStore::open(d.path());
+        assert!(st2.get("h1").is_none());
+        assert!(st2.people().is_empty());
     }
 
     #[test]

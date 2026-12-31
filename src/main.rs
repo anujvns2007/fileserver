@@ -210,14 +210,19 @@ async fn main() -> anyhow::Result<()> {
     let app = router(state);
 
     // Bin retention: purge expired bin items periodically (30-day retention).
+    // Purged items are gone for good, so drop their embeddings/faces too.
     {
         let purge_store = store.clone();
+        let purge_search = search.clone();
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
-                let n = purge_store.purge_expired();
-                if n > 0 {
-                    tracing::info!("bin: purged {} expired item(s)", n);
+                let hashes = purge_store.purge_expired();
+                if !hashes.is_empty() {
+                    if let Some(e) = &purge_search {
+                        e.forget_hashes(&hashes);
+                    }
+                    tracing::info!("bin: purged {} expired item(s)", hashes.len());
                 }
             }
         });

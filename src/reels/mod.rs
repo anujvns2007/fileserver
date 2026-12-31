@@ -839,7 +839,7 @@ mod tests {
             .into_iter()
             .find(|e| e.name == "p0.jpg")
             .unwrap();
-        assert!(store.delete_file(&slug, &first.stored_as));
+        assert!(store.delete_file(&slug, &first.stored_as).is_some());
         assert_eq!(eng.generate_once(&today), 1);
         let r = eng.reels_store().get(&format!("{today}-day")).unwrap();
         assert_eq!(r.items.len(), 4);
@@ -1123,7 +1123,7 @@ mod tests {
         let slug = _store.devices_snapshot()[0].slug.clone();
         for e in _store.list(&slug) {
             if matches!(e.name.as_str(), "p4.jpg" | "p5.jpg" | "p6.jpg" | "p7.jpg") {
-                assert!(_store.delete_file(&slug, &e.stored_as));
+                assert!(_store.delete_file(&slug, &e.stored_as).is_some());
             }
         }
         assert_eq!(eng.generate_once(&today), 1);
