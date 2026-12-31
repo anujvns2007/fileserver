@@ -328,7 +328,11 @@ Endpoints (all JSON envelope `{ok,…}` like existing handlers):
 
 `kind` takes the existing UI keys `all|photos|videos|documents|audio` (audio
 files get their own `audio` key; `documents` keeps today's behaviour and includes
-audio except when `audio` is requested; an unknown or empty `kind` = `all`). The
+audio except when `audio` is requested; an unknown or empty `kind` = `all`).
+Both `kind` and `device` accept comma-separated multi-select lists
+(`kind=photos,documents`, `device=anuj,priya`); a file matches when any listed
+value matches. The phone and desktop Files tabs expose these as multi-select
+dropdowns (All types / Photos / Videos / Documents and All users / each user). The
 filter is applied at the result-join step from `FileEntry.category`/MIME, not at
 chunk level.
 

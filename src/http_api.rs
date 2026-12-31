@@ -2138,9 +2138,19 @@ fn search_filters(
         .unwrap_or_default();
     let want_all = q.get("all").map(|v| v == "1").unwrap_or(false);
     let device = q.get("device").cloned().unwrap_or_default();
+    // kind/device accept comma-separated multi-select values (e.g. photos,documents).
+    let kinds: Vec<String> = q
+        .get("kind")
+        .map(|s| {
+            s.split(',')
+                .map(|k| k.trim().to_lowercase())
+                .filter(|k| !k.is_empty() && k != "all")
+                .collect()
+        })
+        .unwrap_or_default();
     let mut f = crate::search::rank::Filters {
-        device: None,
-        kind: q.get("kind").cloned(),
+        devices: Vec::new(),
+        kinds,
         visible: crate::search::visible_hashes(st.store()),
     };
     let logged_in = auth_slug(req, depot).is_some();
@@ -2148,10 +2158,20 @@ fn search_filters(
         return Err((StatusCode::UNAUTHORIZED, "login required".into()));
     }
     // Fully shared library: search spans every account unless a device is named.
-    if !device.is_empty() {
-        match st.store().slug_for_device(&device) {
-            Some(slug) => f.device = Some(slug),
-            None => return Err((StatusCode::BAD_REQUEST, "unknown device".into())),
+    if !device.trim().is_empty() {
+        for part in device.split(',') {
+            let name = part.trim();
+            if name.is_empty() {
+                continue;
+            }
+            match st.store().slug_for_device(name) {
+                Some(slug) => {
+                    if !f.devices.contains(&slug) {
+                        f.devices.push(slug);
+                    }
+                }
+                None => return Err((StatusCode::BAD_REQUEST, "unknown device".into())),
+            }
         }
     } else if !logged_in && !want_all {
         return Err((StatusCode::BAD_REQUEST, "missing device".into()));

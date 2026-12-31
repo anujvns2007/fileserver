@@ -347,6 +347,58 @@ async fn search_kind_filter_and_bin_exclusion() {
     );
 }
 
+#[tokio::test]
+async fn search_multi_select_kind_and_device_filters() {
+    let s = start_server().await;
+    register(s.port, "u3a").await;
+    register(s.port, "u3b").await;
+    upload(
+        s.port,
+        "u3a",
+        "beach_photo.jpg",
+        "image/jpeg",
+        b"notreallyjpeg",
+    )
+    .await;
+    upload(
+        s.port,
+        "u3b",
+        "beach_notes.pdf",
+        "application/pdf",
+        b"beach",
+    )
+    .await;
+    wait_indexed(s.port).await;
+    let q = |path: &str| {
+        let p = path.to_string();
+        async move {
+            let (_, v) = req(s.port, Method::GET, &p, vec![], vec![]).await;
+            v
+        }
+    };
+    // Multi-kind: photos + documents returns both files, not an unrelated kind.
+    let v = q("/api/search?q=beach&device=u3a&kind=photos,documents").await;
+    assert_eq!(v["results"].as_array().unwrap().len(), 1, "{v}");
+    let v = q("/api/search?q=beach&device=u3a,u3b&kind=photos,documents").await;
+    assert_eq!(v["results"].as_array().unwrap().len(), 2, "{v}");
+    // Multi-device: both users' files appear when both are selected.
+    let v = q("/api/search?q=beach&device=u3a,u3b").await;
+    assert_eq!(v["results"].as_array().unwrap().len(), 2, "{v}");
+    // Single device still restricts to one owner.
+    let v = q("/api/search?q=beach&device=u3b").await;
+    assert_eq!(v["results"].as_array().unwrap().len(), 1, "{v}");
+    // Unknown device in a multi-select list is rejected.
+    let (code, _) = req(
+        s.port,
+        Method::GET,
+        "/api/search?q=beach&device=u3a,nosuchuser",
+        vec![],
+        vec![],
+    )
+    .await;
+    assert_eq!(code, 400);
+}
+
 fn tiny_wav(samples: &[i16]) -> Vec<u8> {
     let data_len = (samples.len() * 2) as u32;
     let mut wav = Vec::new();

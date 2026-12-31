@@ -1188,10 +1188,13 @@ impl SearchEngine {
             if !filters.visible.contains_key(&rec.hash) {
                 continue;
             }
-            if let Some(dev) = &filters.device {
-                if filters.visible.get(&rec.hash) != Some(dev) {
-                    continue;
-                }
+            if !filters.devices.is_empty()
+                && !filters
+                    .devices
+                    .iter()
+                    .any(|d| filters.visible.get(&rec.hash) == Some(d))
+            {
+                continue;
             }
             for f in &rec.faces {
                 if let Some((label, recognized)) = fs.label_for(f) {
@@ -1207,6 +1210,14 @@ impl SearchEngine {
         for (hash, score, label, recognized) in hits.into_iter().take(limit) {
             let (name_f, stored_as, device, category, mime, size, received) = self.lookup(&hash);
             if name_f.is_empty() && stored_as.is_empty() {
+                continue;
+            }
+            if !filters.kinds.is_empty()
+                && !filters
+                    .kinds
+                    .iter()
+                    .any(|k| rank::kind_matches(k, &category, &mime, &name_f))
+            {
                 continue;
             }
             out.push(serde_json::json!({

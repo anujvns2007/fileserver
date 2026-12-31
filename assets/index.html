@@ -393,11 +393,22 @@
   .snippet { font-size: 12px; color: var(--muted); margin-top: 2px; overflow-wrap: anywhere; }
   .librow input[type=search] { flex: 1; min-width: 0; background: var(--field); padding: 9px 12px; border: 1.5px solid var(--field-border); border-radius: 10px; font: inherit; font-size: 13px; background: var(--card); color: var(--ink); min-height: 40px; }
   .librow select { background: var(--field); padding: 9px 8px; border: 1.5px solid var(--field-border); border-radius: 10px; font: inherit; font-size: 12px; background: var(--card); color: var(--ink); min-height: 40px; }
-  .mfilters { display: flex; gap: 6px; overflow-x: auto; padding: 2px 0 6px; scrollbar-width: none; }
-  .mfilters::-webkit-scrollbar { display: none; }
-  .mchip { flex: none; border: 1.5px solid var(--line); background: var(--field); border-radius: 999px; padding: 7px 11px; font-size: 12px; font-weight: 650; color: var(--muted); min-height: 34px; display: inline-flex; align-items: center; gap: 5px; }
-  .mchip.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
-  .mchip .cnt { font-size: 11px; opacity: .75; font-variant-numeric: tabular-nums; }
+  .mfilters { display: flex; gap: 8px; flex-wrap: wrap; padding: 0; }
+  .msel { position: relative; flex: 1 1 0; min-width: 0; max-width: 220px; }
+  .msel-btn { width: 100%; display: inline-flex; align-items: center; justify-content: space-between; gap: 6px; border: 1.5px solid var(--line); background: var(--field); border-radius: 12px; padding: 0 12px; min-height: 40px; font: inherit; font-size: 13px; font-weight: 650; color: var(--ink); cursor: pointer; }
+  .msel-btn.on { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+  .msel-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .msel-btn .msel-lbl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .msel-btn .caret { font-size: 11px; opacity: .7; flex: none; }
+  .msel-pop { position: absolute; top: calc(100% + 6px); left: 0; z-index: 40; min-width: 220px; max-width: min(300px, 80vw); background: var(--card); border: 1.5px solid var(--line); border-radius: 14px; box-shadow: var(--shadow-lg); padding: 6px; display: flex; flex-direction: column; gap: 2px; }
+  .msel-pop[hidden] { display: none; }
+  .msel-opt { display: flex; align-items: center; gap: 10px; width: 100%; border: 0; background: transparent; color: var(--ink); font: inherit; font-size: 13px; font-weight: 600; padding: 0 10px; border-radius: 9px; text-align: left; min-height: 40px; cursor: pointer; }
+  .msel-opt:hover { background: var(--accent-soft); }
+  .msel-opt.all { border-bottom: 1px solid var(--line); border-radius: 9px 9px 0 0; margin-bottom: 4px; }
+  .msel-opt .box { width: 18px; height: 18px; border-radius: 5px; border: 1.5px solid var(--line); display: inline-grid; place-items: center; font-size: 12px; font-weight: 800; color: var(--on-accent); flex: none; }
+  .msel-opt[aria-selected="true"] .box { background: var(--accent); border-color: var(--accent); }
+  .msel-opt .lbl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .msel-opt .cnt { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
 
   .uploadcard { display: flex; flex-direction: column; gap: 10px; padding: 0; }
   .tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
@@ -635,8 +646,10 @@
       </div>
       <button class="iconbtn" id="refreshBtn" aria-label="Refresh" title="Refresh">↻</button>
     </div>
-    <div class="mfilters" id="mKindFilters"></div>
-    <div class="mfilters" id="mUserFilters"></div>
+    <div class="mfilters" id="mFilters">
+      <div class="msel" id="mKindSel"><button class="msel-btn" type="button" aria-haspopup="listbox" aria-expanded="false"><span class="msel-lbl">All types</span><span class="caret" aria-hidden="true">▾</span></button><div class="msel-pop" role="listbox" aria-label="File types" hidden></div></div>
+      <div class="msel" id="mUserSel"><button class="msel-btn" type="button" aria-haspopup="listbox" aria-expanded="false"><span class="msel-lbl">All users</span><span class="caret" aria-hidden="true">▾</span></button><div class="msel-pop" role="listbox" aria-label="Users" hidden></div></div>
+    </div>
     <div class="librow" id="libTools">
       <input type="search" id="mSearch" placeholder="Search by meaning or voice…" aria-label="Search files">
       <button class="iconbtn" id="mMicBtn" type="button" aria-label="Voice search" title="Voice search">🎤</button>
@@ -2063,8 +2076,8 @@
   }
 
   let filesTab = "files";
-  let mKind = "all";
-  let mUser = "all";
+  const mKinds = new Set();   // empty = all types
+  const mUsers = new Set();   // empty = all users
   let mQuery = "";
   let mSort = "newest";
   let mShown = 100;
@@ -2080,6 +2093,67 @@
     $("mSelectBtn").classList.toggle("on", selectMode);
   }
   function exitSelect() { selectMode = false; selected.clear(); updateBulkBar(); }
+  // ----- multi-select dropdowns (types + users) -----
+  function mselSummary(sel, options, label) {
+    if (!sel.size) return `All ${label}`;
+    const first = options.find((o) => sel.has(o.key));
+    const name = first ? first.label : [...sel][0];
+    return sel.size === 1 ? name : `${name} +${sel.size - 1}`;
+  }
+  function mselRender(root, { label, options, selected, onChange }) {
+    const btn = root.querySelector(".msel-btn");
+    const pop = root.querySelector(".msel-pop");
+    if (!btn || !pop) return;
+    const sum = mselSummary(selected, options, label);
+    btn.querySelector(".msel-lbl").textContent = sum;
+    btn.title = `${label}: ${sum}`;
+    btn.classList.toggle("on", selected.size > 0);
+    btn.setAttribute("aria-label", `${label}: ${sum}`);
+    pop.innerHTML = "";
+    const addOpt = (key, text, count, isAll) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "msel-opt" + (isAll ? " all" : "");
+      b.setAttribute("role", "option");
+      const on = isAll ? selected.size === 0 : selected.has(key);
+      b.setAttribute("aria-selected", on ? "true" : "false");
+      const box = document.createElement("span"); box.className = "box"; box.setAttribute("aria-hidden", "true"); box.textContent = on ? "✓" : "";
+      const lbl = document.createElement("span"); lbl.className = "lbl"; lbl.textContent = text;
+      b.append(box, lbl);
+      if (count != null) { const c = document.createElement("span"); c.className = "cnt"; c.textContent = String(count); b.appendChild(c); }
+      b.onclick = (ev) => {
+        ev.stopPropagation();
+        if (isAll) selected.clear();
+        else if (selected.has(key)) selected.delete(key);
+        else selected.add(key);
+        onChange();
+      };
+      pop.appendChild(b);
+    };
+    addOpt("", `All ${label}`, null, true);
+    for (const o of options) addOpt(o.key, o.label, o.count, false);
+  }
+  function mselWire(root) {
+    const btn = root.querySelector(".msel-btn");
+    const pop = root.querySelector(".msel-pop");
+    btn.onclick = (ev) => {
+      ev.stopPropagation();
+      const open = pop.hidden;
+      closeMsels();
+      pop.hidden = !open;
+      btn.setAttribute("aria-expanded", open ? "true" : "false");
+    };
+    pop.onclick = (ev) => ev.stopPropagation();
+  }
+  function closeMsels() {
+    document.querySelectorAll(".msel-pop").forEach((p) => { p.hidden = true; });
+    document.querySelectorAll(".msel-btn").forEach((b) => b.setAttribute("aria-expanded", "false"));
+  }
+  document.addEventListener("click", closeMsels);
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeMsels(); });
+  mselWire($("mKindSel"));
+  mselWire($("mUserSel"));
+
   const M_KINDS = [
     { key: "all", label: "All", match: () => true },
     { key: "photos", label: "Photos", match: (n) => isViewImg(n) },
@@ -2193,7 +2267,8 @@
   let mSearchSeq = 0;
   let mSearchTimer = null;
   function semanticsOn() { return mSearchResults !== null; }
-  function mSearchKindParam() { return mKind || "all"; }
+  function mSearchKindParam() { return mKinds.size ? [...mKinds].join(",") : "all"; }
+  function mUserFilterRows(rows) { return mUsers.size ? rows.filter((it) => mUsers.has(it.device)) : rows; }
   async function runSearch(query) {
     const q = (query || "").trim();
     const seq = ++mSearchSeq;
@@ -2208,8 +2283,7 @@
       mSearchResults = j.results || [];
       mSearchMode = j.mode || "";
       mSearchMissing = j.models_missing || [];
-      let rows = mSearchResults;
-      if (mUser !== "all") rows = rows.filter((it) => it.device === mUser);
+      const rows = mUserFilterRows(mSearchResults);
       const n = rows.length;
       let hint = n + (n === 1 ? " result" : " results");
       if (mSearchMode === "filename") hint += " · file name only";
@@ -2308,7 +2382,8 @@
     return out;
   }
   function mMicVoiceUrl(finalChunk) {
-    return `/api/search/voice/stream?id=${encodeURIComponent(mMic.sid)}&kind=${encodeURIComponent(mSearchKindParam())}${finalChunk ? "&final=1" : ""}`;
+    const scope = mUsers.size ? "&device=" + encodeURIComponent([...mUsers].join(",")) : "";
+    return `/api/search/voice/stream?id=${encodeURIComponent(mMic.sid)}${scope}&kind=${encodeURIComponent(mSearchKindParam())}${finalChunk ? "&final=1" : ""}`;
   }
   function mVoiceLiveShow(committed, text) {
     const box = $("mVoiceLive");
@@ -2356,8 +2431,7 @@
         mSearchResults = j.results || [];
         mSearchMode = j.mode || "";
         mSearchMissing = j.models_missing || [];
-        let rows = mSearchResults;
-        if (mUser !== "all") rows = rows.filter((it) => it.device === mUser);
+        const rows = mUserFilterRows(mSearchResults);
         $("mSearchHint").textContent = "“" + tr + "” · " + rows.length + (rows.length === 1 ? " result" : " results");
         renderSearchResults(rows);
       } catch (e) {
@@ -2434,10 +2508,20 @@
   $("mMicBtn").onclick = () => { if (mMic.state === "listening") stopMMic(true); else if (mMic.state === "idle") startMMic(); };
   renderMMic();
 
+  function renderMFilters(allItems) {
+    const kindOpts = M_KINDS.filter((k) => k.key !== "all").map((k) => ({ key: k.key, label: k.label, count: allItems.filter((it) => k.match(it.name)).length }));
+    const users = [...new Set(allItems.map((it) => it.device))].sort();
+    const kindMatch = (it) => !mKinds.size || [...mKinds].some((k) => { const d = M_KINDS.find((x) => x.key === k); return d ? d.match(it.name) : true; });
+    const userCounts = {};
+    for (const it of allItems) if (kindMatch(it)) userCounts[it.device] = (userCounts[it.device] || 0) + 1;
+    for (const u of [...mUsers]) if (!users.includes(u)) mUsers.delete(u);
+    const rerun = () => { mShown = 100; refreshFiles(); };
+    mselRender($("mKindSel"), { label: "types", options: kindOpts, selected: mKinds, onChange: rerun });
+    mselRender($("mUserSel"), { label: "users", options: users.map((u) => ({ key: u, label: u, count: userCounts[u] || 0 })), selected: mUsers, onChange: rerun });
+  }
   async function refreshFiles() {
     if (filesTab === "dupes") { return refreshDuplicates(); }
     if (filesTab === "bin") { return refreshBin(); }
-    if (mQuery.trim()) { return runSearch(mQuery); }
     mSearchResults = null;
     const box = $("files");
     refreshBinBadge();
@@ -2451,48 +2535,22 @@
       const r = await fetch("/api/files?all=1&_=" + Date.now(), { cache: "no-store", headers: authHeaders() });
       const j = await r.json();
       if (!j.ok) throw new Error(j.error || "error");
-      let items = j.items || [];
-      // kind filter
-      const kind = M_KINDS.find((k) => k.key === mKind) || M_KINDS[0];
-      items = items.filter((it) => kind.match(it.name));
-      // user filter (accounts that actually have files of this kind)
-      const users = [...new Set(items.map((it) => it.device))].sort();
-      if (mUser !== "all" && !users.includes(mUser)) mUser = "all";
-      // counts for kind chips (over all users) — compute before per-user filter
       const allItems = j.items || [];
-      const kf = $("mKindFilters");
-      kf.innerHTML = "";
-      for (const k of M_KINDS) {
-        const n = allItems.filter((it) => k.match(it.name)).length;
-        const b = document.createElement("button");
-        b.className = "mchip" + (mKind === k.key ? " on" : "");
-        b.innerHTML = `${k.label} <span class="cnt">${n}</span>`;
-        b.onclick = () => { mKind = k.key; refreshFiles(); };
-        kf.appendChild(b);
-      }
-      const uf = $("mUserFilters");
-      uf.innerHTML = "";
-      const userBase = kind.key === "all" ? allItems : allItems.filter((it) => kind.match(it.name));
-      const userCounts = {};
-      for (const it of userBase) userCounts[it.device] = (userCounts[it.device] || 0) + 1;
-      const userList = Object.keys(userCounts).sort();
-      for (const u of ["all", ...userList]) {
-        const b = document.createElement("button");
-        b.className = "mchip" + (mUser === u ? " on" : "");
-        b.textContent = u === "all" ? `All users (${userBase.length})` : `${u} (${userCounts[u]})`;
-        b.onclick = () => { mUser = u; refreshFiles(); };
-        uf.appendChild(b);
-      }
-      if (mUser !== "all") items = items.filter((it) => it.device === mUser);
+      renderMFilters(allItems);
+      if (mQuery.trim()) { return runSearch(mQuery); }
+      // kind filter: any selected type matches
+      const kindMatch = (it) => !mKinds.size || [...mKinds].some((k) => { const d = M_KINDS.find((x) => x.key === k); return d ? d.match(it.name) : true; });
+      let items = allItems.filter(kindMatch);
+      if (mUsers.size) items = items.filter((it) => mUsers.has(it.device));
       const q = mQuery.trim().toLowerCase();
       if (q) items = items.filter((it) => (it.name || "").toLowerCase().includes(q) || (it.device || "").toLowerCase().includes(q));
       const rk = (it) => it.received || "";
       items = items.slice().sort((a, b) => mSort === "name" ? (a.name || "").localeCompare(b.name || "") : mSort === "largest" ? (b.size || 0) - (a.size || 0) : mSort === "oldest" ? rk(a).localeCompare(rk(b)) : rk(b).localeCompare(rk(a)));
       if (!items.length) {
-        const filtered = !!(q || mKind !== "all" || mUser !== "all");
+        const filtered = !!(q || mKinds.size || mUsers.size);
         box.innerHTML = `<div class="empty">${allItems.length && filtered ? 'No files match. <button class="linkbtn" id="clearFilters">Clear filters</button>' : "Nothing received yet — pick a source above."}</div>`;
         const cf = $("clearFilters");
-        if (cf) cf.onclick = () => { mQuery = ""; $("mSearch").value = ""; mKind = "all"; mUser = "all"; exitSelect(); refreshFiles(); };
+        if (cf) cf.onclick = () => { mQuery = ""; $("mSearch").value = ""; mKinds.clear(); mUsers.clear(); exitSelect(); refreshFiles(); };
         updateBulkBar();
         return;
       }
@@ -2598,7 +2656,7 @@
     mQuery = $("mSearch").value; mShown = 100;
     clearTimeout(mSearchTimer);
     if (filesTab === "files") {
-      mSearchTimer = setTimeout(() => { if (mQuery.trim()) runSearch(mQuery); else refreshFiles(); }, 300);
+      mSearchTimer = setTimeout(() => { refreshFiles(); }, 300);
     } else refreshFiles();
   });
   $("mSort").addEventListener("change", () => { mSort = $("mSort").value; mShown = 100; refreshFiles(); });

@@ -18,10 +18,10 @@ pub struct Candidate {
 
 #[derive(Debug, Clone, Default)]
 pub struct Filters {
-    /// Account slug filter (None = all accounts).
-    pub device: Option<String>,
-    /// all|photos|videos|documents|audio
-    pub kind: Option<String>,
+    /// Account slug filter (empty = all accounts, one entry per selected user).
+    pub devices: Vec<String>,
+    /// Selected kinds (empty = all): photos|videos|documents|audio; any match counts.
+    pub kinds: Vec<String>,
     /// Hashes visible to the caller (store list minus bin), keyed by hash -> owner slug.
     pub visible: HashMap<String, String>,
 }
@@ -168,15 +168,22 @@ pub fn rank_candidates(
         if !filters.visible.contains_key(&c.hash) {
             continue;
         }
-        if let Some(dev) = &filters.device {
-            if filters.visible.get(&c.hash) != Some(dev) {
-                continue;
-            }
+        if !filters.devices.is_empty()
+            && !filters
+                .devices
+                .iter()
+                .any(|d| filters.visible.get(&c.hash) == Some(d))
+        {
+            continue;
         }
-        if let Some(k) = &filters.kind {
+        if !filters.kinds.is_empty() {
             // kind filter applied by caller-provided candidate.category/mime via title heuristic
             let mime = "";
-            if !kind_matches(k, &c.category, mime, &c.title) {
+            if !filters
+                .kinds
+                .iter()
+                .any(|k| kind_matches(k, &c.category, mime, &c.title))
+            {
                 continue;
             }
         }
@@ -246,15 +253,16 @@ pub fn filename_only(
             let Some(owner) = visible.get(hash) else {
                 return false;
             };
-            if let Some(dev) = &filters.device {
-                if owner != dev {
-                    return false;
-                }
+            if !filters.devices.is_empty() && !filters.devices.iter().any(|d| d == owner) {
+                return false;
             }
-            if let Some(k) = &filters.kind {
-                if !kind_matches(k, category, "", _title) {
-                    return false;
-                }
+            if !filters.kinds.is_empty()
+                && !filters
+                    .kinds
+                    .iter()
+                    .any(|k| kind_matches(k, category, "", _title))
+            {
+                return false;
             }
             _title.to_lowercase().contains(&q)
         })
@@ -358,7 +366,7 @@ mod tests {
         // audio kind filters to audio only
         f.visible.insert("h2".into(), "alice".into());
         f.visible.insert("h3".into(), "alice".into());
-        f.kind = Some("audio".into());
+        f.kinds = vec!["audio".into()];
         let (rows, _) = rank_candidates("beach", &cands_with_audio, None, &f, 30);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].hash, "h3");
@@ -404,11 +412,38 @@ mod tests {
         let cands = vec![c("h1", "beach.jpg", "", "image", None)];
         let mut f = Filters::default();
         f.visible = visible("h1"); // owner alice
-        f.device = Some("bob".into());
+        f.devices = vec!["bob".into()];
         let (rows, _) = rank_candidates("beach", &cands, None, &f, 30);
         assert!(rows.is_empty());
-        f.device = Some("alice".into());
+        f.devices = vec!["alice".into()];
         let (rows, _) = rank_candidates("beach", &cands, None, &f, 30);
         assert_eq!(rows.len(), 1);
+    }
+
+    #[test]
+    fn multi_select_kind_and_device_filters() {
+        let mut jpg = c("h1", "beach.jpg", "", "image", None);
+        jpg.category = "photo".into();
+        let mut doc = c("h2", "beach.pdf", "", "text", None);
+        doc.category = "document".into();
+        let mp4 = c("h3", "beach.mp4", "", "video", None);
+        let cands = vec![jpg, doc, mp4];
+        let mut f = Filters::default();
+        f.visible.insert("h1".into(), "alice".into());
+        f.visible.insert("h2".into(), "bob".into());
+        f.visible.insert("h3".into(), "carol".into());
+        // Multiple kinds: photos + documents match jpg and pdf, not the video.
+        f.kinds = vec!["photos".into(), "documents".into()];
+        let (rows, _) = rank_candidates("beach", &cands, None, &f, 30);
+        let mut got: Vec<String> = rows.iter().map(|r| r.hash.clone()).collect();
+        got.sort();
+        assert_eq!(got, vec!["h1", "h2"]);
+        // Multiple users: alice + bob match both, carol is excluded.
+        f.kinds.clear();
+        f.devices = vec!["alice".into(), "bob".into()];
+        let (rows, _) = rank_candidates("beach", &cands, None, &f, 30);
+        let mut got: Vec<String> = rows.iter().map(|r| r.hash.clone()).collect();
+        got.sort();
+        assert_eq!(got, vec!["h1", "h2"]);
     }
 }
