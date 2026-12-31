@@ -160,6 +160,30 @@ fn device_from<'a>(
     Err((StatusCode::UNAUTHORIZED, "login required"))
 }
 
+/// Resolve the account for a READ (download/view): any logged-in user or the
+/// loopback desktop may read any account in the fully shared library.
+fn readable_account<'a>(
+    req: &'a Request,
+    depot: &'a Depot,
+) -> Result<(String, &'a Store), (StatusCode, &'static str)> {
+    let st = state(depot);
+    let logged_in = auth_slug(req, depot);
+    if logged_in.is_none() && !is_loopback(req) {
+        return Err((StatusCode::UNAUTHORIZED, "login required"));
+    }
+    let want = q_or_header(req, "device", "x-device");
+    if want.is_empty() {
+        return match logged_in {
+            Some(slug) => Ok((slug, st.store())),
+            None => Err((StatusCode::BAD_REQUEST, "missing device")),
+        };
+    }
+    match st.store().slug_for_device(&want) {
+        Some(s) => Ok((s, st.store())),
+        None => Err((StatusCode::BAD_REQUEST, "unknown device")),
+    }
+}
+
 /// Standard error response for `device_from` failures.
 fn auth_err(res: &mut Response, e: (StatusCode, &'static str)) {
     json_resp(
@@ -176,14 +200,7 @@ fn bin_allowed(
     id: &str,
 ) -> Result<Option<String>, (StatusCode, &'static str)> {
     let st = state(depot);
-    if let Some(slug) = auth_slug(req, depot) {
-        return match st.store().bin_owner(id) {
-            Some(owner) if owner == slug => Ok(Some(slug)),
-            Some(_) => Err((StatusCode::FORBIDDEN, "forbidden")),
-            None => Ok(None),
-        };
-    }
-    if is_loopback(req) {
+    if auth_slug(req, depot).is_some() || is_loopback(req) {
         return Ok(st.store().bin_owner(id));
     }
     Err((StatusCode::UNAUTHORIZED, "login required"))
@@ -928,12 +945,10 @@ async fn files_handler(req: &mut Request, depot: &mut Depot, res: &mut Response)
         .map(|q| q.split('&').any(|kv| kv == "all=1"))
         .unwrap_or(false);
     if want_all {
-        if !is_loopback(req) {
-            return json_resp(
-                res,
-                StatusCode::FORBIDDEN,
-                json!({"ok": false, "error": "all accounts is localhost only"}),
-            );
+        // Fully shared family library: any logged-in user can browse every
+        // account's files (the desktop loopback needs no token).
+        if !is_loopback(req) && auth_slug(req, depot).is_none() {
+            return auth_err(res, (StatusCode::UNAUTHORIZED, "login required"));
         }
         let st = state(depot);
         let mut items: Vec<Value> = Vec::new();
@@ -1008,7 +1023,8 @@ async fn download_handler(req: &mut Request, depot: &mut Depot, res: &mut Respon
             )
         }
     };
-    let (slug, store) = match device_from(req, depot) {
+    // Fully shared library: reading any account's file allowed when logged in.
+    let (slug, store) = match readable_account(req, depot) {
         Ok(x) => x,
         Err(e) => return auth_err(res, e),
     };
@@ -1119,9 +1135,7 @@ fn notify_indexed(st: &AppState, slug: &str, r: &crate::store::RecordResult) {
 #[handler]
 async fn duplicates_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let st = state(depot);
-    let groups = if let Some(slug) = auth_slug(req, depot) {
-        st.store().duplicates_for(&slug)
-    } else if is_loopback(req) {
+    let groups = if auth_slug(req, depot).is_some() || is_loopback(req) {
         st.store().duplicates()
     } else {
         return json_resp(
@@ -1490,10 +1504,8 @@ async fn bin_preview_handler(req: &mut Request, depot: &mut Depot, res: &mut Res
 #[handler]
 async fn bin_list_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let st = state(depot);
-    let items = if let Some(slug) = auth_slug(req, depot) {
-        st.store().bin_list(Some(&slug))
-    } else if is_loopback(req) {
-        // Desktop shell: optional ?device=<slug> filter, otherwise everything.
+    let items = if auth_slug(req, depot).is_some() || is_loopback(req) {
+        // Fully shared library: everyone sees the whole bin; optional ?device= filter.
         let dev = q_or_header(req, "device", "x-device");
         let slug = if dev.is_empty() {
             None
@@ -1557,8 +1569,9 @@ async fn bin_purge_handler(req: &mut Request, depot: &mut Depot, res: &mut Respo
 
 #[handler]
 async fn bin_bulk_delete_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
-    let (slug, _store) = match device_from(req, depot) {
-        Ok(x) => x,
+    // Fully shared library: any logged-in user may move files of any account to Bin.
+    let slug = match readable_account(req, depot) {
+        Ok((s, _)) => s,
         Err(e) => return auth_err(res, e),
     };
     let body = req
@@ -1594,15 +1607,9 @@ async fn bin_bulk_delete_handler(req: &mut Request, depot: &mut Depot, res: &mut
 
 #[handler]
 async fn delete_file_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
-    if !is_loopback(req) {
-        return json_resp(
-            res,
-            StatusCode::FORBIDDEN,
-            json!({"ok": false, "error": "localhost only"}),
-        );
-    }
     let name = urlencoding_decode(&req.param::<String>("name").unwrap_or_default());
-    let (slug, _store) = match device_from(req, depot) {
+    // Fully shared library: any logged-in user may delete any account's file.
+    let (slug, _store) = match readable_account(req, depot) {
         Ok(x) => x,
         Err(e) => return auth_err(res, e),
     };
@@ -2131,21 +2138,18 @@ fn search_filters(
         kind: q.get("kind").cloned(),
         visible: crate::search::visible_hashes(st.store()),
     };
-    if let Some(slug) = auth_slug(req, depot) {
-        f.device = Some(slug);
-        return Ok(f);
-    }
-    if !is_loopback(req) {
+    let logged_in = auth_slug(req, depot).is_some();
+    if !logged_in && !is_loopback(req) {
         return Err((StatusCode::UNAUTHORIZED, "login required".into()));
     }
-    if !want_all {
-        if device.is_empty() {
-            return Err((StatusCode::BAD_REQUEST, "missing device".into()));
-        }
+    // Fully shared library: search spans every account unless a device is named.
+    if !device.is_empty() {
         match st.store().slug_for_device(&device) {
             Some(slug) => f.device = Some(slug),
             None => return Err((StatusCode::BAD_REQUEST, "unknown device".into())),
         }
+    } else if !logged_in && !want_all {
+        return Err((StatusCode::BAD_REQUEST, "missing device".into()));
     }
     Ok(f)
 }

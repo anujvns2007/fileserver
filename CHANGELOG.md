@@ -22,6 +22,9 @@ All notable changes to Photo Sync are documented here. Format follows
   passed on every call.
 
 ### Fixed
+- Phone Files tab shows the shared library again: logged-in users list, search,
+  view, duplicate-check and Bin across all accounts (`?all=1` is allowed for
+  authenticated users, not just loopback); bulk delete groups by the file's owner.
 - Photo viewer: zoomed photos scroll (mouse wheel, drag, touch, scrollbars) instead
   of the old pan-only transform that could not reach parts of a large image;
   plain wheel scrolls, Ctrl/⌘+wheel and pinch zoom around the pointer.

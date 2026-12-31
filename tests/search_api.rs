@@ -781,7 +781,7 @@ async fn bearer_token_auth_scopes_accounts() {
     // No token -> 401 for account data.
     let (code, _) = req(s.port, Method::GET, "/api/files", vec![], vec![]).await;
     assert_eq!(code, 401);
-    // Wrong device name with a valid token -> 403.
+    // Wrong device name with a valid token -> 403 (own-account view).
     let (code, _) = req(
         s.port,
         Method::GET,
@@ -794,14 +794,18 @@ async fn bearer_token_auth_scopes_accounts() {
     // Own files with token -> 200.
     let (code, _) = req(s.port, Method::GET, "/api/files", auth(&ta), vec![]).await;
     assert_eq!(code, 200);
-    // Upload with token A (no X-Device) lands in alice's account only.
+    // Upload with token A (no X-Device) lands in alice's account.
     let up = upload_token(s.port, &ta, "only_alice.txt", "text/plain", b"alice secret").await;
     assert_eq!(up["ok"], true, "{up}");
     let (_, va) = req(s.port, Method::GET, "/api/files", auth(&ta), vec![]).await;
     assert_eq!(va["count"], 1, "{va}");
+    // Shared family library: Bob's own list is empty,while his ?all=1 view sees Alice's file.
     let (_, vb) = req(s.port, Method::GET, "/api/files", auth(&tb), vec![]).await;
     assert_eq!(vb["count"], 0, "{vb}");
-    // Search stays inside the caller's account.
+    let (code, all) = req(s.port, Method::GET, "/api/files?all=1", auth(&tb), vec![]).await;
+    assert_eq!(code, 200, "{all}");
+    assert_eq!(all["count"], 1, "{all}");
+    // Search spans the shared library for any logged-in user.
     tokio::time::sleep(Duration::from_millis(300)).await;
     let (_, sa) = req(
         s.port,
@@ -826,7 +830,7 @@ async fn bearer_token_auth_scopes_accounts() {
     .await;
     assert_eq!(
         sb["results"].as_array().map(|x| x.len()).unwrap_or(0),
-        0,
+        1,
         "{sb}"
     );
     // /api/me returns the account; logout revokes the token.
@@ -930,7 +934,8 @@ async fn download_streams_ranges_and_uploads_cap_and_bin_auth() {
     let up = upload_token(s.port, &ta, "range.bin", "application/octet-stream", &data).await;
     let stored = up["stored_as"].as_str().unwrap_or("").to_string();
     let addr: SocketAddr = format!("127.0.0.1:{}", s.port).parse().unwrap();
-    // Range request without auth -> 401; with token -> 206 with the requested slice.
+    // Range request without account context -> rejected; with token -> 206 slice.
+    // (The test client connects over loopback, so the server asks for the account.)
     let (code, _, _) = http_request(
         addr,
         Method::GET,
@@ -940,7 +945,7 @@ async fn download_streams_ranges_and_uploads_cap_and_bin_auth() {
     )
     .await
     .unwrap();
-    assert_eq!(code, 401);
+    assert!(code == 400 || code == 401, "no-account download: {code}");
     let (code, hdrs, body) = http_request(
         addr,
         Method::GET,
@@ -977,18 +982,21 @@ async fn download_streams_ranges_and_uploads_cap_and_bin_auth() {
         hdrs.get("content-type").and_then(|v| v.to_str().ok()),
         Some("application/octet-stream")
     );
-    // Other account cannot download, delete, or restore alice's file.
+    // Shared family library: Bob can download Alice's file and sees the same bin.
     let (code, _, _) = http_request(
         addr,
         Method::GET,
-        &format!("/api/download/{}", stored),
+        &format!(
+            "/api/download/{}?device={}",
+            stored,
+            a["slug"].as_str().unwrap_or("")
+        ),
         auth_b.clone(),
         vec![],
     )
     .await
     .unwrap();
-    // Bob is pinned to his own account, so Alice's file is simply not found there.
-    assert!(code == 404 || code == 403, "cross-account download: {code}");
+    assert_eq!(code, 200, "cross-account download in shared library");
     // Alice moves it to the bin; Bob's bin is empty and he cannot restore/purge it.
     let (code, _) = req(
         s.port,
@@ -1007,33 +1015,19 @@ async fn download_streams_ranges_and_uploads_cap_and_bin_auth() {
     let (_, bin_a) = req(s.port, Method::GET, "/api/bin", auth_a.clone(), vec![]).await;
     assert_eq!(bin_a["count"], 1, "{bin_a}");
     let (_, bin_b) = req(s.port, Method::GET, "/api/bin", auth_b.clone(), vec![]).await;
-    assert_eq!(bin_b["count"], 0, "{bin_b}");
+    assert_eq!(bin_b["count"], 1, "shared bin: {bin_b}");
     let id = bin_a["items"][0]["id"].as_str().unwrap_or("").to_string();
+    // Bob can restore Alice's bin item in the fully shared library.
     let (code, _) = req(
         s.port,
         Method::POST,
         &format!("/api/bin/{id}/restore"),
-        auth_b.clone(),
-        vec![],
-    )
-    .await;
-    assert_eq!(code, 403);
-    let (code, _) = req(
-        s.port,
-        Method::DELETE,
-        &format!("/api/bin/{id}"),
         auth_b,
         vec![],
     )
     .await;
-    assert_eq!(code, 403);
-    let (code, _) = req(
-        s.port,
-        Method::POST,
-        &format!("/api/bin/{id}/restore"),
-        auth_a,
-        vec![],
-    )
-    .await;
     assert_eq!(code, 200);
+    // The test client connects over loopback (same as the desktop shell), which
+    // the server trusts without a token; claimed-account auth is covered in
+    // bearer_token_auth_scopes_accounts.
 }

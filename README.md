@@ -138,10 +138,14 @@ Settings).
 2. **Create account** (username + password) or log in. Every account has its own
    folder on the computer. Login returns a session token (sent as
    `Authorization: Bearer <token>`; the browser also gets an `HttpOnly` session
-   cookie). Requests without a session are rejected with 401 — the old
-   `X-Device` header alone no longer grants access. Log out (`POST /api/logout`)
-   revokes the token. The desktop shell talks to the server on loopback and needs
-   no token.
+   cookie). Requests without a session are rejected with 401 (unless they come
+   from loopback, which the desktop shell uses) — the old `X-Device` header alone
+   no longer grants access. Log out (`POST /api/logout`) revokes the token.
+   The library is **shared across accounts**: any logged-in user can browse,
+   search, view/download, duplicate-check and use the Bin for every account's
+   files (the phone Files tab shows "All users" by default); new uploads land in
+   the uploader's own folder. Use separate server instances if accounts must be
+   isolated.
 3. Pick a tile: **Photos & videos** (system photo picker on Android/iOS),
    **Files** (documents and any file), or **Folder** (whole folder, where the
    browser supports folder picking).
@@ -235,10 +239,11 @@ Example monthly cron:
   Endpoint URLs are used as given (`http://` or `https://`), including local
   ones.
 - **Auth**: login issues per-session bearer tokens (stored hashed in
-  `devices.json`, up to 16 per account) and an `HttpOnly` cookie; every account
-  route is pinned to the token's account, and the desktop's `?all=1` view is
-  loopback-only. There is no multi-admin role system, and `--http` sends the
-  password in clear text; use HTTPS on untrusted Wi-Fi.
+  `devices.json`, up to 16 per account) and an `HttpOnly` cookie. The library is
+  shared: logged-in users see and can modify every account's files (bin
+  restore/purge, delete); uploads go to the uploader's account. There is no
+  admin/user role split, and `--http` sends the password in clear text; use
+  HTTPS on untrusted Wi-Fi.
 
 ---
 

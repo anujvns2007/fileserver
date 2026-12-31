@@ -13,7 +13,7 @@ All routes are served by the same Salvo router (TCP + QUIC listeners and the opt
 | `POST` | `/api/login` | `{username, password}` → `{ok, slug, token, folder}` (+ `HttpOnly` cookie) |
 | `POST` | `/api/logout` | revoke the caller's session token / cookie |
 | `GET` | `/api/me` | current session account `{ok, slug, username, folder}` |
-| `GET` | `/api/files` | own account; loopback `?all=1` returns every account's files with `device` |
+| `GET` | `/api/files` | own account; `?all=1` (any logged-in user or loopback) returns every account's files with `device` |
 | `GET` | `/api/download/{stored_as}?device=&inline=1` | Range/206 streaming, correct MIME, inline or attachment |
 | `POST` | `/api/upload` | multipart fallback (Bearer token or loopback `X-Device`; fields `category`, `source`, `hash`; max 2 GB) |
 | `DELETE` | `/api/files/{stored_as}` | soft-delete to Bin (account must match the token; loopback may name any) |

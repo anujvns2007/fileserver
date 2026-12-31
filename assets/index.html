@@ -1726,7 +1726,7 @@
         saveLabel: "Save edited copy",
         library: async () => {
           try {
-            const r = await fetch("/api/files?_=" + Date.now(), { cache: "no-store", headers: authHeaders() });
+            const r = await fetch("/api/files?all=1&_=" + Date.now(), { cache: "no-store", headers: authHeaders() });
             const j = await r.json();
             return (j.items || []).filter((x) => isViewImg(x.name)).map((x) => ({ url: fileUrl(x, x.device || state.slug || state.device), name: x.name }));
           } catch (e) { return []; }
@@ -1910,7 +1910,7 @@
     if (!q) { mSearchResults = null; mSearchMode = ""; mSearchMissing = []; $("mSearchHint").textContent = ""; refreshFiles(); return; }
     $("mSearchHint").textContent = "Searching…";
     try {
-      const r = await fetch(`/api/search?q=${encodeURIComponent(q)}&kind=${encodeURIComponent(mSearchKindParam())}&limit=50&_=${Date.now()}`, { cache: "no-store", headers: authHeaders() });
+      const r = await fetch(`/api/search?q=${encodeURIComponent(q)}&all=1&kind=${encodeURIComponent(mSearchKindParam())}&limit=50&_=${Date.now()}`, { cache: "no-store", headers: authHeaders() });
       if (seq !== mSearchSeq) return;
       const j = await r.json();
       if (!j.ok) throw new Error(j.error || "search failed");
@@ -2148,8 +2148,8 @@
       $("dupeBadge").className = "badge-n" + (t ? " warn" : "");
     }).catch(() => {});
     try {
-      // all users' files? default to this user's; ?all=1 for everyone
-      const r = await fetch("/api/files?_=" + Date.now(), { cache: "no-store", headers: authHeaders() });
+      // Shared family library: every logged-in user sees all accounts' files.
+      const r = await fetch("/api/files?all=1&_=" + Date.now(), { cache: "no-store", headers: authHeaders() });
       const j = await r.json();
       if (!j.ok) throw new Error(j.error || "error");
       let items = j.items || [];
@@ -2295,12 +2295,21 @@
   $("bulkDelete").onclick = async () => {
     if (!selected.size) return;
     const btn = $("bulkDelete");
-    const names = [...selected].map((k) => k.split("|")[1]);
+    // Shared library: selected items can belong to different accounts; group by device.
+    const byDev = new Map();
+    for (const k of selected) {
+      const [dev, stored] = k.split("|");
+      if (!byDev.has(dev)) byDev.set(dev, []);
+      byDev.get(dev).push(stored);
+    }
     btn.disabled = true; btn.textContent = "Moving to Bin…";
     try {
-      const r = await fetch("/api/bin", { method: "POST", headers: authHeaders({ "Content-Type": "application/json" }), body: JSON.stringify({ names }) });
-      const j = await r.json();
-      const moved = (j.moved || []).length;
+      let moved = 0;
+      for (const [dev, names] of byDev) {
+        const r = await fetch("/api/bin?device=" + encodeURIComponent(dev), { method: "POST", headers: authHeaders({ "Content-Type": "application/json" }), body: JSON.stringify({ names }) });
+        const j = await r.json();
+        moved += (j.moved || []).length;
+      }
       toast(moved ? `Moved ${moved} to Bin — restorable for 30 days` : "Nothing moved");
       exitSelect();
       refreshFiles();
