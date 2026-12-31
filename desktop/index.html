@@ -207,15 +207,21 @@
   .overlay.on { display: flex; }
   tbody tr.viewing { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
   .viewer { background: var(--card); border-radius: 16px; width: min(1180px, 100%); height: min(86vh, 900px); display: grid; grid-template-rows: auto 1fr auto; overflow: hidden; box-shadow: 0 24px 60px rgba(0,0,0,.5); }
-  .vhead { display: flex; align-items: center; gap: 12px; padding: 13px 16px; border-bottom: 1px solid var(--line); }
+  .viewer:focus { outline: none; }
+  .vhead { display: flex; align-items: center; gap: 12px; padding: 11px 16px; border-bottom: 1px solid var(--line); }
   .vhead .nm { font-size: 14px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .vhead .meta { font-size: 12px; }
-  .vclose.vnav { padding: 8px 14px; font-size: 20px; line-height: 1; }
-  #vFacesBtn { margin-left: 0; }
+  .vhead .nm { flex: 0 1 auto; min-width: 0; }
+  .vhead .meta { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .vhead-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; flex: none; }
+  .vclose.vnav { padding: 0; width: 36px; height: 36px; font-size: 20px; line-height: 1; }
+  #vFacesBtn { padding: 0 12px; height: 36px; }
   #vFacesBtn[hidden] { display: none; }
   #vFacesBtn[aria-pressed="true"] { border-color: #22c55e; color: #15803d; background: rgba(34,197,94,.12); }
   .vclose.vnav[hidden] { display: none; }
-  .vclose { margin-left: auto; border: 1.5px solid var(--field-border); border-radius: 10px; padding: 7px 12px; font-weight: 650; font-size: 13px; background: var(--field); color: var(--ink); }
+  .vclose { margin-left: 0; border: 1.5px solid var(--field-border); border-radius: 10px; padding: 0 12px; height: 36px; font-weight: 650; font-size: 13px; background: var(--field); color: var(--ink); display: inline-flex; align-items: center; justify-content: center; }
+  .vclose:focus { outline: none; }
+  .vclose:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .vbody { position: relative; background: var(--viewer-body); display: grid; place-items: center; overflow: hidden; min-height: 0; }
   .vbody img, .vbody video, .vbody canvas { max-width: 100%; max-height: 100%; display: block; }
   .overlay.vimg { padding: 0; }
@@ -233,6 +239,11 @@
   .vfoot input[type=range] { width: 110px; accent-color: var(--accent); }
   .vfoot .sep { width: 1px; height: 22px; background: var(--line); margin: 0 4px; }
   .vfoot .spacer { flex: 1; }
+  .vfoot:empty { display: none; }
+  #overlay.vimg .vfoot { background: #1c1917; border-top-color: rgba(255,255,255,.08); padding: 8px 12px; }
+  #overlay.vimg .vfoot .btn { background: rgba(255,255,255,.06); color: #f5f1ea; border-color: rgba(255,255,255,.16); }
+  #overlay.vimg .vfoot .btn.danger { color: #fca5a5; border-color: rgba(252,165,165,.35); }
+  #overlay.vimg .vfoot .btn.danger:hover { border-color: #fca5a5; }
 
   /* ---------- shared photo editor ---------- */
   .pe-root { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; background: var(--viewer-body, #14110f); color: #f5f1ea; }
@@ -260,7 +271,9 @@
   .pe-handle[data-h="ne"] { right: -11px; top: -11px; cursor: nesw-resize; }
   .pe-handle[data-h="sw"] { left: -11px; bottom: -11px; cursor: nesw-resize; }
   .pe-handle[data-h="se"] { right: -11px; bottom: -11px; cursor: nwse-resize; }
-  .pe-toolbar { display: flex; align-items: center; gap: 6px; padding: 8px 12px; background: #1c1917; border-top: 1px solid rgba(255,255,255,.08); flex-wrap: wrap; }
+  .pe-toolbar { display: flex; align-items: center; gap: 6px; padding: 8px 12px; background: #1c1917; border-top: 1px solid rgba(255,255,255,.08); flex-wrap: nowrap; }
+  .pe-tb-group { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .pe-toolbar .pe-btn, .pe-toolbar .pe-zoom, .pe-toolbar .pe-sep { flex: none; }
   .pe-btn { border: 1px solid rgba(255,255,255,.16); background: rgba(255,255,255,.06); color: #f5f1ea; border-radius: 9px; padding: 7px 10px; font: inherit; font-size: 12px; font-weight: 650; min-height: 36px; display: inline-flex; align-items: center; gap: 4px; text-decoration: none; cursor: pointer; }
   .pe-btn:hover { border-color: #f59e0b; color: #fff; }
   .pe-btn.on { background: #f59e0b; color: #1c1917; border-color: transparent; }
@@ -283,7 +296,9 @@
   .pe-chip { border: 1px solid rgba(255,255,255,.16); background: rgba(255,255,255,.05); color: #f5f1ea; border-radius: 999px; padding: 7px 11px; font: inherit; font-size: 12px; font-weight: 650; min-height: 34px; cursor: pointer; }
   .pe-chip.on { background: #f59e0b; color: #1c1917; border-color: transparent; }
   .pe-meta { font-size: 11px; color: #9a8f83; margin-top: 6px; }
-  .pe-actions { display: flex; align-items: center; gap: 6px; padding: 8px 12px; background: #1c1917; border-top: 1px solid rgba(255,255,255,.08); flex-wrap: wrap; }
+  .pe-actions { display: flex; align-items: center; gap: 6px; padding: 8px 12px; background: #1c1917; border-top: 1px solid rgba(255,255,255,.08); flex-wrap: nowrap; }
+  .pe-act-left, .pe-act-right { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .pe-act-right { margin-left: auto; }
   /* ---------- editor extras: picker, swatches, save size ---------- */
   .pe-picker { position: absolute; inset: 0; background: rgba(20,17,15,.96); display: flex; flex-direction: column; gap: 8px; padding: 12px; overflow: hidden; z-index: 5; }
   .pe-picker[hidden] { display: none; }
@@ -309,8 +324,17 @@
   }
 
   @media (max-width: 560px) {
-    .pe-toolbar, .pe-actions { gap: 4px; padding: 6px 8px; }
-    .pe-btn { padding: 6px 8px; font-size: 11px; }
+    .pe-toolbar { flex-wrap: wrap; gap: 8px; padding: 8px; }
+    .pe-tb-zoom { order: 1; }
+    .pe-tb-full { order: 2; margin-left: auto; }
+    .pe-tb-xform { order: 3; flex: 1 1 100%; gap: 6px; }
+    .pe-toolbar .pe-sep, .pe-toolbar .pe-spacer { display: none; }
+    .pe-tb-xform .pe-btn { flex: 1 1 0; justify-content: center; padding: 6px 4px; }
+    .pe-actions { flex-wrap: wrap; gap: 6px; padding: 8px; }
+    .pe-act-left { flex: 1 1 100%; }
+    .pe-act-right { flex: 1 1 100%; margin-left: 0; }
+    .pe-act-right .pe-select { flex: 1 1 auto; min-width: 0; }
+    .pe-btn { padding: 6px 9px; font-size: 12px; min-height: 34px; }
     .pe-row span { width: 64px; }
   }
 </style>
@@ -528,10 +552,12 @@
     <div class="vhead">
       <span class="nm" id="vName">—</span>
       <span class="meta" id="vMeta"></span>
-      <button class="vclose vnav" id="vPrev" aria-label="Previous photo" title="Previous (←)">‹</button>
-      <button class="vclose vnav" id="vNext" aria-label="Next photo" title="Next (→)">›</button>
-      <button class="vclose" id="vFacesBtn" aria-pressed="false" aria-label="Show face tags" title="Show face tags" hidden>Faces</button>
-      <button class="vclose" id="vClose">Close</button>
+      <div class="vhead-actions">
+        <button class="vclose vnav" id="vPrev" aria-label="Previous photo" title="Previous (←)">‹</button>
+        <button class="vclose vnav" id="vNext" aria-label="Next photo" title="Next (→)">›</button>
+        <button class="vclose" id="vFacesBtn" aria-pressed="false" aria-label="Show face tags" title="Show face tags" hidden>Faces</button>
+        <button class="vclose" id="vClose">Close</button>
+      </div>
     </div>
     <div class="vbody" id="vBody"></div>
     <div class="vfaces" id="vFaces" hidden></div>
@@ -539,7 +565,7 @@
   </div>
 </div>
 <div class="toast" id="toast"></div>
-<script src="http://127.0.0.1:44790/photo-editor.js?v=5"></script>
+<script src="http://127.0.0.1:44790/photo-editor.js?v=6"></script>
 <script>
 (() => {
   "use strict";

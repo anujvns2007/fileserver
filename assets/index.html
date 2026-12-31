@@ -309,15 +309,26 @@
   .voverlay.vimg .vbody { display: block; }
   .voverlay.vimg .vhead { padding-top: max(12px, env(safe-area-inset-top)); }
   .pe-host .pe-root { flex: 1; }
-  .vhead { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-bottom: 1px solid var(--line); }
+  .vbox:focus { outline: none; }
+  .vhead { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+  .vhead .grow { flex: 1 1 auto; min-width: 0; }
   .vhead .nm { font-weight: 700; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .vhead .meta { font-size: 12px; color: var(--muted); }
-  .vclose#vPrev, .vclose#vNext { margin-left: 0; padding: 8px 14px; font-size: 20px; line-height: 1; }
-  .vclose#vFacesBtn { margin-left: 0; }
+  .vhead .meta { font-size: 12px; color: var(--muted); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .vhead-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; flex: none; }
+  .vclose#vPrev, .vclose#vNext { padding: 0; width: 38px; height: 38px; font-size: 20px; line-height: 1; justify-content: center; }
+  .vclose#vFacesBtn { padding: 0 11px; height: 38px; }
   .vclose#vFacesBtn[hidden] { display: none; }
   .vclose#vFacesBtn[aria-pressed="true"] { border-color: #22c55e; color: #15803d; background: rgba(34,197,94,.12); }
   #vPrev[hidden], #vNext[hidden] { display: none; }
-  .vclose { margin-left: auto; border: 1.5px solid var(--line); border-radius: 10px; padding: 8px 12px; font-weight: 650; font-size: 13px; background: var(--field); min-height: 40px; color: var(--ink); }
+  .vclose { margin-left: 0; border: 1.5px solid var(--line); border-radius: 10px; padding: 0 12px; height: 38px; font-weight: 650; font-size: 13px; background: var(--field); color: var(--ink); display: inline-flex; align-items: center; justify-content: center; flex: none; }
+  .vclose:focus { outline: none; }
+  .vclose:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  @media (max-width: 560px) {
+    .vhead { flex-wrap: wrap; row-gap: 8px; }
+    .vhead .grow { flex: 1 1 100%; }
+    .vhead-actions { flex: 1 1 100%; margin-left: 0; }
+    .vhead-actions #vClose { margin-left: auto; }
+  }
   .vbody { position: relative; background: #14110f; display: grid; place-items: center; overflow: hidden; }
   .vbody img, .vbody video { max-width: 100%; max-height: 100%; display: block; }
   .vbody video { width: 100%; height: 100%; object-fit: contain; background: #000; }
@@ -325,6 +336,7 @@
   .vbody pre { margin: 0; padding: 16px; width: 100%; height: 100%; overflow: auto; background: var(--card); color: var(--ink); font: 12px/1.6 ui-monospace, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
   .vbody .empty { color: #9a8f83; }
   .vfoot { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--line); flex-wrap: wrap; }
+  .vfoot:empty { display: none; }
   .vfoot a { color: var(--accent); font-weight: 700; font-size: 13px; padding: 10px 12px; min-height: 44px; display: inline-flex; align-items: center; text-decoration: none; }
   .filehead { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); cursor: pointer; min-width: 0; }
   .filehead.viewing { background: var(--accent-soft); outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 10px; }
@@ -471,7 +483,9 @@
   .pe-handle[data-h="ne"] { right: -11px; top: -11px; cursor: nesw-resize; }
   .pe-handle[data-h="sw"] { left: -11px; bottom: -11px; cursor: nesw-resize; }
   .pe-handle[data-h="se"] { right: -11px; bottom: -11px; cursor: nwse-resize; }
-  .pe-toolbar { display: flex; align-items: center; gap: 6px; padding: 8px 12px; background: #1c1917; border-top: 1px solid rgba(255,255,255,.08); flex-wrap: wrap; }
+  .pe-toolbar { display: flex; align-items: center; gap: 6px; padding: 8px 12px; background: #1c1917; border-top: 1px solid rgba(255,255,255,.08); flex-wrap: nowrap; }
+  .pe-tb-group { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .pe-toolbar .pe-btn, .pe-toolbar .pe-zoom, .pe-toolbar .pe-sep { flex: none; }
   .pe-btn { border: 1px solid rgba(255,255,255,.16); background: rgba(255,255,255,.06); color: #f5f1ea; border-radius: 9px; padding: 7px 10px; font: inherit; font-size: 12px; font-weight: 650; min-height: 36px; display: inline-flex; align-items: center; gap: 4px; text-decoration: none; cursor: pointer; }
   .pe-btn:hover { border-color: #b23a0a; color: #fff; }
   .pe-btn.on { background: #b23a0a; color: #ffffff; border-color: transparent; }
@@ -494,7 +508,9 @@
   .pe-chip { border: 1px solid rgba(255,255,255,.16); background: rgba(255,255,255,.05); color: #f5f1ea; border-radius: 999px; padding: 7px 11px; font: inherit; font-size: 12px; font-weight: 650; min-height: 34px; cursor: pointer; }
   .pe-chip.on { background: #b23a0a; color: #ffffff; border-color: transparent; }
   .pe-meta { font-size: 11px; color: #9a8f83; margin-top: 6px; }
-  .pe-actions { display: flex; align-items: center; gap: 6px; padding: 8px 12px; background: #1c1917; border-top: 1px solid rgba(255,255,255,.08); flex-wrap: wrap; }
+  .pe-actions { display: flex; align-items: center; gap: 6px; padding: 8px 12px; background: #1c1917; border-top: 1px solid rgba(255,255,255,.08); flex-wrap: nowrap; }
+  .pe-act-left, .pe-act-right { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .pe-act-right { margin-left: auto; }
   /* ---------- editor extras: picker, swatches, save size ---------- */
   .pe-picker { position: absolute; inset: 0; background: rgba(20,17,15,.96); display: flex; flex-direction: column; gap: 8px; padding: 12px; overflow: hidden; z-index: 5; }
   .pe-picker[hidden] { display: none; }
@@ -520,8 +536,17 @@
   }
 
   @media (max-width: 560px) {
-    .pe-toolbar, .pe-actions { gap: 4px; padding: 6px 8px; }
-    .pe-btn { padding: 6px 8px; font-size: 11px; }
+    .pe-toolbar { flex-wrap: wrap; gap: 8px; padding: 8px; }
+    .pe-tb-zoom { order: 1; }
+    .pe-tb-full { order: 2; margin-left: auto; }
+    .pe-tb-xform { order: 3; flex: 1 1 100%; gap: 6px; }
+    .pe-toolbar .pe-sep, .pe-toolbar .pe-spacer { display: none; }
+    .pe-tb-xform .pe-btn { flex: 1 1 0; justify-content: center; padding: 6px 4px; }
+    .pe-actions { flex-wrap: wrap; gap: 6px; padding: 8px; }
+    .pe-act-left { flex: 1 1 100%; }
+    .pe-act-right { flex: 1 1 100%; margin-left: 0; }
+    .pe-act-right .pe-select { flex: 1 1 auto; min-width: 0; }
+    .pe-btn { padding: 6px 9px; font-size: 12px; min-height: 34px; }
     .pe-row span { width: 64px; }
   }
 </style>
@@ -643,7 +668,7 @@
 
 <div class="voverlay" id="vOverlay">
   <div class="vbox" role="dialog" aria-modal="true" aria-label="File viewer">
-    <div class="vhead"><div class="grow"><div class="nm" id="vName">—</div><div class="meta" id="vMeta"></div></div><button class="vclose" id="vFacesBtn" aria-pressed="false" aria-label="Show face tags" title="Show faces" hidden>Faces</button><button class="vclose" id="vDel" aria-label="Move to Bin" title="Move to Bin">🗑</button><button class="vclose" id="vPrev" aria-label="Previous photo" title="Previous (←)">‹</button><button class="vclose" id="vNext" aria-label="Next photo" title="Next (→)">›</button><button class="vclose" id="vClose">Close</button></div>
+    <div class="vhead"><div class="grow"><div class="nm" id="vName">—</div><div class="meta" id="vMeta"></div></div><div class="vhead-actions"><button class="vclose" id="vFacesBtn" aria-pressed="false" aria-label="Show face tags" title="Show faces" hidden>Faces</button><button class="vclose" id="vDel" aria-label="Move to Bin" title="Move to Bin">🗑</button><button class="vclose" id="vPrev" aria-label="Previous photo" title="Previous (←)">‹</button><button class="vclose" id="vNext" aria-label="Next photo" title="Next (→)">›</button><button class="vclose" id="vClose">Close</button></div></div>
     <div class="vbody" id="vBody"></div>
     <div class="vfaces" id="vFaces" hidden></div>
     <div class="vfoot" id="vFoot"></div>
@@ -658,7 +683,7 @@
 </div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-<script src="/photo-editor.js?v=5"></script>
+<script src="/photo-editor.js?v=6"></script>
 <script>
 (() => {
   "use strict";
@@ -1971,7 +1996,7 @@
     $("vOverlay").classList.add("on");
     viewerReturnFocus = document.activeElement;
     try { history.pushState({ viewer: true }, ""); viewerFromHistory = true; } catch (e) {}
-    $("vClose").focus();
+    const box = $("vOverlay").querySelector(".vbox"); if (box) { box.tabIndex = -1; box.focus({ preventScroll: true }); }
     const body = $("vBody"), foot = $("vFoot");
     body.innerHTML = ""; foot.innerHTML = "";
     if (activeEditor) { try { activeEditor.destroy(); } catch (e) {} activeEditor = null; }
