@@ -164,6 +164,7 @@
   .modelrow { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
   .modelrow:last-child { border-bottom: 0; }
   .modelrow .grow { flex: 1; min-width: 180px; }
+  .modelrow .col-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
   .modelrow .bar { width: 120px; height: 6px; border-radius: 3px; background: var(--track); overflow: hidden; }
   .modelrow .bar i { display: block; height: 100%; background: var(--accent); width: 0; }
   .pill.ok { background: var(--ok-soft); color: var(--ok); }
@@ -488,6 +489,8 @@
           <input type="url" id="mirrorUrl" class="grow" placeholder="https://huggingface.co (default)">
           <button class="btn sm" id="mirrorSaveBtn">Save</button>
         </div>
+        <div class="meta" style="margin:6px 0 2px">External inference servers (OpenAI-compatible API) — use a running embedding, reranker or speech server instead of local models.</div>
+        <div id="externalBox"></div>
         <div class="meta" id="searchRuntimeLine" style="margin-top:6px"></div>
       </div>
       <div class="panel">
@@ -547,11 +550,12 @@
       if (cmd === "quota_get") return { ok: true, total_quota_bytes: 0, account_quota_bytes: 0, used_bytes: 17600000 };
       if (cmd === "quota_set") return { ok: true, total_quota_bytes: 0, account_quota_bytes: 0 };
       if (cmd === "search_models") return { ok: true, owned: true, models_dir: "/Users/preview/Library/Application Support/PhotoSync/models", models: [
-        { id: "embed", label: "EmbeddingGemma-2 (text + vision)", license: "Apache-2.0", bytes: 315816126, state: "ready", progress: null },
+        { id: "embed-gguf", label: "EmbeddingGemma-2 (text + vision, llama.cpp GPU)", license: "Apache-2.0", bytes: 864676512, state: "missing", progress: null },
+        { id: "embed", label: "EmbeddingGemma-2 ONNX (CPU fallback)", license: "Apache-2.0", bytes: 315816126, state: "ready", progress: null },
         { id: "rerank", label: "MiniLM-L6 reranker", license: "Apache-2.0", bytes: 23861961, state: "missing", progress: null },
         { id: "asr", label: "TinyASR English pack + Silero VAD", license: "Apache-2.0", bytes: 34138702, state: "missing", progress: null },
       ] };
-      if (cmd === "search_status") return { ready: true, models: { embed: "ready", rerank: "missing", asr: "missing" }, indexed: 6, skipped: 1, failed: 0, pending: 0, dim: 256 };
+      if (cmd === "search_status") return { ready: true, models: { embed: "ready", rerank: "missing", asr: "missing" }, embed_backend: "onnx", indexed: 6, skipped: 1, failed: 0, pending: 0, dim: 256, indexing_enabled: true };
       if (cmd === "search") {
         const q = (msg.q || "").toLowerCase();
         const hits = fxFiles.filter((f) => !q || f.name.toLowerCase().includes(q) || (q === "beach" && f.name.includes("sample-1"))).map((f) => ({ ...f, score: 0.9, snippet: "a warm beach at sunset with waves", badges: ["in photo"], chunk_ts: null }));
@@ -559,7 +563,9 @@
       }
       if (cmd === "search_voice") return { ok: true, transcript: "beach sunset", mode: "hybrid", results: [], models_missing: ["asr"] };
       if (cmd === "search_model_download" || cmd === "search_model_remove" || cmd === "search_reindex" || cmd === "search_model_cancel" || cmd === "search_forget" || cmd === "search_settings") return { ok: true };
-      if (cmd === "search_settings_get") return { ok: true, indexing_enabled: true, hf_base_url: null };
+      if (cmd === "search_settings_get") return { ok: true, indexing_enabled: true, hf_base_url: null, hf_base_url_effective: "https://huggingface.co", hf_base_url_locked: false, external: {} };
+      if (cmd === "search_pick_folder") return { ok: true, path: "/Users/preview/models-existing" };
+      if (cmd === "search_external_test") return { ok: true, result: { reachable: true, embed_ok: true, dim: 768 } };
       if (cmd === "choose_models_folder") return { ok: true, path: "/Users/preview/models" };
       if (cmd === "copy" || cmd === "open_url") return { ok: true };
       if (cmd === "show_logs") return { ok: true, path: "/Users/preview/Library/Logs/PhotoSync/fileserver.log", log: "[preview] server log tail\nsearch: ready\nfileserver listening on 443" };
@@ -1527,7 +1533,12 @@
     const tog = $("indexingToggle");
     if (se && se.ok) {
       if (document.activeElement !== tog) tog.checked = se.indexing_enabled !== false;
-      if (document.activeElement !== $("mirrorUrl")) $("mirrorUrl").value = se.hf_base_url || "";
+      if (document.activeElement !== $("mirrorUrl")) {
+        $("mirrorUrl").value = se.hf_base_url_locked ? (se.hf_base_url_effective || "") : (se.hf_base_url || "");
+        $("mirrorUrl").disabled = !!se.hf_base_url_locked;
+        $("mirrorSaveBtn").disabled = !!se.hf_base_url_locked;
+        if (se.hf_base_url_locked) $("mirrorUrl").title = "Set by --hf-base-url / FILESERVER_HF_BASE_URL";
+      }
     }
     const models = (ml && ml.models) || [];
     const owned = ml && ml.owned;
@@ -1544,7 +1555,13 @@
           : `<button class="btn sm primary" data-download="${esc(m.id)}">Download</button>`);
       const err = m.error && m.state !== "downloading" ? `<div class="meta" style="color:var(--danger,#c00)">Last attempt failed: ${esc(m.error)}${/network|connect|dns|timed out|resolve/i.test(m.error) ? " — no connection to the model host. Check your internet, or set a Download mirror below." : ""}</div>` : "";
       const resumed = m.resumed && m.state === "ready" ? `<div class="meta">Resumed from an earlier partial download.</div>` : "";
-      return `<div class="modelrow"><div class="grow"><div class="nm">${esc(m.label)} <span class="pill ${m.state === "ready" ? "ok" : ""}">${esc(stateLabel)}</span></div><div class="meta">${fmtSize(m.bytes)} · ${esc(m.license || "")} · ${esc(m.id)}</div>${err}${resumed}</div>${prog}${action}</div>`;
+      const def = m.id === "embed-gguf" ? ` <span class="pill">Default</span>` : "";
+      const dirLine = m.custom_dir
+        ? `<div class="meta">Using existing folder: <code>${esc(m.dir)}</code> <button class="btn sm" data-clear-dir="${esc(m.id)}">Use models folder</button></div>`
+        : (m.dir && m.dir !== "" ? `<div class="meta">Folder: <code>${esc(m.dir)}</code></div>` : "");
+      const dirBtn = m.custom_dir ? `` : `<button class="btn sm" data-use-dir="${esc(m.id)}">Use existing folder…</button>`;
+      const repoLine = `<div class="row" style="margin-top:4px"><label class="meta">Hugging Face repo</label><input type="url" class="grow" data-repo="${esc(m.id)}" placeholder="${esc(m.repo_url || "default repo")}" value="${esc(m.repo_url || "")}"><button class="btn sm" data-save-repo="${esc(m.id)}">Set</button></div>`;
+      return `<div class="modelrow"><div class="grow"><div class="nm">${esc(m.label)} <span class="pill ${m.state === "ready" ? "ok" : ""}">${esc(stateLabel)}</span>${def}</div><div class="meta">${fmtSize(m.bytes)} · ${esc(m.license || "")} · ${esc(m.id)}</div>${dirLine}${repoLine}${err}${resumed}</div><div class="col-actions">${prog}${dirBtn}${action}</div></div>`;
     }).join("") || `<div class="meta">No model definitions available.</div>`;
     box.querySelectorAll("[data-download]").forEach((b) => b.onclick = async () => {
       const m = models.find((x) => x.id === b.dataset.download);
@@ -1575,13 +1592,73 @@
       if (!r || !r.ok) toast((r && r.error) || "Remove failed");
       await refreshSearchPanel();
     });
+    box.querySelectorAll("[data-use-dir]").forEach((b) => b.onclick = async () => {
+      const pk = await ipc({ cmd: "search_pick_folder" });
+      if (!pk || !pk.ok || !pk.path) return;
+      const r = await ipc({ cmd: "search_settings", id: b.dataset.useDir, dir: pk.path });
+      if (!r || !r.ok) toast((r && r.error) || "Could not use folder");
+      else toast("Model folder set — checking files…");
+      await refreshSearchPanel();
+    });
+    box.querySelectorAll("[data-clear-dir]").forEach((b) => b.onclick = async () => {
+      const r = await ipc({ cmd: "search_settings", id: b.dataset.clearDir, dir: "" });
+      if (!r || !r.ok) toast((r && r.error) || "Could not reset folder");
+      await refreshSearchPanel();
+    });
+    box.querySelectorAll("[data-save-repo]").forEach((b) => b.onclick = async () => {
+      const inp = box.querySelector(`[data-repo="${b.dataset.saveRepo}"]`);
+      const url = (inp && inp.value || "").trim();
+      const r = await ipc({ cmd: "search_settings", id: b.dataset.saveRepo, repo_url: url });
+      if (!r || !r.ok) toast((r && r.error) || "Invalid repo URL");
+      else toast(url ? "Repo URL saved — Download uses it" : "Using the default repo");
+      await refreshSearchPanel();
+    });
+    // External inference servers
+    const ext = (se && se.external) || {};
+    const extBox = $("externalBox");
+    if (extBox) {
+      extBox.innerHTML = ["embed", "rerank", "asr"].map((role) => {
+        const e = ext[role] || {};
+        const label = { embed: "Embedding", rerank: "Reranker", asr: "Speech (ASR)" }[role];
+        const active = e.active ? ` <span class="pill ok">External</span>` : ``;
+        return `<div class="modelrow"><div class="grow"><div class="nm">${label}${active}</div><div class="row" style="margin-top:4px"><input type="url" class="grow" data-ext-base="${role}" placeholder="http://127.0.0.1:8080/v1 (OpenAI-compatible)" value="${esc(e.base_url || "")}"><input type="text" data-ext-model="${role}" placeholder="${role === "asr" ? "whisper-1" : "model name"}" value="${esc(e.model || "")}" style="width:140px"><button class="btn sm" data-ext-save="${role}">Save</button><button class="btn sm" data-ext-test="${role}">Test</button>${e.base_url ? `<button class="btn sm" data-ext-clear="${role}">Use local</button>` : ``}</div><div class="meta" data-ext-msg="${role}"></div></div></div>`;
+      }).join("");
+      extBox.querySelectorAll("[data-ext-save]").forEach((b) => b.onclick = async () => {
+        const role = b.dataset.extSave;
+        const base = (extBox.querySelector(`[data-ext-base="${role}"]`) || {}).value || "";
+        const model = (extBox.querySelector(`[data-ext-model="${role}"]`) || {}).value || "";
+        const r = await ipc({ cmd: "search_settings", role, base_url: base.trim(), ext_model: model.trim() });
+        if (!r || !r.ok) toast((r && r.error) || "Could not save endpoint");
+        else toast(base.trim() ? `${role} will use the external server` : `${role} uses local model`);
+        await refreshSearchPanel();
+      });
+      extBox.querySelectorAll("[data-ext-clear]").forEach((b) => b.onclick = async () => {
+        const role = b.dataset.extClear;
+        const r = await ipc({ cmd: "search_settings", role, base_url: "", ext_model: "" });
+        if (!r || !r.ok) toast((r && r.error) || "Could not clear endpoint");
+        else toast(`${role} uses local model`);
+        await refreshSearchPanel();
+      });
+      extBox.querySelectorAll("[data-ext-test]").forEach((b) => b.onclick = async () => {
+        const role = b.dataset.extTest;
+        const base = (extBox.querySelector(`[data-ext-base="${role}"]`) || {}).value || "";
+        const model = (extBox.querySelector(`[data-ext-model="${role}"]`) || {}).value || "";
+        const msg = extBox.querySelector(`[data-ext-msg="${role}"]`);
+        if (msg) msg.textContent = "Testing…";
+        const r = await ipc({ cmd: "search_external_test", base_url: base.trim(), model: model.trim() });
+        if (msg) msg.textContent = r && r.ok
+          ? `Reachable: ${r.result.reachable ? "yes" : "no"} · embeddings: ${r.result.embed_ok ? "ok (" + r.result.dim + "d)" : "failed (" + (r.result.embed_error || "error") + ")"}`
+          : ((r && r.error) || "Test failed");
+      });
+    }
     const s = st || {};
     $("searchIndexLine").textContent = `Index: ${s.indexed || 0} indexed · ${s.pending || 0} pending · ${s.skipped || 0} skipped` + (s.failed ? ` · ${s.failed} failed` : "");
     const mm = s.models || {};
-    const ready = Object.entries(mm).filter(([, v]) => v === "ready").map(([k]) => k);
+    const ready = Object.entries(mm).filter(([, v]) => v === "ready" || v === "external").map(([k]) => k);
+    const backend = s.embed_backend === "external" ? " · embedding via external server" : s.embed_backend === "llama.cpp" ? " · embedding via llama.cpp (GPU)" : (ready.length ? " · embedding via ONNX (CPU fallback)" : "");
     $("searchRuntimeLine").textContent = ready.length
-      ? `Search models ready: ${ready.join(", ")} · vectors ${s.dim || 256}-d`
-      : "No AI models installed — search works on file names only. Download EmbeddingGemma-2 for meaning search, TinyASR for voice search.";
+      ? `Search models ready: ${ready.join(", ")} · vectors ${s.dim || 256}-d${backend}`
+      : "No AI models installed — search works on file names only. Download EmbeddingGemma-2 (default) for meaning search, TinyASR for voice search.";
   }
   $("chooseModelsBtn").onclick = async () => {
     const r = await ipc({ cmd: "choose_models_folder" });
