@@ -52,14 +52,38 @@ fn write_atomic(path: &Path, body: &str) -> io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
+/// A corrupt reels file must not stop the server from starting: rename it aside
+/// and continue with empty state.
 fn read_json<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
     match std::fs::read_to_string(path) {
-        Ok(t) => {
-            serde_json::from_str(&t).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
-        }
+        Ok(t) => match serde_json::from_str(&t) {
+            Ok(v) => Ok(v),
+            Err(e) => {
+                eprintln!(
+                    "reels: {} is corrupt ({e}); moving it aside and starting empty",
+                    path.display()
+                );
+                let mut bad = path.as_os_str().to_owned();
+                bad.push(".corrupt");
+                let _ = std::fs::rename(path, PathBuf::from(bad));
+                Ok(T::default())
+            }
+        },
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(T::default()),
         Err(e) => Err(e),
     }
+}
+
+/// Same ids in the same order (device + stored_as); reel item contents may differ.
+pub(crate) fn same_items(a: &[ReelItem], b: &[ReelItem]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(x, y)| x.device == y.device && x.stored_as == y.stored_as)
+}
+
+fn safe_id(id: &str) -> bool {
+    !id.is_empty() && !id.contains(['/', '\\']) && !id.contains("..")
 }
 
 impl ReelStore {
@@ -115,6 +139,13 @@ impl ReelStore {
         lock(&self.index).iter().find(|r| r.id == id).cloned()
     }
 
+    /// Best-effort removal of a reel's rendered output (`<reels_dir>/<id>/`).
+    fn remove_reel_dir(&self, id: &str) {
+        if safe_id(id) {
+            let _ = std::fs::remove_dir_all(self.dir.join(id));
+        }
+    }
+
     pub fn upsert(&self, mut reel: Reel) {
         let today = Local::now().date_naive();
         let mut idx = lock(&self.index);
@@ -123,10 +154,25 @@ impl ReelStore {
             .retain(|it| !removed_recent(&mem, &it.device, &it.stored_as, today));
         match idx.iter_mut().find(|r| r.id == reel.id) {
             Some(existing) => {
-                if reel.audio.is_none() {
-                    reel.audio = existing.audio.take();
+                if same_items(&existing.items, &reel.items) {
+                    // Unchanged item set: keep the published reel's render state.
+                    existing.title = reel.title;
+                    existing.subtitle = reel.subtitle;
+                    existing.tags = reel.tags;
+                    if reel.audio.is_some() {
+                        existing.audio = reel.audio;
+                    }
+                } else {
+                    if reel.audio.is_none() {
+                        reel.audio = existing.audio.take();
+                    }
+                    // A changed reel must not serve the previous render.
+                    let had_mp4 = existing.mp4.is_some();
+                    *existing = reel;
+                    if had_mp4 {
+                        self.remove_reel_dir(&existing.id);
+                    }
                 }
-                *existing = reel;
             }
             None => idx.push(reel),
         }
@@ -221,10 +267,19 @@ impl ReelStore {
     pub fn retain_day(&self, day: &str, keep_ids: &[String]) {
         let mut idx = lock(&self.index);
         let _mem = lock(&self.memory);
-        let before = idx.len();
-        idx.retain(|r| r.date != day || keep_ids.iter().any(|k| k == &r.id));
-        if idx.len() != before {
+        let mut dropped: Vec<String> = Vec::new();
+        idx.retain(|r| {
+            let keep = r.date != day || keep_ids.iter().any(|k| k == &r.id);
+            if !keep {
+                dropped.push(r.id.clone());
+            }
+            keep
+        });
+        if !dropped.is_empty() {
             self.save_index(&idx);
+            for id in dropped {
+                self.remove_reel_dir(&id);
+            }
         }
     }
 
@@ -263,6 +318,19 @@ impl ReelStore {
             .is_some_and(|d| d < USED_DAYS)
     }
 
+    /// Like `used_recently`, but an item used on `today` itself counts as fresh:
+    /// regenerating the same day must pick the same items, not alternate sets.
+    pub fn used_recently_except(&self, hash: &str, today: &str) -> bool {
+        let mem = lock(&self.memory);
+        let Some(today) = parse_day(today) else {
+            return false;
+        };
+        let today_s = today.format("%Y-%m-%d").to_string();
+        mem.used
+            .get(hash)
+            .is_some_and(|at| *at != today_s && age_days(today, at).is_some_and(|d| d < USED_DAYS))
+    }
+
     pub fn prune(&self, today: &str) {
         let Some(today) = parse_day(today) else {
             return;
@@ -270,13 +338,23 @@ impl ReelStore {
         let mut idx = lock(&self.index);
         let mut mem = lock(&self.memory);
         let cutoff = today - chrono::Duration::days(KEEP_DAYS);
-        idx.retain(|r| parse_day(&r.date).is_none_or(|d| d >= cutoff));
+        let mut dropped: Vec<String> = Vec::new();
+        idx.retain(|r| {
+            let keep = parse_day(&r.date).is_none_or(|d| d >= cutoff);
+            if !keep {
+                dropped.push(r.id.clone());
+            }
+            keep
+        });
         mem.used
             .retain(|_, at| age_days(today, at).is_some_and(|d| d < USED_DAYS));
         mem.removed
             .retain(|r| age_days(today, &r.at).is_some_and(|d| d < REMOVED_DAYS));
         self.save_index(&idx);
         self.save_memory(&mem);
+        for id in dropped {
+            self.remove_reel_dir(&id);
+        }
     }
 
     pub fn config(&self) -> ReelsConfig {
@@ -528,6 +606,108 @@ mod tests {
         assert_eq!(counts.get("h1").copied(), Some(2));
         assert_eq!(counts.get("h2").copied(), Some(1));
         assert_eq!(counts.len(), 2);
+    }
+
+    #[test]
+    fn used_recently_except_ignores_same_day() {
+        let (_td, s) = store();
+        s.mark_used(&["h1".into(), "h2".into(), "h3".into()], "2026-12-31");
+        s.mark_used(&["h4".into()], "2026-12-24");
+        // used on the day itself counts as fresh when regenerating that day
+        assert!(!s.used_recently_except("h1", "2026-12-31"));
+        // used on another day inside the 7-day window is excluded
+        s.mark_used(&["h5".into()], "2026-12-30");
+        assert!(s.used_recently_except("h5", "2026-12-31"));
+        // used a week ago is no longer recent
+        assert!(!s.used_recently_except("h4", "2026-12-31"));
+        assert!(!s.used_recently_except("unknown", "2026-12-31"));
+    }
+
+    #[test]
+    fn corrupt_index_and_memory_are_moved_aside() {
+        let td = tempfile::tempdir().unwrap();
+        let dir = td.path().join("reels");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("index.json"), "{not json").unwrap();
+        fs::write(dir.join("memory.json"), "also bad").unwrap();
+        let s = ReelStore::open(&dir, td.path()).unwrap();
+        assert!(s.list(None).is_empty());
+        assert!(s.saved_counts().is_empty());
+        assert!(dir.join("index.json.corrupt").exists());
+        assert!(dir.join("memory.json.corrupt").exists());
+        assert!(!dir.join("index.json").exists());
+    }
+
+    #[test]
+    fn upsert_preserves_status_mp4_created_at_for_same_items() {
+        let (td, s) = store();
+        let r = reel("2026-12-31-day", "2026-12-31", vec![item("alex", "a1")]);
+        s.upsert(r.clone());
+        s.set_status("2026-12-31-day", "ready", Some("reel.mp4".into()));
+        let dir = td.path().join("reels/2026-12-31-day");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("reel.mp4"), b"mp4").unwrap();
+        let mut same = r.clone();
+        same.created_at = "2099-01-01 00:00:00".into();
+        same.status = "failed".into();
+        s.upsert(same);
+        let g = s.get("2026-12-31-day").unwrap();
+        assert_eq!(g.created_at, "2026-12-31 00:00:00");
+        assert_eq!(g.status, "ready");
+        assert_eq!(g.mp4.as_deref(), Some("reel.mp4"));
+        assert!(dir.join("reel.mp4").exists());
+        // A changed item set clears the stale mp4 and its output.
+        let mut changed = r;
+        changed.items = vec![item("alex", "a2")];
+        s.upsert(changed);
+        let g = s.get("2026-12-31-day").unwrap();
+        assert!(g.mp4.is_none());
+        assert_eq!(g.items[0].stored_as, "a2");
+        assert!(!dir.join("reel.mp4").exists());
+    }
+
+    #[test]
+    fn retain_day_and_prune_remove_reel_output_dirs() {
+        let (td, s) = store();
+        s.upsert(reel("2026-12-31-a", "2026-12-31", vec![item("alex", "a1")]));
+        s.upsert(reel("2026-12-31-b", "2026-12-31", vec![item("alex", "a2")]));
+        s.upsert(reel(
+            "2027-01-20-keep",
+            "2027-01-20",
+            vec![item("alex", "a3")],
+        ));
+        s.upsert(reel(
+            "2026-12-20-old",
+            "2026-12-20",
+            vec![item("alex", "a4")],
+        ));
+        let dirs: Vec<PathBuf> = [
+            "2026-12-31-a",
+            "2026-12-31-b",
+            "2027-01-20-keep",
+            "2026-12-20-old",
+        ]
+        .iter()
+        .map(|id| {
+            let d = td.path().join("reels").join(id);
+            fs::create_dir_all(&d).unwrap();
+            fs::write(d.join("reel.mp4"), b"x").unwrap();
+            d
+        })
+        .collect();
+        s.retain_day("2026-12-31", &["2026-12-31-a".to_string()]);
+        assert!(!dirs[1].exists());
+        assert!(dirs[0].exists());
+        s.prune("2027-01-15");
+        assert!(
+            dirs[3].exists(),
+            "2026-12-20 is inside 30 days of 2027-01-15"
+        );
+        assert!(dirs[2].exists());
+        // prune 2027-02-01: cutoff 2027-01-02 -> only 2026-12-20-old is outside
+        s.prune("2027-02-01");
+        assert!(!dirs[3].exists());
+        assert!(dirs[2].exists());
     }
 
     #[test]

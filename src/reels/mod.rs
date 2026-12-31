@@ -324,6 +324,8 @@ impl ReelsEngine {
                 .unwrap_or_default()
         };
         let mut published: Vec<String> = Vec::new();
+        let mut changed_ids: Vec<String> = Vec::new();
+        let existing = self.rstore.list(None);
         // Only regenerate days still inside the 30-day retention window.
         let cutoff = NaiveDate::parse_from_str(today, "%Y-%m-%d")
             .ok()
@@ -343,11 +345,12 @@ impl ReelsEngine {
                 .collect();
             let fresh: Vec<DayMedia> = kept
                 .iter()
-                .filter(|d| !self.rstore.used_recently(&d.entry.hash, &day))
+                .filter(|d| !self.rstore.used_recently_except(&d.entry.hash, &day))
                 .cloned()
                 .collect();
             let chosen = if fresh.len() >= 4 { fresh } else { kept };
             let saved = self.rstore.saved_counts();
+            let day_existing: Vec<&Reel> = existing.iter().filter(|r| r.date == day).collect();
             let mut day_ids: Vec<String> = Vec::new();
             for mut d in split_themes(&day, &chosen, &tags_for, cfg.per_day, MAX_ITEMS) {
                 // R14: saved items move to the front of the reel (highest count first, then
@@ -356,16 +359,6 @@ impl ReelsEngine {
                     let count = |m: &DayMedia| saved.get(&m.entry.hash).copied().unwrap_or(0);
                     count(b).cmp(&count(a))
                 });
-                let n_photos = d
-                    .items
-                    .iter()
-                    .filter(|m| kind_of(&m.entry.name) == "photo")
-                    .count();
-                let n_videos = d
-                    .items
-                    .iter()
-                    .filter(|m| kind_of(&m.entry.name) == "video")
-                    .count();
                 let items: Vec<ReelItem> = d
                     .items
                     .iter()
@@ -381,6 +374,26 @@ impl ReelsEngine {
                         added_by: "auto".into(),
                     })
                     .collect();
+                day_ids.push(d.id.clone());
+                published.push(d.id.clone());
+                // Stable for a day: an identical reel already published is left untouched
+                // (created_at / status / mp4 / audio).
+                if day_existing
+                    .iter()
+                    .any(|r| r.id == d.id && store::same_items(&r.items, &items))
+                {
+                    continue;
+                }
+                let n_photos = d
+                    .items
+                    .iter()
+                    .filter(|m| kind_of(&m.entry.name) == "photo")
+                    .count();
+                let n_videos = d
+                    .items
+                    .iter()
+                    .filter(|m| kind_of(&m.entry.name) == "video")
+                    .count();
                 let hashes: Vec<String> = d.items.iter().map(|m| m.entry.hash.clone()).collect();
                 self.rstore.upsert(Reel {
                     id: d.id.clone(),
@@ -395,8 +408,7 @@ impl ReelsEngine {
                     mp4: None,
                 });
                 self.rstore.mark_used(&hashes, &day);
-                day_ids.push(d.id.clone());
-                published.push(d.id);
+                changed_ids.push(d.id);
             }
             // Regeneration replaces the day's set; days that now yield no reel lose theirs.
             self.rstore.retain_day(&day, &day_ids);
@@ -407,7 +419,7 @@ impl ReelsEngine {
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = Some(now_utc_human());
         if cfg.export_mp4_auto && export::ffmpeg_available() {
-            for id in &published {
+            for id in &changed_ids {
                 let _ = self.start_export(id);
             }
         }
@@ -836,11 +848,12 @@ mod tests {
 
     #[test]
     fn used_items_respected_unless_day_has_fewer_than_4_fresh() {
-        // 6 items, 2 used recently -> 4 fresh >= 4: only fresh are used
+        // 6 items, 2 used on an earlier day -> 4 fresh >= 4: only fresh are used
         let (_td, store, eng, slug) = engine();
         let hashes = record_photos(&store, &slug, 6);
         let today = local_today();
-        eng.reels_store().mark_used(&hashes[..2], &today);
+        let earlier = day_before(&today);
+        eng.reels_store().mark_used(&hashes[..2], &earlier);
         assert_eq!(eng.generate_once(&today), 1);
         let r = eng.reels_store().list(None).remove(0);
         assert_eq!(r.items.len(), 4);
@@ -856,12 +869,116 @@ mod tests {
             .iter()
             .all(|it| !used_stored.contains(&it.stored_as)));
 
-        // 5 items, 2 used recently -> 3 fresh < 4: all 5 items are used
+        // 5 items, 2 used on an earlier day -> 3 fresh < 4: all 5 items are used
         let (_td2, store2, eng2, slug2) = engine();
         let hashes2 = record_photos(&store2, &slug2, 5);
-        eng2.reels_store().mark_used(&hashes2[..2], &today);
+        eng2.reels_store().mark_used(&hashes2[..2], &earlier);
         assert_eq!(eng2.generate_once(&today), 1);
         assert_eq!(eng2.reels_store().list(None)[0].items.len(), 5);
+
+        // Items already used *today* stay fresh when today is regenerated:
+        // 4 items, all marked used today -> no flip, the same reel is kept.
+        let (_td3, store3, eng3, slug3) = engine();
+        let hashes3 = record_photos(&store3, &slug3, 4);
+        eng3.reels_store().mark_used(&hashes3, &today);
+        assert_eq!(eng3.generate_once(&today), 1);
+        assert_eq!(eng3.reels_store().list(None)[0].items.len(), 4);
+    }
+
+    fn day_before(day: &str) -> String {
+        (NaiveDate::parse_from_str(day, "%Y-%m-%d").unwrap() - chrono::Duration::days(1))
+            .format("%Y-%m-%d")
+            .to_string()
+    }
+
+    #[test]
+    fn same_day_regeneration_is_stable_and_keeps_mp4() {
+        // 20 items on one day: three runs must publish the same reel, untouched.
+        let (_td, store, eng, slug) = engine();
+        record_photos(&store, &slug, 20);
+        let today = local_today();
+        assert_eq!(eng.generate_once(&today), 1);
+        let first = eng.reels_store().list(None).remove(0);
+        assert_eq!(first.items.len(), 12);
+        let id = first.id.clone();
+        let items_of = |r: &Reel| -> Vec<(String, String)> {
+            r.items
+                .iter()
+                .map(|it| (it.device.clone(), it.stored_as.clone()))
+                .collect()
+        };
+        for _ in 0..2 {
+            assert_eq!(eng.generate_once(&today), 1);
+            let again = eng.reels_store().get(&id).unwrap();
+            assert_eq!(items_of(&first), items_of(&again));
+            assert_eq!(first.created_at, again.created_at);
+            assert_eq!(eng.reels_store().list(None).len(), 1);
+        }
+
+        // Export state survives an unchanged regeneration...
+        eng.reels_store()
+            .set_status(&id, "ready", Some("reel.mp4".into()));
+        let out_dir = eng.reels_dir().join(&id);
+        std::fs::create_dir_all(&out_dir).unwrap();
+        std::fs::write(out_dir.join("reel.mp4"), b"mp4").unwrap();
+        assert_eq!(eng.generate_once(&today), 1);
+        let kept = eng.reels_store().get(&id).unwrap();
+        assert_eq!(kept.mp4.as_deref(), Some("reel.mp4"));
+        assert!(out_dir.join("reel.mp4").exists());
+        // ...but changing the day's items re-publishes it without the stale mp4.
+        record_bytes(
+            &store,
+            &slug,
+            "extra.jpg",
+            "image/jpeg",
+            b"extra-unique-photo",
+        );
+        assert_eq!(eng.generate_once(&today), 1);
+        let changed = eng.reels_store().get(&id).unwrap();
+        assert!(changed.mp4.is_none());
+        assert!(!out_dir.join("reel.mp4").exists());
+    }
+
+    #[test]
+    fn earlier_day_used_items_are_not_fresh_today() {
+        // A used item from an earlier day is excluded from fresh when >= 4 fresh exist.
+        let (_td, store, eng, slug) = engine();
+        let today = local_today();
+        let hashes = record_photos(&store, &slug, 5);
+        eng.reels_store()
+            .mark_used(&hashes[..1], &day_before(&today));
+        assert_eq!(eng.generate_once(&today), 1);
+        let r = eng.reels_store().list(None).remove(0);
+        assert_eq!(r.items.len(), 4);
+        let used_stored = store
+            .list(&slug)
+            .into_iter()
+            .find(|e| e.hash == hashes[0])
+            .unwrap()
+            .stored_as;
+        assert!(r.items.iter().all(|it| it.stored_as != used_stored));
+
+        // Fewer than 4 fresh (3 fresh, 1 used earlier): fall back to all 4 kept items.
+        let (_td2, store2, eng2, slug2) = engine();
+        let hashes2 = record_photos(&store2, &slug2, 4);
+        eng2.reels_store()
+            .mark_used(&hashes2[..1], &day_before(&today));
+        assert_eq!(eng2.generate_once(&today), 1);
+        assert_eq!(eng2.reels_store().list(None).remove(0).items.len(), 4);
+
+        // An item used on the day itself is still fresh when that day is regenerated.
+        let (_td3, store3, eng3, slug3) = engine();
+        let hashes3 = record_photos(&store3, &slug3, 5);
+        eng3.reels_store().mark_used(&hashes3[..1], &today);
+        assert_eq!(eng3.generate_once(&today), 1);
+        let r3 = eng3.reels_store().list(None).remove(0);
+        let today_stored = store3
+            .list(&slug3)
+            .into_iter()
+            .find(|e| e.hash == hashes3[0])
+            .unwrap()
+            .stored_as;
+        assert!(r3.items.iter().any(|it| it.stored_as == today_stored));
     }
 
     #[test]
