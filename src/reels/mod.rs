@@ -1,5 +1,7 @@
 //! Daily memory reels: shared types and pure helpers.
 
+pub mod store;
+
 use std::collections::HashMap;
 
 use chrono::{FixedOffset, Local, NaiveDate, NaiveDateTime, TimeZone};

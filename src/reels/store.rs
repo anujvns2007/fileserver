@@ -1,0 +1,599 @@
+//! Reel index, memory and config persistence.
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+
+use chrono::{Local, NaiveDate, NaiveDateTime};
+use serde::de::DeserializeOwned;
+
+use super::{MemRemoved, Memory, Reel, ReelAudio, ReelItem, ReelsConfig};
+
+const REMOVED_DAYS: i64 = 90;
+const USED_DAYS: i64 = 7;
+const KEEP_DAYS: i64 = 30;
+
+pub struct ReelStore {
+    dir: PathBuf,
+    dest: PathBuf,
+    index: Mutex<Vec<Reel>>,
+    memory: Mutex<Memory>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn parse_day(s: &str) -> Option<NaiveDate> {
+    NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()
+}
+
+fn age_days(today: NaiveDate, at: &str) -> Option<i64> {
+    parse_day(at).map(|d| (today - d).num_days())
+}
+
+fn removed_recent(mem: &Memory, device: &str, stored_as: &str, today: NaiveDate) -> bool {
+    mem.removed.iter().any(|r| {
+        r.device == device
+            && r.stored_as == stored_as
+            && age_days(today, &r.at).is_some_and(|d| d < REMOVED_DAYS)
+    })
+}
+
+fn sort_reels(idx: &mut [Reel]) {
+    idx.sort_by(|a, b| b.date.cmp(&a.date).then_with(|| a.id.cmp(&b.id)));
+}
+
+fn write_atomic(path: &Path, body: &str) -> io::Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    std::fs::write(&tmp, body)?;
+    std::fs::rename(&tmp, path)
+}
+
+fn read_json<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
+    match std::fs::read_to_string(path) {
+        Ok(t) => serde_json::from_str(&t)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(T::default()),
+        Err(e) => Err(e),
+    }
+}
+
+impl ReelStore {
+    pub fn open(reels_dir: &Path, dest: &Path) -> io::Result<Self> {
+        std::fs::create_dir_all(reels_dir)?;
+        let index: Vec<Reel> = read_json(&reels_dir.join("index.json"))?;
+        let memory: Memory = read_json(&reels_dir.join("memory.json"))?;
+        let store = Self {
+            dir: reels_dir.to_path_buf(),
+            dest: dest.to_path_buf(),
+            index: Mutex::new(index),
+            memory: Mutex::new(memory),
+        };
+        store.filter_removed();
+        Ok(store)
+    }
+
+    fn filter_removed(&self) {
+        let today = Local::now().date_naive();
+        let mut idx = lock(&self.index);
+        let mem = lock(&self.memory);
+        for reel in idx.iter_mut() {
+            reel.items
+                .retain(|it| !removed_recent(&mem, &it.device, &it.stored_as, today));
+        }
+    }
+
+    fn save_index(&self, idx: &[Reel]) {
+        let body = serde_json::to_string_pretty(idx).unwrap_or_default();
+        let _ = write_atomic(&self.dir.join("index.json"), &body);
+    }
+
+    fn save_memory(&self, mem: &Memory) {
+        let body = serde_json::to_string_pretty(mem).unwrap_or_default();
+        let _ = write_atomic(&self.dir.join("memory.json"), &body);
+    }
+
+    pub fn list(&self, device: Option<&str>) -> Vec<Reel> {
+        let idx = lock(&self.index);
+        let mut out: Vec<Reel> = idx
+            .iter()
+            .filter(|r| match device {
+                None => true,
+                Some(dev) => r.items.iter().any(|it| it.device == dev),
+            })
+            .cloned()
+            .collect();
+        sort_reels(&mut out);
+        out
+    }
+
+    pub fn get(&self, id: &str) -> Option<Reel> {
+        lock(&self.index).iter().find(|r| r.id == id).cloned()
+    }
+
+    pub fn upsert(&self, mut reel: Reel) {
+        let today = Local::now().date_naive();
+        let mut idx = lock(&self.index);
+        let mem = lock(&self.memory);
+        reel.items
+            .retain(|it| !removed_recent(&mem, &it.device, &it.stored_as, today));
+        match idx.iter_mut().find(|r| r.id == reel.id) {
+            Some(existing) => {
+                if reel.audio.is_none() {
+                    reel.audio = existing.audio.take();
+                }
+                *existing = reel;
+            }
+            None => idx.push(reel),
+        }
+        sort_reels(&mut idx);
+        self.save_index(&idx);
+    }
+
+    pub fn remove_item(&self, id: &str, device: &str, stored_as: &str) -> Option<Reel> {
+        let mut idx = lock(&self.index);
+        let mut mem = lock(&self.memory);
+        let reel = idx.iter_mut().find(|r| r.id == id)?;
+        reel.items
+            .retain(|it| !(it.device == device && it.stored_as == stored_as));
+        let at = Local::now().date_naive().format("%Y-%m-%d").to_string();
+        if let Some(entry) = mem
+            .removed
+            .iter_mut()
+            .find(|r| r.device == device && r.stored_as == stored_as)
+        {
+            entry.at = at;
+        } else {
+            mem.removed.push(MemRemoved {
+                device: device.to_string(),
+                stored_as: stored_as.to_string(),
+                at,
+            });
+        }
+        let out = reel.clone();
+        self.save_memory(&mem);
+        self.save_index(&idx);
+        Some(out)
+    }
+
+    pub fn restore_item(
+        &self,
+        id: &str,
+        device: &str,
+        stored_as: &str,
+        item: Option<ReelItem>,
+    ) -> Option<Reel> {
+        let mut idx = lock(&self.index);
+        let mut mem = lock(&self.memory);
+        if !idx.iter().any(|r| r.id == id) {
+            return None;
+        }
+        let before = mem.removed.len();
+        mem.removed
+            .retain(|r| !(r.device == device && r.stored_as == stored_as));
+        if mem.removed.len() != before {
+            self.save_memory(&mem);
+        }
+        let reel = idx.iter_mut().find(|r| r.id == id)?;
+        let mut added = false;
+        if let Some(it) = item {
+            if !reel
+                .items
+                .iter()
+                .any(|x| x.device == device && x.stored_as == stored_as)
+            {
+                reel.items.push(it);
+                added = true;
+            }
+        }
+        let out = reel.clone();
+        if added {
+            self.save_index(&idx);
+        }
+        Some(out)
+    }
+
+    pub fn set_audio(&self, id: &str, audio: Option<ReelAudio>) -> Option<Reel> {
+        let mut idx = lock(&self.index);
+        let reel = idx.iter_mut().find(|r| r.id == id)?;
+        reel.audio = audio;
+        let out = reel.clone();
+        self.save_index(&idx);
+        Some(out)
+    }
+
+    pub fn set_status(&self, id: &str, status: &str, mp4: Option<String>) -> Option<Reel> {
+        let mut idx = lock(&self.index);
+        let reel = idx.iter_mut().find(|r| r.id == id)?;
+        reel.status = status.to_string();
+        reel.mp4 = mp4;
+        let out = reel.clone();
+        self.save_index(&idx);
+        Some(out)
+    }
+
+    pub fn record_save(&self, hash: &str) {
+        let mut mem = lock(&self.memory);
+        *mem.saved.entry(hash.to_string()).or_insert(0) += 1;
+        self.save_memory(&mem);
+    }
+
+    pub fn is_removed(&self, device: &str, stored_as: &str, now: NaiveDateTime) -> bool {
+        let mem = lock(&self.memory);
+        removed_recent(&mem, device, stored_as, now.date())
+    }
+
+    pub fn mark_used(&self, hashes: &[String], date: &str) {
+        let mut mem = lock(&self.memory);
+        for h in hashes {
+            mem.used.insert(h.clone(), date.to_string());
+        }
+        self.save_memory(&mem);
+    }
+
+    pub fn used_recently(&self, hash: &str, today: &str) -> bool {
+        let mem = lock(&self.memory);
+        let Some(today) = parse_day(today) else {
+            return false;
+        };
+        mem.used
+            .get(hash)
+            .and_then(|at| age_days(today, at))
+            .is_some_and(|d| d < USED_DAYS)
+    }
+
+    pub fn prune(&self, today: &str) {
+        let Some(today) = parse_day(today) else {
+            return;
+        };
+        let mut idx = lock(&self.index);
+        let mut mem = lock(&self.memory);
+        let cutoff = today - chrono::Duration::days(KEEP_DAYS);
+        idx.retain(|r| parse_day(&r.date).map_or(true, |d| d >= cutoff));
+        mem.used
+            .retain(|_, at| age_days(today, at).is_some_and(|d| d < USED_DAYS));
+        mem.removed
+            .retain(|r| age_days(today, &r.at).is_some_and(|d| d < REMOVED_DAYS));
+        self.save_index(&idx);
+        self.save_memory(&mem);
+    }
+
+    pub fn config(&self) -> ReelsConfig {
+        std::fs::read_to_string(self.dest.join("config.json"))
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .and_then(|v| v.get("reels").cloned())
+            .and_then(|r| serde_json::from_value::<ReelsConfig>(r).ok())
+            .unwrap_or_default()
+            .normalized()
+    }
+
+    pub fn set_config(&self, cfg: ReelsConfig) {
+        let path = self.dest.join("config.json");
+        let mut v: serde_json::Value = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .filter(|v: &serde_json::Value| v.is_object())
+            .unwrap_or_else(|| serde_json::json!({}));
+        if let Ok(reels) = serde_json::to_value(cfg.normalized()) {
+            v["reels"] = reels;
+        }
+        let _ = std::fs::create_dir_all(&self.dest);
+        let _ = write_atomic(&path, &serde_json::to_string_pretty(&v).unwrap_or_default());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::{Duration, Local};
+    use std::fs;
+
+    fn item(device: &str, stored_as: &str) -> ReelItem {
+        ReelItem {
+            device: device.into(),
+            stored_as: stored_as.into(),
+            name: format!("{stored_as}.jpg"),
+            kind: "photo".into(),
+            mime: "image/jpeg".into(),
+            size: 10,
+            start_sec: None,
+            caption: None,
+            added_by: "auto".into(),
+        }
+    }
+
+    fn reel(id: &str, date: &str, items: Vec<ReelItem>) -> Reel {
+        Reel {
+            id: id.into(),
+            date: date.into(),
+            title: "T".into(),
+            subtitle: "S".into(),
+            tags: vec![],
+            items,
+            audio: None,
+            created_at: "2026-12-31 00:00:00".into(),
+            status: "ready".into(),
+            mp4: None,
+        }
+    }
+
+    fn audio() -> ReelAudio {
+        ReelAudio {
+            source: "online".into(),
+            sha: "abc".into(),
+            name: "song.mp3".into(),
+            title: Some("Song".into()),
+            artist: None,
+            license: None,
+            url: None,
+            sha_file: "abc_song.mp3".into(),
+        }
+    }
+
+    fn store() -> (tempfile::TempDir, ReelStore) {
+        let td = tempfile::tempdir().unwrap();
+        let s = ReelStore::open(&td.path().join("reels"), td.path()).unwrap();
+        (td, s)
+    }
+
+    fn today_str() -> String {
+        Local::now().date_naive().format("%Y-%m-%d").to_string()
+    }
+
+    fn read_memory(td: &tempfile::TempDir) -> serde_json::Value {
+        serde_json::from_str(&fs::read_to_string(td.path().join("reels/memory.json")).unwrap())
+            .unwrap()
+    }
+
+    #[test]
+    fn list_newest_first_and_device_filter() {
+        let (_td, s) = store();
+        s.upsert(reel("2026-12-30-day", "2026-12-30", vec![item("alex", "a1")]));
+        s.upsert(reel(
+            "2026-12-31-beach",
+            "2026-12-31",
+            vec![item("alex", "a2"), item("sam", "s1")],
+        ));
+        let all = s.list(None);
+        assert_eq!(
+            all.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            vec!["2026-12-31-beach", "2026-12-30-day"]
+        );
+        assert_eq!(s.list(Some("alex")).len(), 2);
+        let sam = s.list(Some("sam"));
+        assert_eq!(sam.len(), 1);
+        assert_eq!(sam[0].id, "2026-12-31-beach");
+        assert!(s.list(Some("nobody")).is_empty());
+    }
+
+    #[test]
+    fn list_ties_sorted_by_id_asc() {
+        let (_td, s) = store();
+        s.upsert(reel("2026-12-31-sun", "2026-12-31", vec![item("alex", "a1")]));
+        s.upsert(reel("2026-12-31-beach", "2026-12-31", vec![item("alex", "a2")]));
+        let ids: Vec<_> = s.list(None).into_iter().map(|r| r.id).collect();
+        assert_eq!(ids, vec!["2026-12-31-beach", "2026-12-31-sun"]);
+    }
+
+    #[test]
+    fn remove_and_restore_item() {
+        let (td, s) = store();
+        let r = reel(
+            "2026-12-31-beach",
+            "2026-12-31",
+            vec![item("alex", "a1"), item("alex", "a2")],
+        );
+        s.upsert(r);
+        let removed = s.remove_item("2026-12-31-beach", "alex", "a1").unwrap();
+        assert_eq!(removed.items.len(), 1);
+        assert_eq!(removed.items[0].stored_as, "a2");
+        let now = Local::now().naive_local();
+        assert!(s.is_removed("alex", "a1", now));
+        assert!(!s.is_removed("alex", "a2", now));
+        assert!(s.remove_item("nope", "alex", "a1").is_none());
+        assert_eq!(read_memory(&td)["removed"][0]["at"], today_str());
+        assert_eq!(read_memory(&td)["removed"][0]["device"], "alex");
+
+        let restored = s
+            .restore_item("2026-12-31-beach", "alex", "a1", Some(item("alex", "a1")))
+            .unwrap();
+        assert_eq!(restored.items.len(), 2);
+        assert!(restored.items.iter().any(|i| i.stored_as == "a1"));
+        assert!(!s.is_removed("alex", "a1", now));
+        // restoring an already-present item does not duplicate it
+        let again = s
+            .restore_item("2026-12-31-beach", "alex", "a1", Some(item("alex", "a1")))
+            .unwrap();
+        assert_eq!(again.items.len(), 2);
+        assert!(s.restore_item("nope", "alex", "a1", None).is_none());
+
+        // without the item payload, memory is cleared but the item is not re-added
+        s.remove_item("2026-12-31-beach", "alex", "a1").unwrap();
+        let r2 = s
+            .restore_item("2026-12-31-beach", "alex", "a1", None)
+            .unwrap();
+        assert_eq!(r2.items.len(), 1);
+        assert!(!s.is_removed("alex", "a1", now));
+    }
+
+    #[test]
+    fn is_removed_window_is_90_days() {
+        let td = tempfile::tempdir().unwrap();
+        let dir = td.path().join("reels");
+        fs::create_dir_all(&dir).unwrap();
+        let today = Local::now().date_naive();
+        let recent = (today - Duration::days(89)).format("%Y-%m-%d").to_string();
+        let old = (today - Duration::days(90)).format("%Y-%m-%d").to_string();
+        let mem = serde_json::json!({"removed":[
+            {"device":"alex","stored_as":"a1","at":recent},
+            {"device":"alex","stored_as":"a2","at":old}
+        ]});
+        fs::write(dir.join("memory.json"), mem.to_string()).unwrap();
+        let idx = vec![reel(
+            "2026-12-31-beach",
+            "2026-12-31",
+            vec![item("alex", "a1"), item("alex", "a2")],
+        )];
+        fs::write(dir.join("index.json"), serde_json::to_string(&idx).unwrap()).unwrap();
+        let s = ReelStore::open(&dir, td.path()).unwrap();
+        let r = s.get("2026-12-31-beach").unwrap();
+        assert_eq!(r.items.len(), 1);
+        assert_eq!(r.items[0].stored_as, "a2");
+        let now = today.and_hms_opt(12, 0, 0).unwrap();
+        assert!(s.is_removed("alex", "a1", now));
+        assert!(!s.is_removed("alex", "a2", now));
+        assert!(!s.is_removed("other", "a1", now));
+    }
+
+    #[test]
+    fn prune_drops_old_reels_and_old_used() {
+        let (td, s) = store();
+        s.upsert(reel("2026-12-01-x", "2026-12-01", vec![item("alex", "a1")]));
+        s.upsert(reel("2027-01-02-edge", "2027-01-02", vec![item("alex", "a3")]));
+        s.upsert(reel("2027-01-20-y", "2027-01-20", vec![item("alex", "a2")]));
+        s.mark_used(&["h1".into()], "2027-01-28");
+        s.mark_used(&["h3".into()], "2027-01-20");
+        s.prune("2027-02-01");
+        let ids: Vec<_> = s.list(None).into_iter().map(|r| r.id).collect();
+        assert_eq!(ids, vec!["2027-01-20-y", "2027-01-02-edge"]);
+        assert!(s.used_recently("h1", "2027-02-01"));
+        assert!(!s.used_recently("h3", "2027-02-01"));
+        assert!(read_memory(&td)["used"].get("h3").is_none());
+        assert!(read_memory(&td)["used"].get("h1").is_some());
+        drop(s);
+        let s = ReelStore::open(&td.path().join("reels"), td.path()).unwrap();
+        assert_eq!(s.list(None).len(), 2);
+        assert!(!s.used_recently("h3", "2027-02-01"));
+    }
+
+    #[test]
+    fn record_save_increments() {
+        let (td, s) = store();
+        s.record_save("hash1");
+        s.record_save("hash1");
+        s.record_save("hash2");
+        drop(s);
+        let _s = ReelStore::open(&td.path().join("reels"), td.path()).unwrap();
+        let mem = read_memory(&td);
+        assert_eq!(mem["saved"]["hash1"], 2);
+        assert_eq!(mem["saved"]["hash2"], 1);
+    }
+
+    #[test]
+    fn used_recently_window_is_7_days() {
+        let (_td, s) = store();
+        s.mark_used(&["h1".into()], "2026-12-31");
+        s.mark_used(&["h2".into()], "2026-12-24");
+        assert!(s.used_recently("h1", "2026-12-31"));
+        assert!(s.used_recently("h1", "2027-01-06"));
+        assert!(!s.used_recently("h1", "2027-01-07"));
+        assert!(!s.used_recently("h2", "2026-12-31"));
+        assert!(!s.used_recently("unknown", "2026-12-31"));
+    }
+
+    #[test]
+    fn config_round_trips_and_preserves_other_keys() {
+        let td = tempfile::tempdir().unwrap();
+        fs::write(
+            td.path().join("config.json"),
+            r#"{"quota_bytes": 123, "reels": {"per_day": 3}}"#,
+        )
+        .unwrap();
+        let s = ReelStore::open(&td.path().join("reels"), td.path()).unwrap();
+        let mut cfg = s.config();
+        cfg.per_day = 2;
+        cfg.music_sources = vec!["http://example/x.json".into()];
+        s.set_config(cfg);
+        let v: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(td.path().join("config.json")).unwrap())
+                .unwrap();
+        assert_eq!(v["quota_bytes"], 123);
+        assert_eq!(v["reels"]["per_day"], 2);
+        assert_eq!(v["reels"]["music_sources"][0], "http://example/x.json");
+        let got = s.config();
+        assert_eq!(got.per_day, 2);
+        assert_eq!(got.music_sources, vec!["http://example/x.json".to_string()]);
+        // normalization is applied on save
+        let mut bad = s.config();
+        bad.per_day = 9;
+        s.set_config(bad);
+        assert_eq!(s.config().per_day, 3);
+    }
+
+    #[test]
+    fn config_defaults_without_file() {
+        let (_td, s) = store();
+        let c = s.config();
+        assert!(c.enabled);
+        assert_eq!(c.per_day, 3);
+        assert!(c.allow_online_music);
+        assert!(!c.export_mp4_auto);
+        assert_eq!(c.tz_offset_hours, None);
+    }
+
+    #[test]
+    fn removed_items_persist_and_survive_reupsert() {
+        let (td, s) = store();
+        let r = reel(
+            "2026-12-31-beach",
+            "2026-12-31",
+            vec![item("alex", "a1"), item("alex", "a2")],
+        );
+        s.upsert(r.clone());
+        s.remove_item("2026-12-31-beach", "alex", "a1").unwrap();
+        drop(s);
+        let s = ReelStore::open(&td.path().join("reels"), td.path()).unwrap();
+        let got = s.get("2026-12-31-beach").unwrap();
+        assert_eq!(got.items.len(), 1);
+        assert_eq!(got.items[0].stored_as, "a2");
+        // re-upserting the full reel keeps the removed item out
+        s.upsert(r);
+        let got = s.get("2026-12-31-beach").unwrap();
+        assert_eq!(got.items.len(), 1);
+        assert_eq!(got.items[0].stored_as, "a2");
+        assert!(s.is_removed("alex", "a1", Local::now().naive_local()));
+    }
+
+    #[test]
+    fn upsert_keeps_picked_audio_when_incoming_none() {
+        let (_td, s) = store();
+        let r = reel("2026-12-31-beach", "2026-12-31", vec![item("alex", "a1")]);
+        s.upsert(r.clone());
+        let a = s.set_audio("2026-12-31-beach", Some(audio())).unwrap();
+        assert_eq!(a.audio.as_ref().unwrap().sha, "abc");
+        s.upsert(r.clone());
+        let g = s.get("2026-12-31-beach").unwrap();
+        assert_eq!(g.audio.as_ref().unwrap().sha_file, "abc_song.mp3");
+        // an explicit incoming pick replaces the stored one
+        let mut r2 = r;
+        r2.audio = Some(ReelAudio {
+            sha: "def".into(),
+            ..audio()
+        });
+        s.upsert(r2);
+        assert_eq!(s.get("2026-12-31-beach").unwrap().audio.unwrap().sha, "def");
+        // set_audio(None) clears it
+        assert!(s.set_audio("2026-12-31-beach", None).unwrap().audio.is_none());
+        assert!(s.set_audio("nope", None).is_none());
+    }
+
+    #[test]
+    fn set_status_updates_and_persists() {
+        let (td, s) = store();
+        s.upsert(reel("2026-12-31-beach", "2026-12-31", vec![item("alex", "a1")]));
+        let r = s.set_status("2026-12-31-beach", "rendering", None).unwrap();
+        assert_eq!(r.status, "rendering");
+        assert!(s.set_status("nope", "ready", None).is_none());
+        drop(s);
+        let s = ReelStore::open(&td.path().join("reels"), td.path()).unwrap();
+        assert_eq!(s.get("2026-12-31-beach").unwrap().status, "rendering");
+        s.set_status("2026-12-31-beach", "ready", Some("reel.mp4".into()));
+        let g = s.get("2026-12-31-beach").unwrap();
+        assert_eq!(g.status, "ready");
+        assert_eq!(g.mp4.as_deref(), Some("reel.mp4"));
+    }
+}
