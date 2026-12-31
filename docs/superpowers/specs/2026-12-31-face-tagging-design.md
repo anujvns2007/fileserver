@@ -108,8 +108,11 @@ Desktop IPC (`src/bin/deskapp.rs`): `search_faces` (GET `/api/faces?hash=`) and
 
 Both viewers (phone `assets/index.html`, desktop `desktop/index.html`):
 
-- When a photo opens, `loadFaces(item)` fetches `/api/faces?hash=`, loads the
-  natural image size, and renders:
+- Face tagging is off by default and resets to off on every photo open. A
+  **Faces** toggle button (`#vFacesBtn`, `aria-pressed`) appears in the viewer
+  header only when the photo has detected faces. `loadFaces(item)` fetches
+  `/api/faces?hash=` and loads the natural image size; while the toggle is on
+  it draws:
   - an overlay layer (`.pe-faces`) over the canvas with a box per face
     (`.pe-face`, green `.named` with a label chip); boxes follow zoom/pan
     (redrawn on the 500 ms tick using `lastFaceList`/`lastFaceNatural`);
@@ -118,7 +121,8 @@ Both viewers (phone `assets/index.html`, desktop `desktop/index.html`):
     blur or change calls `tagFace` (POST `/api/faces/tag`), shows a toast
     "Tagged as X — same face is now recognized in other photos", and
     refreshes the chips and overlay. Tapping a box focuses its chip input.
-- `clearFaces()` on open/close. Cache-busting: scripts `?v=5`, SW `VERSION=v6`.
+- `clearFaces()` on open/close; toggle off clears the boxes/chips without
+  changing tags. Cache-busting: scripts `?v=5`, SW `VERSION=v7`.
 
 ## Verification
 

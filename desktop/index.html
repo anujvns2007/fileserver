@@ -211,6 +211,9 @@
   .vhead .nm { font-size: 14px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .vhead .meta { font-size: 12px; }
   .vclose.vnav { padding: 8px 14px; font-size: 20px; line-height: 1; }
+  #vFacesBtn { margin-left: 0; }
+  #vFacesBtn[hidden] { display: none; }
+  #vFacesBtn[aria-pressed="true"] { border-color: #22c55e; color: #15803d; background: rgba(34,197,94,.12); }
   .vclose.vnav[hidden] { display: none; }
   .vclose { margin-left: auto; border: 1.5px solid var(--field-border); border-radius: 10px; padding: 7px 12px; font-weight: 650; font-size: 13px; background: var(--field); color: var(--ink); }
   .vbody { position: relative; background: var(--viewer-body); display: grid; place-items: center; overflow: hidden; min-height: 0; }
@@ -238,7 +241,7 @@
   .pe-stage.pe-grabbing { cursor: grabbing; }
   .pe-canvas { position: absolute; left: 0; top: 0; display: block; max-width: none; max-height: none; background: transparent; user-select: none; -webkit-user-drag: none; pointer-events: none; }
   .pe-faces { position: absolute; inset: 0; pointer-events: none; z-index: 3; }
-  .pe-face { position: absolute; border: 2px solid rgba(255,255,255,.85); border-radius: 8px; pointer-events: auto; cursor: pointer; box-sizing: border-box; }
+  .pe-face { position: absolute; border: 2px solid rgba(255,255,255,.85); border-radius: 8px; pointer-events: auto; cursor: pointer; box-sizing: border-box; background: transparent; padding: 0; }
   .pe-face.named { border-color: #22c55e; }
   .pe-face .pe-facename { position: absolute; left: 0; top: -22px; background: rgba(0,0,0,.72); color: #fff; font-size: 11px; font-weight: 700; padding: 2px 6px; border-radius: 6px; white-space: nowrap; }
   .pe-face.named .pe-facename { background: rgba(34,197,94,.9); color: #06240f; }
@@ -527,6 +530,7 @@
       <span class="meta" id="vMeta"></span>
       <button class="vclose vnav" id="vPrev" aria-label="Previous photo" title="Previous (←)">‹</button>
       <button class="vclose vnav" id="vNext" aria-label="Next photo" title="Next (→)">›</button>
+      <button class="vclose" id="vFacesBtn" aria-pressed="false" aria-label="Show face tags" title="Show face tags" hidden>Faces</button>
       <button class="vclose" id="vClose">Close</button>
     </div>
     <div class="vbody" id="vBody"></div>
@@ -1278,6 +1282,29 @@
   let lastFaceNatural = null;
   let lastFaceList = [];
   let faceTimer = null;
+  // Face tagging is opt-in per photo: hidden until the Faces header button is pressed.
+  let faceShow = false;
+  function setFaceToggle(show, enabled) {
+    faceShow = !!show;
+    const btn = $("vFacesBtn");
+    if (!btn) return;
+    btn.hidden = !enabled;
+    btn.setAttribute("aria-pressed", faceShow ? "true" : "false");
+    btn.textContent = "Faces";
+    btn.title = faceShow ? "Hide face tags" : "Show face tags";
+  }
+  function showFaces() { return faceShow && lastFaceList.length > 0; }
+  function applyFaces() {
+    const box = $("vFaces");
+    if (showFaces()) {
+      renderFaceBar(lastFaceList, lastFaceNatural);
+      drawFaceOverlay(lastFaceList.map((x) => ({ ...x, hash: (viewerList[viewerIdx] || {}).hash })));
+    } else {
+      if (box) { box.hidden = true; box.innerHTML = ""; }
+      document.querySelectorAll(".pe-faces").forEach((el) => el.remove());
+    }
+  }
+  $("vFacesBtn").onclick = () => { setFaceToggle(!faceShow, true); applyFaces(); };
   function clearFaces() {
     clearTimeout(faceTimer);
     lastFaceList = [];
@@ -1334,7 +1361,7 @@
     lastFaceList = faces || [];
     const box = $("vFaces");
     if (!box) return;
-    if (!faces.length) { box.hidden = true; box.innerHTML = ""; return; }
+    if (!showFaces()) { box.hidden = true; box.innerHTML = ""; return; }
     box.hidden = false;
     const cur = viewerList[viewerIdx];
     const hash = cur && cur.hash;
@@ -1353,23 +1380,25 @@
   }
   async function loadFaces(f) {
     clearFaces();
+    setFaceToggle(false, false);
     if (!f || !f.hash) return;
     const hash = f.hash;
     const r = await ipc({ cmd: "search_faces", hash });
     if (!r || !r.ok || !r.faces || !r.faces.length) return;
     const cur = viewerList[viewerIdx];
     if (!cur || cur.hash !== hash) return;
+    lastFaceList = r.faces.map((x) => ({ ...x, hash }));
+    setFaceToggle(false, true);
     const img = new Image();
     img.onload = () => {
       const c2 = viewerList[viewerIdx];
       if (!c2 || c2.hash !== hash) return;
       lastFaceNatural = { w: img.naturalWidth, h: img.naturalHeight };
-      renderFaceBar(r.faces, lastFaceNatural);
-      drawFaceOverlay(r.faces.map((x) => ({ ...x, hash })));
+      if (faceShow) applyFaces();
       clearTimeout(faceTimer);
       const tick = () => {
-        if (!lastFaceNatural || !$("vFaces") || $("vFaces").hidden) return;
-        drawFaceOverlay(lastFaceList.map((x) => ({ ...x, hash })));
+        if (!lastFaceList.length) return;
+        if (showFaces() && lastFaceNatural) drawFaceOverlay(lastFaceList);
         faceTimer = setTimeout(tick, 500);
       };
       faceTimer = setTimeout(tick, 500);
