@@ -354,6 +354,9 @@
   .binrow .btn-ghost { flex: 1; min-height: 40px; font-size: 13px; }
   .binrow .btn-del { flex: 1; min-height: 40px; font-size: 13px; font-weight: 600; border: 1.5px solid var(--danger-border); background: var(--field); border-radius: 12px; color: var(--bad, #b91c1c); }
 
+  .howto { font-size: 13px; color: var(--muted); background: var(--card); border: 1.5px solid var(--line); border-radius: 12px; padding: 10px 12px; margin: 0; }
+  .howto summary { cursor: pointer; font-weight: 650; color: var(--ink); }
+  .howto ol { margin: 8px 0 0; padding-left: 20px; display: flex; flex-direction: column; gap: 4px; }
   .offbar { background: var(--bad-soft); color: var(--bad); border: 1.5px solid var(--bad); border-radius: 12px; padding: 10px 12px; font-size: 13px; font-weight: 600; margin-bottom: 10px; display: flex; align-items: center; gap: 8px; justify-content: space-between; }
   .offbar button { border: 1.5px solid currentColor; border-radius: 9px; padding: 6px 12px; font-weight: 650; font-size: 12px; background: transparent; color: inherit; min-height: 36px; }
   .bulkbar { display: none; align-items: center; gap: 8px; padding: 8px 10px; background: var(--accent-soft); border-radius: 12px; margin-bottom: 8px; flex-wrap: wrap; }
@@ -532,6 +535,7 @@
   <p class="error" id="loginError" role="alert"></p>
   <button class="btn-primary" id="loginBtn">Log in</button>
   <p class="foot"><span id="authHint">New here? Tap “Create account”. Your folder is kept for your username.</span></p>
+  <details class="howto"><summary>How does this work?</summary><ol><li>Create an account (or log in) — files go to your own folder on the computer.</li><li>Tap a tile: <b>Photos &amp; videos</b>, <b>Files</b> or <b>Folder</b> to pick what to send.</li><li>Press <b>Send</b>. You can pause and resume at any time.</li><li>Open <b>Files</b> below to view, edit or delete what is on the computer.</li></ol></details>
 </section>
 
 <section id="app">
@@ -573,10 +577,10 @@
 
   <div class="panel" id="sendPanel">
     <div class="row">
-      <div class="seg" role="tablist">
-        <button class="segbtn on" id="tabFiles" role="tab" aria-selected="true">Files</button>
-        <button class="segbtn" id="tabDupes" role="tab" aria-selected="false">Duplicates <span id="dupeBadge" class="badge-n">0</span></button>
-        <button class="segbtn" id="tabBin" role="tab" aria-selected="false">Bin <span id="binBadge" class="badge-n">0</span></button>
+      <div class="seg" role="tablist" aria-label="Library sections">
+        <button class="segbtn on" id="tabFiles" role="tab" aria-selected="true" aria-controls="files" tabindex="0">Files</button>
+        <button class="segbtn" id="tabDupes" role="tab" aria-selected="false" aria-controls="files" tabindex="-1">Duplicates <span id="dupeBadge" class="badge-n">0</span></button>
+        <button class="segbtn" id="tabBin" role="tab" aria-selected="false" aria-controls="files" tabindex="-1">Bin <span id="binBadge" class="badge-n">0</span></button>
       </div>
       <button class="iconbtn" id="refreshBtn" aria-label="Refresh" title="Refresh">↻</button>
     </div>
@@ -611,7 +615,7 @@
 
 
 <div class="voverlay" id="vOverlay">
-  <div class="vbox" role="dialog" aria-modal="true">
+  <div class="vbox" role="dialog" aria-modal="true" aria-label="File viewer">
     <div class="vhead"><div class="grow"><div class="nm" id="vName">—</div><div class="meta" id="vMeta"></div></div><button class="vclose" id="vClose">Close</button></div>
     <div class="vbody" id="vBody"></div>
     <div class="vfoot" id="vFoot"></div>
@@ -1647,7 +1651,20 @@
   }
 
   let viewerFromHistory = false;
+  let viewerReturnFocus = null;
   let activeEditor = null;
+  function trapFocus(ev, root) {
+    if (ev.key !== "Tab") return;
+    const nodes = [...root.querySelectorAll('a[href],button:not([disabled]),input:not([disabled]),select,textarea,[tabindex]:not([tabindex="-1"])')].filter((n) => n.offsetParent !== null);
+    if (!nodes.length) return;
+    const first = nodes[0], last = nodes[nodes.length - 1];
+    if (ev.shiftKey && document.activeElement === first) { ev.preventDefault(); last.focus(); }
+    else if (!ev.shiftKey && document.activeElement === last) { ev.preventDefault(); first.focus(); }
+  }
+  document.addEventListener("keydown", (ev) => {
+    if ($("sheetBack") && !$("sheetBack").hidden) trapFocus(ev, $("sheetBack"));
+    else if ($("vOverlay").classList.contains("on")) trapFocus(ev, $("vOverlay"));
+  });
   function closeViewer(fromPop) {
     if (activeEditor) { try { activeEditor.destroy(); } catch (e) {} activeEditor = null; }
     $("vOverlay").classList.remove("vimg");
@@ -1655,6 +1672,8 @@
     b.querySelectorAll("video").forEach((v) => { try { v.pause(); v.src = ""; } catch (e) {} });
     $("vOverlay").classList.remove("on");
     b.innerHTML = ""; $("vFoot").innerHTML = "";
+    if (viewerReturnFocus && viewerReturnFocus.focus) { try { viewerReturnFocus.focus(); } catch (e) {} }
+    viewerReturnFocus = null;
     if (!fromPop && viewerFromHistory && history.state && history.state.viewer) { viewerFromHistory = false; history.back(); }
     viewerFromHistory = false;
   }
@@ -1667,6 +1686,7 @@
     $("vName").textContent = it.name;
     $("vMeta").textContent = `${fmtSize(it.size)} · ${it.category} · ${it.received || ""}`;
     $("vOverlay").classList.add("on");
+    viewerReturnFocus = document.activeElement;
     try { history.pushState({ viewer: true }, ""); viewerFromHistory = true; } catch (e) {}
     $("vClose").focus();
     const body = $("vBody"), foot = $("vFoot");
@@ -1765,6 +1785,7 @@
       if (!el) continue;
       el.classList.toggle("on", tab === key);
       el.setAttribute("aria-selected", String(tab === key));
+      el.setAttribute("tabindex", tab === key ? "0" : "-1");
     }
     updateBulkBar();
     if (tab === "dupes") refreshDuplicates();

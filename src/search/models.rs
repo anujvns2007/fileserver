@@ -306,23 +306,48 @@ pub async fn download<F: FnMut(usize, u64, u64) + Send>(
             }
         }
         let url = hf_url(base, spec, f);
-        let resp = client
-            .get(&url)
-            .send()
-            .await
-            .map_err(|e| Fail::Decode(e.to_string()))?;
-        if !resp.status().is_success() {
-            return Err(Fail::Decode(format!("{} -> HTTP {}", url, resp.status())));
-        }
         let part = mdir.join(format!("{}.part", f.local));
-        let mut out = tokio::fs::File::create(&part).await?;
+        // Resume a partial download when the server supports HTTP Range.
+        let existing: u64 = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
+        let mut req = client.get(&url);
+        if existing > 0 && existing < f.size {
+            req = req.header("Range", format!("bytes={}-", existing));
+        }
+        let resp = req.send().await.map_err(|e| Fail::Decode(e.to_string()))?;
+        let status = resp.status();
+        let mut resume_from: u64 = 0;
+        let resumed = if existing > 0 && status == reqwest::StatusCode::PARTIAL_CONTENT {
+            resume_from = existing;
+            true
+        } else if status.is_success() {
+            false
+        } else {
+            return Err(Fail::Decode(format!("{} -> HTTP {}", url, status)));
+        };
+        let _ = resumed;
+        let mut out = if resume_from > 0 {
+            use tokio::io::AsyncSeekExt;
+            let mut file = tokio::fs::OpenOptions::new()
+                .write(true)
+                .open(&part)
+                .await?;
+            file.seek(std::io::SeekFrom::Start(resume_from)).await?;
+            file
+        } else {
+            tokio::fs::File::create(&part).await?
+        };
         {
             use futures_util::StreamExt;
             use sha2::Digest;
             use tokio::io::AsyncWriteExt;
+            // When resuming we cannot hash the already-written prefix; hash the whole file after.
             let mut hasher = sha2::Sha256::new();
+            if resume_from > 0 {
+                let prefix = std::fs::read(&part)?;
+                hasher.update(&prefix[..resume_from as usize]);
+            }
             let mut stream = resp.bytes_stream();
-            let mut written: u64 = 0;
+            let mut written: u64 = resume_from;
             while let Some(chunk) = stream.next().await {
                 let chunk = chunk.map_err(|e| Fail::Decode(e.to_string()))?;
                 hasher.update(&chunk);
@@ -331,19 +356,27 @@ pub async fn download<F: FnMut(usize, u64, u64) + Send>(
                 on_progress(idx, done_before + written, total);
             }
             out.flush().await?;
+            drop(out);
+            if written != f.size {
+                // Keep the .part so the next attempt can resume; only a completed file is checked.
+                if written < f.size {
+                    return Err(Fail::Decode(format!(
+                        "incomplete download for {}: {written}/{} bytes (will resume)",
+                        f.local, f.size
+                    )));
+                }
+                let _ = std::fs::remove_file(&part);
+                return Err(Fail::Decode(format!(
+                    "size mismatch for {}: {written} != {}",
+                    f.local, f.size
+                )));
+            }
             let got = hex_lower(&hasher.finalize());
             if got != f.sha256 {
                 let _ = std::fs::remove_file(&part);
                 return Err(Fail::Decode(format!(
                     "sha256 mismatch for {}: {got}",
                     f.local
-                )));
-            }
-            if written != f.size {
-                let _ = std::fs::remove_file(&part);
-                return Err(Fail::Decode(format!(
-                    "size mismatch for {}: {written} != {}",
-                    f.local, f.size
                 )));
             }
         }

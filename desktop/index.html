@@ -1339,6 +1339,8 @@
       return `<div class="modelrow"><div class="grow"><div class="nm">${esc(m.label)} <span class="pill ${m.state === "ready" ? "ok" : ""}">${esc(stateLabel)}</span></div><div class="meta">${fmtSize(m.bytes)} · ${esc(m.license || "")} · ${esc(m.id)}</div></div>${prog}${action}</div>`;
     }).join("") || `<div class="meta">No model definitions available.</div>`;
     box.querySelectorAll("[data-download]").forEach((b) => b.onclick = async () => {
+      const m = models.find((x) => x.id === b.dataset.download);
+      if (m && m.bytes > 50 * 1024 * 1024 && !confirm(`Download ${m.label} (${fmtSize(m.bytes)})? It is saved into the models folder on this computer.`)) return;
       b.disabled = true; b.textContent = "Starting…";
       const r = await ipc({ cmd: "search_model_download", id: b.dataset.download });
       if (!r || !r.ok) toast((r && r.error) || "Download failed");
