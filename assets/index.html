@@ -312,6 +312,8 @@
   .vhead { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-bottom: 1px solid var(--line); }
   .vhead .nm { font-weight: 700; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .vhead .meta { font-size: 12px; color: var(--muted); }
+  .vclose#vPrev, .vclose#vNext { margin-left: 0; padding: 8px 14px; font-size: 20px; line-height: 1; }
+  #vPrev[hidden], #vNext[hidden] { display: none; }
   .vclose { margin-left: auto; border: 1.5px solid var(--line); border-radius: 10px; padding: 8px 12px; font-weight: 650; font-size: 13px; background: var(--field); min-height: 40px; color: var(--ink); }
   .vbody { position: relative; background: #14110f; display: grid; place-items: center; overflow: hidden; }
   .vbody img, .vbody video { max-width: 100%; max-height: 100%; display: block; }
@@ -623,7 +625,7 @@
 
 <div class="voverlay" id="vOverlay">
   <div class="vbox" role="dialog" aria-modal="true" aria-label="File viewer">
-    <div class="vhead"><div class="grow"><div class="nm" id="vName">—</div><div class="meta" id="vMeta"></div></div><button class="vclose" id="vClose">Close</button></div>
+    <div class="vhead"><div class="grow"><div class="nm" id="vName">—</div><div class="meta" id="vMeta"></div></div><button class="vclose" id="vPrev" aria-label="Previous photo" title="Previous (←)">‹</button><button class="vclose" id="vNext" aria-label="Next photo" title="Next (→)">›</button><button class="vclose" id="vClose">Close</button></div>
     <div class="vbody" id="vBody"></div>
     <div class="vfoot" id="vFoot"></div>
   </div>
@@ -1671,6 +1673,9 @@
 
   let viewerFromHistory = false;
   let viewerReturnFocus = null;
+  // Photos in the current list for left/right navigation inside the viewer.
+  let viewerList = [];
+  let viewerIdx = -1;
   let activeEditor = null;
   function trapFocus(ev, root) {
     if (ev.key !== "Tab") return;
@@ -1686,6 +1691,7 @@
   });
   function closeViewer(fromPop) {
     if (activeEditor) { try { activeEditor.destroy(); } catch (e) {} activeEditor = null; }
+    viewerList = []; viewerIdx = -1;
     $("vOverlay").classList.remove("vimg");
     const b = $("vBody");
     b.querySelectorAll("video").forEach((v) => { try { v.pause(); v.src = ""; } catch (e) {} });
@@ -1699,11 +1705,65 @@
   window.addEventListener("popstate", () => { if ($("vOverlay").classList.contains("on")) closeViewer(true); });
   $("vClose").onclick = () => closeViewer(false);
   $("vOverlay").onclick = (e) => { if (e.target === $("vOverlay")) closeViewer(false); };
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeViewer(false); });
+  function updateViewerNav() {
+    const has = viewerList.length > 1;
+    $("vPrev").hidden = !has;
+    $("vNext").hidden = !has;
+    $("vPrev").disabled = !has || viewerIdx <= 0;
+    $("vNext").disabled = !has || viewerIdx < 0 || viewerIdx >= viewerList.length - 1;
+    const meta = $("vMeta");
+    if (has && meta && viewerIdx >= 0) meta.dataset.pos = `${viewerIdx + 1} of ${viewerList.length}`;
+  }
+  function viewerStep(delta) {
+    if (viewerList.length < 2 || viewerIdx < 0) return;
+    const next = viewerIdx + delta;
+    if (next < 0 || next >= viewerList.length) return;
+    const it = viewerList[next];
+    openFileViewer(it, viewerList, next);
+  }
+  $("vPrev").onclick = (e) => { e.stopPropagation(); viewerStep(-1); };
+  $("vNext").onclick = (e) => { e.stopPropagation(); viewerStep(1); };
+  // Swipe left/right on the photo to move to the next/previous photo (only at fit,
+  // not while zoomed — a zoomed photo scrolls by touch instead).
+  let vSwipe = null;
+  $("vBody").addEventListener("touchstart", (e) => {
+    if (e.touches.length !== 1 || !viewerList.length) return;
+    const st = e.target.closest(".pe-stage");
+    if (st && st.classList.contains("pe-scrollable")) return; // zoomed: let it scroll
+    if (e.target.closest(".pe-picker") || (e.target.closest(".pe-cropbox") && !e.target.closest(".pe-cropbox").hidden)) return;
+    vSwipe = { x: e.touches[0].clientX, y: e.touches[0].clientY, t: Date.now() };
+  }, { passive: true });
+  $("vBody").addEventListener("touchend", (e) => {
+    if (!vSwipe) return;
+    const t = e.changedTouches && e.changedTouches[0];
+    const dx = t ? t.clientX - vSwipe.x : 0, dy = t ? t.clientY - vSwipe.y : 0;
+    const dt = Date.now() - vSwipe.t;
+    vSwipe = null;
+    if (viewerList.length < 2) return;
+    if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5 && dt < 800) viewerStep(dx < 0 ? 1 : -1);
+  }, { passive: true });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") closeViewer(false);
+    if ($("vOverlay").classList.contains("on") && viewerList.length > 1) {
+      if (e.key === "ArrowLeft") { e.preventDefault(); viewerStep(-1); }
+      if (e.key === "ArrowRight") { e.preventDefault(); viewerStep(1); }
+    }
+  });
 
-  async function openFileViewer(it) {
+  async function openFileViewer(it, list, idx) {
+    // Navigation list = the photos currently shown (search results / files list),
+    // or just this file when opened from elsewhere (duplicates, etc.).
+    if (Array.isArray(list) && list.length) {
+      viewerList = list.map((x) => ({ ...x, device: x.device || state.slug || state.device }));
+      viewerIdx = typeof idx === "number" ? idx : viewerList.findIndex((x) => x.stored_as === it.stored_as && x.device === (it.device || state.slug || state.device));
+    } else {
+      viewerList = [{ ...it, device: it.device || state.slug || state.device }];
+      viewerIdx = 0;
+    }
+    updateViewerNav();
     $("vName").textContent = it.name;
-    $("vMeta").textContent = `${fmtSize(it.size)} · ${it.category} · ${it.received || ""}`;
+    const pos = viewerList.length > 1 && viewerIdx >= 0 ? `${viewerIdx + 1}/${viewerList.length} · ` : "";
+    $("vMeta").textContent = `${pos}${fmtSize(it.size)} · ${it.category} · ${it.received || ""}`;
     $("vOverlay").classList.add("on");
     viewerReturnFocus = document.activeElement;
     try { history.pushState({ viewer: true }, ""); viewerFromHistory = true; } catch (e) {}
@@ -1971,7 +2031,7 @@
         mid.appendChild(sn);
       }
       row.append(th, mid);
-      row.onclick = () => openFileViewer({ ...it, device: dev });
+      row.onclick = () => openFileViewer({ ...it, device: dev }, rows.map((x) => ({ ...x, device: x.device || dev })), rows.indexOf(it));
       box.appendChild(row);
     }
   }
@@ -2252,7 +2312,8 @@
             updateBulkBar();
             return;
           }
-          openFileViewer({ ...it, device: dev });
+          const list = page.map((x) => ({ ...x, device: x.device || dev }));
+          openFileViewer({ ...it, device: dev }, list, page.indexOf(it));
         };
         box.appendChild(row);
       }

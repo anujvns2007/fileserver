@@ -22,6 +22,9 @@ All notable changes to Photo Sync are documented here. Format follows
   passed on every call.
 
 ### Fixed
+- Photo viewer prev/next navigation: swipe left/right on mobile (at fit), ‹ / ›
+  buttons and ←/→ arrow keys on phone and desktop, with a position counter
+  ("2/3"); zoomed photos keep touch scrolling instead of switching photos.
 - Phone Files tab shows the shared library again: logged-in users list, search,
   view, duplicate-check and Bin across all accounts (`?all=1` is allowed for
   authenticated users, not just loopback); bulk delete groups by the file's owner.

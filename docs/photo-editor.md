@@ -9,6 +9,9 @@ phone page (`assets/index.html`) and the desktop app (`desktop/index.html`).
 - The whole photo is drawn fit-to-stage at its true aspect ratio — never cropped
   or stretched; the image overlay fills the screen edge to edge (100dvh) with a
   small header and toolbar.
+- **Browse**: while viewing photos, swipe left/right on a phone (at fit size) or
+  press ←/→ on a keyboard, or use the ‹ › header buttons, to move to the previous
+  or next photo in the list; a position counter shows `2/12`.
 - **Zoom**: − / +, **Fit**, Ctrl/⌘ + mouse wheel, pinch on touch, double-click
   toggles 1× ↔ 2×. When zoomed past fit the photo scrolls — mouse wheel, drag,
   touch or scrollbars — to reach every part of it.

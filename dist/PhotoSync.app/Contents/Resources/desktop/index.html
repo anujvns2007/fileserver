@@ -209,6 +209,8 @@
   .vhead { display: flex; align-items: center; gap: 12px; padding: 13px 16px; border-bottom: 1px solid var(--line); }
   .vhead .nm { font-size: 14px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .vhead .meta { font-size: 12px; }
+  .vclose.vnav { padding: 8px 14px; font-size: 20px; line-height: 1; }
+  .vclose.vnav[hidden] { display: none; }
   .vclose { margin-left: auto; border: 1.5px solid var(--field-border); border-radius: 10px; padding: 7px 12px; font-weight: 650; font-size: 13px; background: var(--field); color: var(--ink); }
   .vbody { position: relative; background: var(--viewer-body); display: grid; place-items: center; overflow: hidden; min-height: 0; }
   .vbody img, .vbody video, .vbody canvas { max-width: 100%; max-height: 100%; display: block; }
@@ -510,6 +512,8 @@
     <div class="vhead">
       <span class="nm" id="vName">—</span>
       <span class="meta" id="vMeta"></span>
+      <button class="vclose vnav" id="vPrev" aria-label="Previous photo" title="Previous (←)">‹</button>
+      <button class="vclose vnav" id="vNext" aria-label="Next photo" title="Next (→)">›</button>
       <button class="vclose" id="vClose">Close</button>
     </div>
     <div class="vbody" id="vBody"></div>
@@ -731,7 +735,10 @@
         }
         const [dev, stored] = tr.dataset.open.split("|");
         const f = searchResults.find((x) => x.device === dev && x.stored_as === stored) || state.files.find((x) => x.device === dev && x.stored_as === stored);
-        if (f) openViewer(f);
+        if (f) {
+          const idx = searchResults.findIndex((x) => x.device === dev && x.stored_as === stored);
+          openViewer(f, searchResults, idx);
+        }
       });
       $("filesBulkBar").hidden = true;
       return;
@@ -816,7 +823,10 @@
       if (ev.target.closest("input[type=checkbox]") || ev.target.closest("button")) return;
       const [dev, stored] = tr.dataset.open.split("|");
       const f = state.files.find((x) => x.device === dev && x.stored_as === stored);
-      if (f) openViewer(f);
+      if (f) {
+        const idx = state.files.findIndex((x) => x.device === dev && x.stored_as === stored);
+        openViewer(f, state.files, idx);
+      }
     });
   }
   $("accountSelect").onchange = () => { accountFilter = $("accountSelect").value; if (searchIsOn()) emitSearch(); else renderFiles(); };
@@ -1145,8 +1155,27 @@
     return `${base}${suffix}${ext ? "." + ext : ""}`;
   }
 
+  // Photos of the current list for left/right navigation inside the viewer.
+  let viewerList = [];
+  let viewerIdx = -1;
+  function updateViewerNav() {
+    const has = viewerList.length > 1;
+    $("vPrev").hidden = !has;
+    $("vNext").hidden = !has;
+    $("vPrev").disabled = !has || viewerIdx <= 0;
+    $("vNext").disabled = !has || viewerIdx < 0 || viewerIdx >= viewerList.length - 1;
+  }
+  function viewerStep(delta) {
+    if (viewerList.length < 2 || viewerIdx < 0) return;
+    const next = viewerIdx + delta;
+    if (next < 0 || next >= viewerList.length) return;
+    openViewer(viewerList[next], viewerList, next);
+  }
+  $("vPrev").onclick = (e) => { e.stopPropagation(); viewerStep(-1); };
+  $("vNext").onclick = (e) => { e.stopPropagation(); viewerStep(1); };
   function closeViewer() {
     const v = $("vBody");
+    viewerList = []; viewerIdx = -1;
     if (activeEditor) { try { activeEditor.destroy(); } catch (e) {} activeEditor = null; }
     v.querySelectorAll("video").forEach((x) => { try { x.pause(); x.src = ""; } catch (e) {} });
     $("overlay").classList.remove("on");
@@ -1155,13 +1184,28 @@
   }
   $("vClose").onclick = closeViewer;
   $("overlay").onclick = (e) => { if (e.target === $("overlay")) closeViewer(); };
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeViewer(); });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { closeViewer(); return; }
+    if ($("overlay").classList.contains("on") && viewerList.length > 1) {
+      if (e.key === "ArrowLeft") { e.preventDefault(); viewerStep(-1); }
+      if (e.key === "ArrowRight") { e.preventDefault(); viewerStep(1); }
+    }
+  });
 
   function foot(html) { $("vFoot").innerHTML = html; return $("vFoot"); }
 
-  function openViewer(f) {
+  function openViewer(f, list, idx) {
+    if (Array.isArray(list) && list.length) {
+      viewerList = list;
+      viewerIdx = typeof idx === "number" ? idx : viewerList.findIndex((x) => x.stored_as === f.stored_as && x.device === f.device);
+    } else {
+      viewerList = [f];
+      viewerIdx = 0;
+    }
+    updateViewerNav();
     $("vName").textContent = f.name;
-    $("vMeta").textContent = `${fmtSize(f.size)} · ${f.device} · ${f.received || ""}`;
+    const pos = viewerList.length > 1 && viewerIdx >= 0 ? `${viewerIdx + 1}/${viewerList.length} · ` : "";
+    $("vMeta").textContent = `${pos}${fmtSize(f.size)} · ${f.device} · ${f.received || ""}`;
     $("overlay").classList.add("on");
     $("overlay").classList.toggle("vimg", isImg(f.name));
     if (!isImg(f.name) && activeEditor) { try { activeEditor.destroy(); } catch (e) {} activeEditor = null; }
