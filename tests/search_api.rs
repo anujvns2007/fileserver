@@ -273,9 +273,9 @@ async fn search_models_endpoints_require_loopback() {
     assert_eq!(code, 200, "{v}");
     assert!(v["ok"] == true || v.is_object());
     let models = v["models"].as_array().cloned().unwrap_or_default();
-    assert_eq!(models.len(), 3);
     let ids: Vec<&str> = models.iter().map(|m| m["id"].as_str().unwrap()).collect();
-    assert!(ids.contains(&"embed") && ids.contains(&"rerank") && ids.contains(&"asr"));
+    assert!(ids.contains(&"embed") && ids.contains(&"embed-gguf") && ids.contains(&"rerank") && ids.contains(&"asr"), "{ids:?}");
+    assert_eq!(models.len(), 4);
     assert!(models.iter().all(|m| m["state"] == "missing"));
 }
 

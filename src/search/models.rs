@@ -171,6 +171,29 @@ pub const MODELS: &[ModelSpec] = &[
             ),
         ],
     },
+    ModelSpec {
+        id: "embed-gguf",
+        label: "EmbeddingGemma-2 GGUF (text + vision, GPU)",
+        repo: "ggml-org/embeddinggemma-2-GGUF",
+        revision: "6ea3e3a309d12a4779cfda98b8c19800d2d5da71",
+        license: "Apache-2.0",
+        files: &[
+            f(
+                "embeddinggemma-2-Q8_0.gguf",
+                "embeddinggemma-2-Q8_0.gguf",
+                309855456,
+                "2188ac1deca4b77dffefd603c2776a9d76d9d74ec01841392982ebb840b09135",
+                false,
+            ),
+            f(
+                "mmproj-embeddinggemma-2-Q8_0.gguf",
+                "mmproj-embeddinggemma-2-Q8_0.gguf",
+                554821056,
+                "0531309472a6bc6f4b146c3736eee7795ec9db1903c25490d3c937490cef6dd8",
+                false,
+            ),
+        ],
+    },
 ];
 
 pub fn hf_url(base: &str, spec: &ModelSpec, file: &ManifestFile) -> String {
@@ -199,6 +222,7 @@ pub fn spec(id: &str) -> Option<&'static ModelSpec> {
 pub fn model_dir(dir: &Path, id: &str) -> PathBuf {
     let name = match id {
         "embed" => "embeddinggemma-2",
+        "embed-gguf" => "embeddinggemma-2-gguf",
         "rerank" => "rerank-minilm-l6",
         "asr" => "tinyasr",
         _ => id,

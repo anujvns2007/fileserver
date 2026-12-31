@@ -178,6 +178,12 @@ pub enum ModelsReady {
 
 /// Whether a stored record should be (re)queued given which models are ready.
 pub fn should_reindex(rec: Option<&IndexRecord>, embed: bool, asr: bool) -> bool {
+    should_reindex_for(rec, embed, asr, embed::EMBED_MODEL_ID)
+}
+
+/// Like `should_reindex`, with the active embedding model id (ONNX or GGUF) as the
+/// target: records embedded by the other backend re-embed when the backend changes.
+pub fn should_reindex_for(rec: Option<&IndexRecord>, embed: bool, asr: bool, embed_model: &str) -> bool {
     match rec {
         None => true,
         Some(r) => {
@@ -194,7 +200,7 @@ pub fn should_reindex(rec: Option<&IndexRecord>, embed: bool, asr: bool) -> bool
             if r.status == "indexed" && !r.vectors && embed {
                 return true;
             }
-            if r.status == "indexed" && r.model != embed::EMBED_MODEL_ID && embed {
+            if r.status == "indexed" && r.model != embed_model && embed {
                 return true;
             }
             false
@@ -212,10 +218,24 @@ pub fn chunks_to_record(
     reason: Option<String>,
     vectors: bool,
 ) -> IndexRecord {
+    chunks_to_record_with_model(hash, title, source, raw, status, reason, vectors, embed::EMBED_MODEL_ID)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn chunks_to_record_with_model(
+    hash: &str,
+    title: &str,
+    source: &str,
+    raw: &[extract::RawChunk],
+    status: &str,
+    reason: Option<String>,
+    vectors: bool,
+    model_id: &str,
+) -> IndexRecord {
     IndexRecord {
         v: 1,
         hash: hash.to_string(),
-        model: embed::EMBED_MODEL_ID.to_string(),
+        model: model_id.to_string(),
         title: title.to_string(),
         source: source.to_string(),
         status: status.to_string(),
@@ -391,10 +411,11 @@ impl SearchEngine {
         // Readiness comes from the model files on disk, not the lazily-loaded slots:
         // at startup (and right after a model download) nothing is loaded yet.
         self.backfill_with(
-            matches!(
-                models::model_state(&self.cfg.models_dir, "embed"),
-                ModelState::Ready
-            ),
+            if embed::chosen_backend_is_gguf(&self.cfg.models_dir) {
+                embed::embed_files_ready(&self.cfg.models_dir)
+            } else {
+                matches!(models::model_state(&self.cfg.models_dir, "embed"), ModelState::Ready)
+            },
             matches!(
                 models::model_state(&self.cfg.models_dir, "asr"),
                 ModelState::Ready
@@ -403,10 +424,11 @@ impl SearchEngine {
     }
 
     fn backfill_with(&self, embed_ready: bool, asr_ready: bool) {
+        let embed_model = embed::chosen_model_id(&self.cfg.models_dir);
         let recs: HashMap<String, IndexRecord> = self.index.lock().unwrap().last_by_hash().clone();
         for rec in self.store.devices_snapshot() {
             for e in self.store.list(&rec.slug) {
-                if should_reindex(recs.get(&e.hash), embed_ready, asr_ready) {
+                if should_reindex_for(recs.get(&e.hash), embed_ready, asr_ready, embed_model) {
                     self.enqueue_job(Job {
                         slug: rec.slug.clone(),
                         stored_as: e.stored_as.clone(),
@@ -428,11 +450,14 @@ impl SearchEngine {
     fn ensure_embed(&self) -> Option<Arc<embed::Embedder>> {
         let mut slot = self.embed.lock().unwrap();
         if let ModelSlot::Unloaded = *slot {
-            let loaded = if matches!(
-                models::model_state(&self.cfg.models_dir, "embed"),
-                ModelState::Ready
-            ) {
-                match embed::Embedder::load(&models::model_dir(&self.cfg.models_dir, "embed")) {
+            let gguf = embed::chosen_backend_is_gguf(&self.cfg.models_dir);
+            let ready = if gguf {
+                embed::embed_files_ready(&self.cfg.models_dir)
+            } else {
+                matches!(models::model_state(&self.cfg.models_dir, "embed"), ModelState::Ready)
+            };
+            let loaded = if ready {
+                match embed::Embedder::load(&self.cfg.models_dir) {
                     Ok(e) => Some(Arc::new(e)),
                     Err(e) => {
                         tracing::warn!("search: embed model load failed: {e}");
@@ -514,10 +539,11 @@ impl SearchEngine {
             .last_by_hash()
             .get(&job.hash)
             .cloned();
+        let active_model = embed::chosen_model_id(&self.cfg.models_dir);
         if let Some(prev) = existing {
             let needs_vectors = prev.status == "indexed"
                 && !prev.chunks.is_empty()
-                && (!prev.vectors || prev.model != embed::EMBED_MODEL_ID);
+                && (!prev.vectors || prev.model != active_model);
             if needs_vectors {
                 // Model not ready yet: leave the stored chunks as they are (no re-extraction);
                 // backfill re-queues once the model is installed.
@@ -526,7 +552,7 @@ impl SearchEngine {
                 };
                 {
                     let mut rec = prev;
-                    rec.model = embed::EMBED_MODEL_ID.to_string();
+                    rec.model = active_model.to_string();
                     rec.vectors = false;
                     let mut ok = true;
                     for c in rec.chunks.iter_mut() {
@@ -678,6 +704,8 @@ impl SearchEngine {
             }
         };
 
+        // Record carries the active backend's model id so switching backends re-embeds.
+        rec.model = active_model.to_string();
         // Embed chunks if the embed model is ready and the record has work.
         if rec.status == "indexed" {
             if let Some(emb) = self.ensure_embed() {
@@ -879,14 +907,17 @@ impl SearchEngine {
     fn models_missing(&self) -> Vec<&'static str> {
         let failed = self.load_failed.lock().unwrap();
         let mut out = Vec::new();
-        for id in ["embed", "rerank", "asr"] {
-            if failed.contains(id)
+        let gguf = embed::chosen_backend_is_gguf(&self.cfg.models_dir);
+        let embed_id = if gguf { "embed-gguf" } else { "embed" };
+        for id in [embed_id, "rerank", "asr"] {
+            let key = if id == "embed-gguf" { "embed" } else { id };
+            if failed.contains(key)
                 || !matches!(
                     models::model_state(&self.cfg.models_dir, id),
                     ModelState::Ready
                 )
             {
-                out.push(id);
+                out.push(key);
             }
         }
         out
@@ -943,9 +974,12 @@ impl SearchEngine {
                 ModelState::Invalid(e) => format!("invalid: {e}"),
             }
         };
+        let gguf = embed::chosen_backend_is_gguf(&self.cfg.models_dir);
+        let embed_state = if gguf { state_of("embed-gguf") } else { state_of("embed") };
         serde_json::json!({
-            "ready": matches!(models::model_state(&self.cfg.models_dir, "embed"), ModelState::Ready),
-            "models": {"embed": state_of("embed"), "rerank": state_of("rerank"), "asr": state_of("asr")},
+            "ready": embed_state == "ready",
+            "models": {"embed": embed_state, "rerank": state_of("rerank"), "asr": state_of("asr")},
+            "embed_backend": if gguf { "llama.cpp" } else { "onnx" },
             "indexed": indexed, "skipped": skipped, "failed": failed,
             "pending": self.pending.load(Ordering::SeqCst), "dim": embed::DIM,
         })
@@ -1389,7 +1423,7 @@ mod ort_env_tests {
     fn all_three_models_load_in_one_process() {
         let dir = std::env::var("FILESERVER_TEST_MODELS").expect("FILESERVER_TEST_MODELS");
         let root = std::path::Path::new(&dir);
-        let e = embed::Embedder::load(&models::model_dir(root, "embed"))
+        let e = embed::Embedder::load(root)
             .map(|_| ())
             .map_err(|x| x.to_string());
         let r = rerank::Reranker::load(&models::model_dir(root, "rerank"))

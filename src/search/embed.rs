@@ -312,6 +312,34 @@ impl OnnxEmbedder {
     }
 }
 
+/// Which embedding backend the models folder selects: GGUF (llama.cpp, GPU) when
+/// installed or forced by `FILESERVER_EMBED_BACKEND=gguf`; ONNX otherwise.
+pub fn chosen_backend_is_gguf(models_dir: &Path) -> bool {
+    match std::env::var("FILESERVER_EMBED_BACKEND").ok().as_deref() {
+        Some("gguf") => true,
+        Some("onnx") => false,
+        _ => super::embed_llama::gguf_files_present(&models_dir.join(super::embed_llama::GGUF_DIR)),
+    }
+}
+
+/// Model id the index records carry for the selected backend.
+pub fn chosen_model_id(models_dir: &Path) -> &'static str {
+    if chosen_backend_is_gguf(models_dir) {
+        super::embed_llama::EMBED_GGUF_MODEL_ID
+    } else {
+        EMBED_MODEL_ID
+    }
+}
+
+/// True when the files for the selected embedding backend are installed.
+pub fn embed_files_ready(models_dir: &Path) -> bool {
+    if chosen_backend_is_gguf(models_dir) {
+        super::embed_llama::gguf_files_present(&models_dir.join(super::embed_llama::GGUF_DIR))
+    } else {
+        true // caller checks onnx model_state separately
+    }
+}
+
 /// Embedding backend: ONNX Runtime (CPU, or CoreML for vision when enabled) or
 /// llama.cpp GGUF (Metal/Vulkan/CUDA GPU). Same 256-d normalized output contract.
 pub enum Embedder {
@@ -323,14 +351,12 @@ impl Embedder {
     /// Load the embedder from the models folder. Backend selection:
     /// `FILESERVER_EMBED_BACKEND=gguf|onnx` forces one; otherwise llama.cpp is used
     /// when the GGUF files are installed, else ONNX.
-    pub fn load(_dir: &Path) -> Result<Self, Fail> {
+    /// `models_dir` is the models root (contains `embeddinggemma-2/` and/or
+    /// `embeddinggemma-2-gguf/`); the backend picks its own subfolder.
+    pub fn load(models_dir: &Path) -> Result<Self, Fail> {
         let requested = std::env::var("FILESERVER_EMBED_BACKEND").ok();
-        let gguf_dir = _dir.join(super::embed_llama::GGUF_DIR);
-        let use_gguf = match requested.as_deref() {
-            Some("gguf") => true,
-            Some("onnx") => false,
-            _ => super::embed_llama::gguf_files_present(&gguf_dir),
-        };
+        let gguf_dir = models_dir.join(super::embed_llama::GGUF_DIR);
+        let use_gguf = chosen_backend_is_gguf(models_dir);
         if use_gguf {
             match super::embed_llama::LlamaEmbedder::load(&gguf_dir) {
                 Ok(l) => return Ok(Embedder::Llama(l)),
@@ -338,7 +364,7 @@ impl Embedder {
                 Err(e) => tracing::warn!("search: gguf embedder failed to load ({e}); trying onnx"),
             }
         }
-        Ok(Embedder::Onnx(OnnxEmbedder::load_onnx(_dir)?))
+        Ok(Embedder::Onnx(OnnxEmbedder::load_onnx(&models_dir.join("embeddinggemma-2"))?))
     }
 
     pub fn backend_name(&self) -> &'static str {
@@ -440,7 +466,7 @@ mod tests {
     #[ignore]
     fn text_similarity_ranks_related_higher() {
         let dir = std::env::var("FILESERVER_TEST_MODELS").expect("FILESERVER_TEST_MODELS");
-        let e = Embedder::load(&Path::new(&dir).join("embeddinggemma-2")).unwrap();
+        let e = Embedder::load(Path::new(&dir)).unwrap();
         let q = e.embed_text("beach sunset", true).unwrap();
         let related = e
             .embed_text(&doc_prefix("x.jpg", "sunset over the sea"), false)
@@ -462,7 +488,7 @@ mod tests {
     fn image_embedding_matches_caption_query() {
         let dir = std::env::var("FILESERVER_TEST_MODELS").expect("FILESERVER_TEST_MODELS");
         let img = std::env::var("FILESERVER_TEST_IMAGE").expect("FILESERVER_TEST_IMAGE");
-        let e = Embedder::load(&Path::new(&dir).join("embeddinggemma-2")).unwrap();
+        let e = Embedder::load(Path::new(&dir)).unwrap();
         let v = e.embed_image(Path::new(&img), "photo.jpg").unwrap();
         let cat = e.embed_text("a cat", true).unwrap();
         let car = e.embed_text("a car", true).unwrap();
