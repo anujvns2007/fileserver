@@ -198,10 +198,19 @@ mod tests {
         let dir = std::env::var("FILESERVER_TEST_GGUF").expect("FILESERVER_TEST_GGUF");
         let e = LlamaEmbedder::load(Path::new(&dir)).unwrap();
         let q = e.embed_text("beach sunset", true).unwrap();
-        let related = e.embed_text(&doc_prefix("x.jpg", "sunset over the sea"), false).unwrap();
-        let unrelated = e.embed_text(&doc_prefix("y.pdf", "quarterly tax form"), false).unwrap();
+        let related = e
+            .embed_text(&doc_prefix("x.jpg", "sunset over the sea"), false)
+            .unwrap();
+        let unrelated = e
+            .embed_text(&doc_prefix("y.pdf", "quarterly tax form"), false)
+            .unwrap();
         let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f32>();
-        assert!(dot(&q, &related) > dot(&q, &unrelated), "{} vs {}", dot(&q, &related), dot(&q, &unrelated));
+        assert!(
+            dot(&q, &related) > dot(&q, &unrelated),
+            "{} vs {}",
+            dot(&q, &related),
+            dot(&q, &unrelated)
+        );
     }
 
     #[test]
@@ -214,6 +223,11 @@ mod tests {
         let cat = e.embed_text("a cat", true).unwrap();
         let car = e.embed_text("a car", true).unwrap();
         let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f32>();
-        assert!(dot(&v, &cat) > dot(&v, &car), "{} vs {}", dot(&v, &cat), dot(&v, &car));
+        assert!(
+            dot(&v, &cat) > dot(&v, &car),
+            "{} vs {}",
+            dot(&v, &cat),
+            dot(&v, &car)
+        );
     }
 }

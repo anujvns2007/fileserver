@@ -531,7 +531,19 @@ fn handle_ipc(ctx: &Ctx, body: &str) -> (String, String) {
             serde_json::json!({"ok": !svg.is_empty(), "svg": svg})
         }
         "admin_files" => {
-            let body = http_get(ctx, "/api/admin/files");
+            let mut path = String::from("/api/admin/files");
+            let mut qs: Vec<String> = Vec::new();
+            if let Some(l) = v["limit"].as_u64() {
+                qs.push(format!("limit={}", l));
+            }
+            if let Some(o) = v["offset"].as_u64() {
+                qs.push(format!("offset={}", o));
+            }
+            if !qs.is_empty() {
+                path.push('?');
+                path.push_str(&qs.join("&"));
+            }
+            let body = http_get(ctx, &path);
             serde_json::from_str(&body).unwrap_or_else(|_| serde_json::json!({"ok": false}))
         }
         "usage" => {
@@ -1048,13 +1060,23 @@ fn main() -> wry::Result<()> {
                     .unwrap_or(false);
                 if running && !navigated {
                     let out = Command::new("curl")
-                        .args(["-s", "-m", "2", "-o", "/dev/null", "-w", "%{http_code}", "http://127.0.0.1:44790/desktop"])
+                        .args([
+                            "-s",
+                            "-m",
+                            "2",
+                            "-o",
+                            "/dev/null",
+                            "-w",
+                            "%{http_code}",
+                            "http://127.0.0.1:44790/desktop",
+                        ])
                         .output();
                     if let Ok(o) = out {
                         if String::from_utf8_lossy(&o.stdout).trim() == "200" {
                             navigated = true;
                             PENDING.lock().unwrap().push(
-                                "window.__psNavigateSecure && window.__psNavigateSecure();".to_string(),
+                                "window.__psNavigateSecure && window.__psNavigateSecure();"
+                                    .to_string(),
                             );
                         }
                     }

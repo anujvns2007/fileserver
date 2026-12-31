@@ -274,7 +274,13 @@ async fn search_models_endpoints_require_loopback() {
     assert!(v["ok"] == true || v.is_object());
     let models = v["models"].as_array().cloned().unwrap_or_default();
     let ids: Vec<&str> = models.iter().map(|m| m["id"].as_str().unwrap()).collect();
-    assert!(ids.contains(&"embed") && ids.contains(&"embed-gguf") && ids.contains(&"rerank") && ids.contains(&"asr"), "{ids:?}");
+    assert!(
+        ids.contains(&"embed")
+            && ids.contains(&"embed-gguf")
+            && ids.contains(&"rerank")
+            && ids.contains(&"asr"),
+        "{ids:?}"
+    );
     assert_eq!(models.len(), 4);
     assert!(models.iter().all(|m| m["state"] == "missing"));
 }
@@ -506,7 +512,10 @@ async fn desktop_page_is_served_over_loopback_for_secure_context() {
         .unwrap_or("");
     assert!(ct.starts_with("text/html"), "content-type {ct}");
     let body = String::from_utf8_lossy(&bytes);
-    assert!(body.contains("micBtn"), "desktop page should carry the mic button");
+    assert!(
+        body.contains("micBtn"),
+        "desktop page should carry the mic button"
+    );
     // The phone UI root still serves the phone page.
     let (status2, _, bytes2) =
         fileserver::transport::http_request(addr, Method::GET, "/", vec![], vec![])

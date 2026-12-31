@@ -898,9 +898,15 @@
       setStatus();
       if (state.running) {
         try {
-          const [filesRes, dupesRes, binRes] = await Promise.all([ipc({ cmd: "admin_files" }), ipc({ cmd: "duplicates" }), ipc({ cmd: "bin_list" })]);
+          const filesRes = await ipc({ cmd: "admin_files", limit: 2000 });
+          const tick = (state._tick = (state._tick || 0) + 1);
+          const needSlow = tick === 1 || tick % 3 === 0 || ["dupes", "bin"].includes(currentView);
+          let dupesRes = null, binRes = null;
+          if (needSlow) { [dupesRes, binRes] = await Promise.all([ipc({ cmd: "duplicates" }), ipc({ cmd: "bin_list" })]); }
+          else { dupesRes = { ok: true, groups: state.dupes }; binRes = { ok: true, items: state.binItems }; }
           if (filesRes && filesRes.ok) {
             const next = filesRes.items || [];
+            state.filesTotal = filesRes.count != null ? filesRes.count : next.length;
             const prevCount = state.files.length;
             const prevLast = state._lastReceived || "";
             const lastRec = next.reduce((m, f) => (f.received || "") > m ? (f.received || "") : m, "");
@@ -1006,7 +1012,9 @@
     await refresh();
   };
 
+  let currentView = "overview";
   function showView(v) {
+    currentView = v;
     document.querySelectorAll(".nav button").forEach((b) => { b.classList.toggle("on", b.dataset.view === v); if (b.dataset.view === v) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current"); });
     document.querySelectorAll(".view").forEach((s) => s.classList.toggle("on", s.id === "view-" + v));
     const titles = { overview: ["Overview", "Start the server and sync from your phone"], files: ["Files", "Everything received on this computer"], dupes: ["Duplicates", "Same photo or video uploaded more than once"], bin: ["Bin", "Deleted files — kept for 30 days, restorable"], settings: ["Settings", "Storage folder, port and certificates"] };

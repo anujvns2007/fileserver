@@ -364,7 +364,9 @@ impl Embedder {
                 Err(e) => tracing::warn!("search: gguf embedder failed to load ({e}); trying onnx"),
             }
         }
-        Ok(Embedder::Onnx(OnnxEmbedder::load_onnx(&models_dir.join("embeddinggemma-2"))?))
+        Ok(Embedder::Onnx(OnnxEmbedder::load_onnx(
+            &models_dir.join("embeddinggemma-2"),
+        )?))
     }
 
     pub fn backend_name(&self) -> &'static str {
