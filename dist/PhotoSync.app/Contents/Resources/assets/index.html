@@ -3,7 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#f4f1ea">
+<meta name="theme-color" content="#eef1f8">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="apple-touch-icon" href="/icon-192.png">
 <title>Photo Sync — send to this computer</title>
 <style>
   :root {
@@ -25,22 +27,6 @@
     --radius: 16px;
     --shadow: 0 1px 2px rgba(20,27,45,.05), 0 8px 24px rgba(20,27,45,.06);
     --shadow-lg: 0 12px 40px rgba(20,27,45,.14);
-  }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --bg: #0e1322; --bg-2: #131a2e; --card: #18203a; --card-2: #1d2644;
-      --ink: #e8ecf8; --muted: #9aa6c4; --line: #2b3557;
-      --accent: #8b8cff; --accent-2: #a78bfa; --accent-soft: #232b52; --accent-ink: #0e1322;
-      --ok: #4ade80; --ok-soft: #12301f; --bad: #fca5a5; --bad-soft: #3a1a1a;
-      --shadow: 0 1px 2px rgba(0,0,0,.3), 0 8px 24px rgba(0,0,0,.35);
-      --shadow-lg: 0 12px 40px rgba(0,0,0,.55);
-    }
-    body { background: linear-gradient(180deg, var(--bg) 0%, var(--bg-2) 100%); }
-    .mchip, .iconbtn, .vbox, .vclose, .binrow .btn-del, .btn-ghost, .segbtn.on { background: var(--card); }
-    .vbody pre, .vbody iframe { background: #10162a; color: var(--ink); }
-    .toast { background: #e8ecf8; color: #0e1322; }
-    .bar { background: #26304f; }
-    .step { background: #e8ecf8; color: #0e1322; }
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; }
@@ -69,8 +55,8 @@
   #login h1 .grad { color: var(--accent); }
   #login p { margin: 0; color: var(--muted); max-width: 42ch; }
   .brandbar { display: flex; align-items: center; gap: 10px; margin-bottom: 4px; }
-  .brandmark { display: inline-flex; align-items: center; color: var(--accent); background: none; padding: 0; }
-  .brandmark svg { width: 22px; height: 22px; }
+  .brandmark { display: inline-flex; align-items: center; color: #fff; background: linear-gradient(135deg, var(--accent), var(--accent-2)); border-radius: 8px; padding: 4px; width: 30px; height: 30px; flex: none; box-shadow: 0 2px 6px rgba(79,70,229,.28); }
+  .brandmark svg { width: 100%; height: 100%; }
   .brandbar span { font-size: 13px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: var(--ink); }
   .field { display: flex; flex-direction: column; gap: 7px; }
   .field label { font-size: 13px; font-weight: 600; color: var(--ink); }
@@ -263,7 +249,7 @@
 <body>
 
 <section id="login">
-  <h1><span class="brandmark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg></span> Send photos &amp; files to <span class="grad">this computer</span></h1>
+  <h1><span class="brandmark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V4"/><path d="M8 7.5 12 3.5l4 4"/><path d="M4.5 14v3.5A2.5 2.5 0 0 0 7 20h10a2.5 2.5 0 0 0 2.5-2.5V14"/><circle cx="18.5" cy="5" r="1.4" fill="currentColor" stroke="none"/></svg></span> Send photos &amp; files to <span class="grad">this computer</span></h1>
   <p>Same Wi-Fi. No app to install. Create an account once — your files always land in the same folder on this computer.</p>
   <div class="auth-tabs" role="tablist">
     <button class="auth-tab on" id="tabLogin" role="tab" aria-selected="true">Log in</button>
@@ -286,7 +272,7 @@
 
 <section id="app">
   <header>
-    <h1><span class="brandmark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg></span> Photo Sync</h1>
+    <h1><span class="brandmark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V4"/><path d="M8 7.5 12 3.5l4 4"/><path d="M4.5 14v3.5A2.5 2.5 0 0 0 7 20h10a2.5 2.5 0 0 0 2.5-2.5V14"/><circle cx="18.5" cy="5" r="1.4" fill="currentColor" stroke="none"/></svg></span> Photo Sync</h1>
     <span class="dev"><b id="devName">—</b><span id="transportBadge" class="badge">checking…</span></span>
   </header>
   <div class="offbar" id="offlineBar" role="alert" style="display:none">Can’t reach the computer — same Wi‑Fi? <button id="offlineRetry">Retry</button></div>
@@ -997,12 +983,26 @@
     return { ok: true, done: true, duplicate: !!(last && last.duplicate), stored_as: (last && last.stored_as) || "", hash: (last && last.hash) || "" };
   }
 
-  async function detectTransport() {
+  async function probeHttpVersion() {
     try {
-      const health = await (await fetch("/api/health")).json();
-      state.grpcWeb = !!health.grpc_web;
-    } catch (e) { state.grpcWeb = false; }
+      const res = await fetch("/api/health?t=" + Date.now(), { cache: "no-store" });
+      const hv = res.headers.get("x-http-version");
+      if (hv) { state.httpVersion = hv; updateTransportBadge(); }
+      return res;
+    } catch (e) { return null; }
+  }
+  async function detectTransport() {
+    const res = await probeHttpVersion();
+    if (res) {
+      try {
+        const health = await res.json();
+        state.grpcWeb = !!health.grpc_web;
+      } catch (e) { state.grpcWeb = false; }
+    } else { state.grpcWeb = false; }
     updateTransportBadge();
+    // The first response arrives over HTTP/2 (Alt-Svc not cached yet); re-probe
+    // once the browser has had a chance to upgrade the connection to HTTP/3.
+    setTimeout(probeHttpVersion, 1500);
   }
 
   // Report the protocol the browser actually used for the last upload request
@@ -1018,7 +1018,7 @@
     if (!proto) {
       try {
         const entries = performance.getEntriesByType("resource");
-        const uploads = entries.filter((e) => e.name.includes("UploadChunk") || e.name.includes("/api/upload"));
+        const uploads = entries.filter((e) => e.name.includes("UploadChunk") || e.name.includes("/api/upload") || e.name.includes("/api/health"));
         if (uploads.length) {
           const hp = uploads[uploads.length - 1].nextHopProtocol || "";
           if (hp.startsWith("h3")) proto = "QUIC";

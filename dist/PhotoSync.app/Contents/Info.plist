@@ -5,6 +5,7 @@
   <key>CFBundleIdentifier</key><string>local.photosync.desktop</string>
   <key>CFBundleVersion</key><string>0.1.0</string>
   <key>CFBundleExecutable</key><string>PhotoSync</string>
+  <key>CFBundleIconFile</key><string>PhotoSync</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>NSHighResolutionCapable</key><true/>
 </dict></plist>

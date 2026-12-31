@@ -115,6 +115,10 @@ pub fn router(state: AppState) -> Router {
                 .get(index_handler)
                 .options(options_handler)
                 .push(Router::with_path("api/health").get(health_handler))
+                .push(Router::with_path("favicon.svg").get(static_asset_handler))
+                .push(Router::with_path("icon-192.png").get(static_asset_handler))
+                .push(Router::with_path("icon-512.png").get(static_asset_handler))
+                .push(Router::with_path("apple-touch-icon.png").get(static_asset_handler))
                 .push(Router::with_path("api/register").post(register_handler))
                 .push(Router::with_path("api/login").post(login_handler))
                 .push(Router::with_path("api/upload").post(upload_handler))
@@ -170,7 +174,7 @@ async fn index_handler(depot: &mut Depot, res: &mut Response) {
 }
 
 #[handler]
-async fn health_handler(depot: &mut Depot, res: &mut Response) {
+async fn health_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let st = state(depot);
     json_resp(
         res,
@@ -181,7 +185,35 @@ async fn health_handler(depot: &mut Depot, res: &mut Response) {
             "transports": ["quic", "grpc-web", "http"],
             "grpc_web": true,
         }),
-    )
+    );
+    let ver = match req.version() {
+        salvo::http::Version::HTTP_3 => "h3",
+        salvo::http::Version::HTTP_2 => "h2",
+        _ => "http/1.1",
+    };
+    if let Ok(v) = HeaderValue::from_str(ver) {
+        res.headers_mut().insert("x-http-version", v);
+    }
+}
+
+#[handler]
+async fn static_asset_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let name = req.uri().path().trim_start_matches('/').to_string();
+    let allowed = ["favicon.svg", "icon-192.png", "icon-512.png", "apple-touch-icon.png"];
+    if !allowed.contains(&name.as_str()) {
+        return json_resp(res, StatusCode::NOT_FOUND, json!({"ok": false, "error": "not found"}));
+    }
+    let st = state(depot);
+    let dir = st.index_path.parent().unwrap_or(std::path::Path::new("."));
+    match tokio::fs::read(dir.join(&name)).await {
+        Ok(bytes) => {
+            let ct = if name.ends_with(".svg") { "image/svg+xml" } else { "image/png" };
+            res.headers_mut().insert("content-type", HeaderValue::from_static(ct));
+            res.headers_mut().insert("cache-control", HeaderValue::from_static("public, max-age=86400"));
+            res.render(Bytes::from(bytes));
+        }
+        Err(_) => json_resp(res, StatusCode::NOT_FOUND, json!({"ok": false, "error": "not found"})),
+    }
 }
 
 async fn auth_fields(req: &mut Request) -> (String, String) {

@@ -8,6 +8,7 @@ cargo build --release --bin fileserver --bin deskapp
 APP="$ROOT/dist/PhotoSync.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+[ -f icons/PhotoSync.icns ] && cp icons/PhotoSync.icns "$APP/Contents/Resources/PhotoSync.icns"
 cp target/release/deskapp "$APP/Contents/MacOS/PhotoSync"
 cp target/release/fileserver "$APP/Contents/MacOS/fileserver"
 cp -R desktop "$APP/Contents/Resources/desktop"
@@ -22,6 +23,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>CFBundleIdentifier</key><string>local.photosync.desktop</string>
   <key>CFBundleVersion</key><string>0.1.0</string>
   <key>CFBundleExecutable</key><string>PhotoSync</string>
+  <key>CFBundleIconFile</key><string>PhotoSync</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
