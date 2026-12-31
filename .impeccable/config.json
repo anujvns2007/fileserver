@@ -11,6 +11,15 @@
         ],
         "createdAt": "2026-12-30T14:34:12.146Z",
         "reason": "Committed Operate-mode world from the user-picked lead sketch (stat grid + chips): warm paper ground, not an unconsidered default; finish review accepted."
+      },
+      {
+        "rule": "cream-palette",
+        "value": "*",
+        "files": [
+          "desktop/index.html"
+        ],
+        "createdAt": "2026-12-31T05:39:46.083Z",
+        "reason": "Desktop mirrors the committed phone DESIGN.md warm-paper Operate world (same tokens; see .impeccable/config.json cream-palette ignore for assets/index.html); consistency across surfaces is intentional."
       }
     ]
   }

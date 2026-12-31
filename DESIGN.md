@@ -24,17 +24,25 @@ count grid (the signature move), and pill chips — never through layout costume
 
 | Token | Value | Use |
 |---|---|---|
-| `--bg` | `#f4f1ea` | page ground |
+| `--bg` | `#f4f1ea` | page ground (Paper theme) |
+| `--bg-2` | `#e9e3d6` | page gradient end |
 | `--card` | `#fffdf8` | inputs, panels, tiles |
 | `--ink` | `#2c2a26` | body text, primary button |
-| `--muted` | `#6f6a60` | secondary text, labels, placeholders |
+| `--muted` | `#625d54` | secondary text, labels, placeholders |
 | `--line` | `#d8d2c4` | hairlines, borders |
-| `--accent` | `#e8552d` | selected chip, active tile outline, progress fill |
+| `--accent` | `#b23a0a` | selected chip, active tile outline, progress fill (AA on white) |
+| `--accent-2` | `#8f2c09` | gradient depth for primary actions |
 | `--accent-ink` | `#ffffff` | text on accent |
 | `--accent-soft` | `#fff2ec` | selected stat tile ground |
 | `--ok` | `#2f7d4f` | done/success |
 | `--bad` | `#b3261e` | errors |
-| `--radius` | `12px` | controls and cards |
+| `--radius` | `16px` | cards; `12px` controls |
+
+Themes (both phone and desktop, switchable in the UI, persisted in `localStorage` `ps_theme`):
+`paper` (default, warm ground above), `midnight` (warm charcoal `#1c1917`, amber `#f59e0b`),
+`ocean` (`#e9f3f6` / `#0e7490`), `forest` (`#eef4ee` / `#2f7d4f`), `sunset` (`#fdf1ea` / `#b23a0a`).
+The app icon and favicon use the same warm-orange gradient (`#c2410c` → `#9a3412`) with an amber
+status dot — no purple/violet/cyan.
 
 Type: system stack `-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`,
 fixed scale (19px page title, 30px login h1, 17px primary button, 15–16px body,
