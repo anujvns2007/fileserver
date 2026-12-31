@@ -1,0 +1,505 @@
+//! Integration tests for the /api/reels endpoints (plain HTTP server, temp dest).
+
+use fileserver::transport::http_request;
+use http::Method;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+
+struct Server {
+    child: Child,
+    port: u16,
+    dest: PathBuf,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.dest);
+    }
+}
+
+fn free_port() -> u16 {
+    let s = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    s.local_addr().unwrap().port()
+}
+
+async fn start_server(extra: &[&str]) -> Server {
+    let port = free_port();
+    let dest = std::env::temp_dir().join(format!("fs-reels-it-{}-{}", std::process::id(), port));
+    let _ = std::fs::remove_dir_all(&dest);
+    let bin = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/debug/fileserver");
+    let mut args: Vec<String> = vec![
+        "--http".into(),
+        "--port".into(),
+        port.to_string(),
+        "--dest".into(),
+        dest.to_str().unwrap().into(),
+        "--no-search".into(),
+    ];
+    args.extend(extra.iter().map(|s| s.to_string()));
+    let child = Command::new(bin)
+        .args(&args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn fileserver");
+    for _ in 0..80 {
+        if tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .is_ok()
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    Server { child, port, dest }
+}
+
+async fn req(
+    port: u16,
+    method: Method,
+    path: &str,
+    headers: Vec<(&str, String)>,
+    body: Vec<u8>,
+) -> (u16, serde_json::Value) {
+    let addr: SocketAddr = format!("127.0.0.1:{}", port).parse().unwrap();
+    let (status, _, bytes) = http_request(addr, method, path, headers, body)
+        .await
+        .unwrap();
+    let v = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+    (status, v)
+}
+
+async fn post_json(port: u16, path: &str, body: serde_json::Value) -> (u16, serde_json::Value) {
+    req(
+        port,
+        Method::POST,
+        path,
+        vec![("content-type", "application/json".into())],
+        body.to_string().into_bytes(),
+    )
+    .await
+}
+
+async fn register(port: u16, user: &str) -> String {
+    let body = serde_json::json!({"username": user, "password": "secret"}).to_string();
+    let (s, v) = req(
+        port,
+        Method::POST,
+        "/api/register",
+        vec![("content-type", "application/json".into())],
+        body.into_bytes(),
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    v["slug"].as_str().unwrap().to_string()
+}
+
+fn multipart(field_name: &str, filename: &str, content_type: &str, data: &[u8]) -> Vec<u8> {
+    let boundary = "----fsreelsboundary";
+    let mut body = Vec::new();
+    body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{field_name}\"; filename=\"{filename}\"\r\nContent-Type: {content_type}\r\n\r\n").as_bytes());
+    body.extend_from_slice(data);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    body
+}
+
+async fn upload(
+    port: u16,
+    device: &str,
+    name: &str,
+    content_type: &str,
+    data: &[u8],
+) -> serde_json::Value {
+    let body = multipart("file", name, content_type, data);
+    let (s, v) = req(
+        port,
+        Method::POST,
+        "/api/upload",
+        vec![
+            (
+                "content-type",
+                "multipart/form-data; boundary=----fsreelsboundary".to_string(),
+            ),
+            ("x-device", device.to_string()),
+        ],
+        body,
+    )
+    .await;
+    assert_eq!(s, 200, "upload failed: {v}");
+    v
+}
+
+fn ffmpeg_present() -> bool {
+    Command::new("ffmpeg")
+        .arg("-version")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+async fn upload_four_photos(port: u16, device: &str) -> Vec<serde_json::Value> {
+    let mut out = Vec::new();
+    for i in 0..4 {
+        // Distinct byte content per file so they are not duplicate sightings.
+        let mut data = vec![0xFFu8, 0xD8, 0xFF, 0xE0];
+        data.extend_from_slice(format!("reels-test-jpeg-{i}").as_bytes());
+        data.extend_from_slice(&[0xFF, 0xD9]);
+        out.push(upload(port, device, &format!("p{i}.jpg"), "image/jpeg", &data).await);
+    }
+    out
+}
+
+#[tokio::test]
+async fn reels_list_detail_remove_restore_and_music() {
+    let s = start_server(&[]).await;
+    let slug = register(s.port, "reelsu").await;
+    // Uploaded audio is not media, so it never enters reels; upload it first so no
+    // later upload wakes the worker to regenerate after the bin delete below.
+    let mp3 = b"ID3-reels-test-mp3-bytes-0123456789".to_vec();
+    let up_audio = upload(s.port, "reelsu", "song.mp3", "audio/mpeg", &mp3).await;
+    let audio_hash = up_audio["hash"].as_str().unwrap().to_string();
+    upload_four_photos(s.port, "reelsu").await;
+
+    let (code, v) = post_json(s.port, "/api/reels/generate", serde_json::json!({})).await;
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(v["generated"], 1, "{v}");
+
+    let (code, v) = req(s.port, Method::GET, "/api/reels?all=1", vec![], vec![]).await;
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["count"], 1, "{v}");
+    let reels = v["reels"].as_array().unwrap();
+    assert_eq!(reels.len(), 1);
+    let id = reels[0]["id"].as_str().unwrap().to_string();
+    assert_eq!(reels[0]["date"], fileserver::reels::local_today());
+    let list_items = reels[0]["items"].as_array().unwrap();
+    assert_eq!(list_items.len(), 4, "{v}");
+    assert!(reels[0]["cover"]["stored_as"].is_string(), "{v}");
+    for it in list_items {
+        assert!(
+            it["url"].as_str().unwrap().starts_with("/api/download/"),
+            "{it}"
+        );
+        assert!(it["url"].as_str().unwrap().contains("inline=1"), "{it}");
+    }
+
+    // Detail: items carry urls; mp4 not ready yet.
+    let (code, v) = req(
+        s.port,
+        Method::GET,
+        &format!("/api/reels/{id}?device={slug}"),
+        vec![],
+        vec![],
+    )
+    .await;
+    assert_eq!(code, 200, "{v}");
+    let items = v["reel"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 4, "{v}");
+    for it in items {
+        let url = it["url"].as_str().unwrap();
+        assert!(
+            url.starts_with(&format!(
+                "/api/download/{}",
+                it["stored_as"].as_str().unwrap()
+            )),
+            "{it}"
+        );
+        assert!(
+            url.contains(&format!("device={}", it["device"].as_str().unwrap())),
+            "{it}"
+        );
+    }
+    let (code, v) = req(
+        s.port,
+        Method::GET,
+        &format!("/api/reels/{id}/mp4"),
+        vec![],
+        vec![],
+    )
+    .await;
+    assert_eq!(code, 404, "{v}");
+    assert_eq!(v["ok"], false);
+    assert_eq!(v["error"], "mp4 not ready");
+    let (code, v) = req(
+        s.port,
+        Method::GET,
+        "/api/reels/does-not-exist",
+        vec![],
+        vec![],
+    )
+    .await;
+    assert_eq!(code, 404, "{v}");
+    assert_eq!(v["error"], "not found");
+
+    // Delete one file to bin -> the reel no longer serves it.
+    let gone = items[0].clone();
+    let gone_stored = gone["stored_as"].as_str().unwrap().to_string();
+    let (code, v) = req(
+        s.port,
+        Method::DELETE,
+        &format!("/api/files/{}?device={slug}", gone_stored),
+        vec![],
+        vec![],
+    )
+    .await;
+    assert_eq!(code, 200, "{v}");
+    let (_, v) = req(
+        s.port,
+        Method::GET,
+        &format!("/api/reels/{id}"),
+        vec![],
+        vec![],
+    )
+    .await;
+    let items = v["reel"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 3, "{v}");
+    assert!(items
+        .iter()
+        .all(|it| it["stored_as"] != gone_stored.as_str()));
+
+    // Remove one item from the reel, then restore it.
+    let victim = items[0].clone();
+    let body = serde_json::json!({"device": victim["device"], "stored_as": victim["stored_as"]});
+    let (code, v) = post_json(s.port, &format!("/api/reels/{id}/remove"), body).await;
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(v["ok"], true, "{v}");
+    let items = v["reel"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2, "{v}");
+    assert!(items
+        .iter()
+        .all(|it| it["stored_as"] != victim["stored_as"]));
+    let (_, v) = req(
+        s.port,
+        Method::GET,
+        &format!("/api/reels/{id}"),
+        vec![],
+        vec![],
+    )
+    .await;
+    assert_eq!(v["reel"]["items"].as_array().unwrap().len(), 2, "{v}");
+
+    let body = serde_json::json!({
+        "device": victim["device"], "stored_as": victim["stored_as"], "item": victim
+    });
+    let (code, v) = post_json(s.port, &format!("/api/reels/{id}/restore"), body).await;
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(v["ok"], true, "{v}");
+    let items = v["reel"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 3, "{v}");
+    assert!(
+        items
+            .iter()
+            .any(|it| it["stored_as"] == victim["stored_as"]),
+        "{v}"
+    );
+
+    // Save records the event (fire-and-forget).
+    let body = serde_json::json!({
+        "device": victim["device"], "stored_as": victim["stored_as"], "hash": "abc123"
+    });
+    let (code, v) = post_json(s.port, &format!("/api/reels/{id}/save"), body).await;
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(v["ok"], true);
+
+    // "No music" clears audio.
+    let (code, v) = post_json(
+        s.port,
+        &format!("/api/reels/{id}/audio"),
+        serde_json::json!({"source": "none"}),
+    )
+    .await;
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(v["ok"], true, "{v}");
+    assert!(v["reel"]["audio"].is_null(), "{v}");
+    assert!(v["reel"]["audio_url"].is_null(), "{v}");
+
+    // Music picker: the uploaded audio is listed; suggested is a list (the bundled
+    // catalogue has no live urls yet).
+    let (code, v) = req(
+        s.port,
+        Method::GET,
+        "/api/reels/music?mood=happy",
+        vec![],
+        vec![],
+    )
+    .await;
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(v["ok"], true, "{v}");
+    let uploaded = v["uploaded"].as_array().unwrap();
+    assert_eq!(uploaded.len(), 1, "{v}");
+    assert_eq!(uploaded[0]["name"], "song.mp3", "{v}");
+    assert_eq!(uploaded[0]["sha"], audio_hash.as_str(), "{v}");
+    assert!(v["suggested"].is_array(), "{v}");
+    // Unknown audio / unknown track are rejected.
+    let (code, _) = post_json(
+        s.port,
+        &format!("/api/reels/{id}/audio"),
+        serde_json::json!({"source": "library", "sha": "nope"}),
+    )
+    .await;
+    assert_eq!(code, 404);
+    let (code, v) = post_json(
+        s.port,
+        &format!("/api/reels/{id}/audio"),
+        serde_json::json!({"source": "online", "track_id": "nope"}),
+    )
+    .await;
+    assert_eq!(code, 404, "{v}");
+    assert_eq!(v["error"], "unknown track");
+
+    // Pick the uploaded audio and serve it (with Range).
+    let (code, v) = post_json(
+        s.port,
+        &format!("/api/reels/{id}/audio"),
+        serde_json::json!({"source": "library", "sha": audio_hash}),
+    )
+    .await;
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(v["reel"]["audio"]["source"], "library", "{v}");
+    assert_eq!(v["reel"]["audio"]["sha"], audio_hash.as_str(), "{v}");
+    assert_eq!(
+        v["reel"]["audio_url"],
+        format!("/api/reels/{id}/audio"),
+        "{v}"
+    );
+    let addr: SocketAddr = format!("127.0.0.1:{}", s.port).parse().unwrap();
+    let (code, hdrs, body) = http_request(
+        addr,
+        Method::GET,
+        &format!("/api/reels/{id}/audio"),
+        vec![("range", "bytes=4-9".to_string())],
+        vec![],
+    )
+    .await
+    .unwrap();
+    assert_eq!(code, 206);
+    assert_eq!(body, b"reels-");
+    assert_eq!(
+        hdrs.get("content-range").unwrap().to_str().unwrap(),
+        format!("bytes 4-9/{}", mp3.len())
+    );
+    assert_eq!(
+        hdrs.get("content-type").unwrap().to_str().unwrap(),
+        "audio/mpeg"
+    );
+
+    // A device filter narrows to that account's items.
+    let (_, v) = req(
+        s.port,
+        Method::GET,
+        &format!("/api/reels/{id}?device={slug}"),
+        vec![],
+        vec![],
+    )
+    .await;
+    assert!(v["reel"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|it| it["device"] == slug.as_str()));
+    let (code, v) = req(
+        s.port,
+        Method::GET,
+        &format!("/api/reels/{id}?device=nobody"),
+        vec![],
+        vec![],
+    )
+    .await;
+    assert_eq!(code, 404, "{v}");
+
+    // Export: without ffmpeg it fails with the clear error; with ffmpeg it starts.
+    let (code, v) = post_json(
+        s.port,
+        &format!("/api/reels/{id}/export"),
+        serde_json::json!({}),
+    )
+    .await;
+    if ffmpeg_present() {
+        assert_eq!(code, 200, "{v}");
+        assert_eq!(v["ok"], true, "{v}");
+        assert_eq!(v["status"], "rendering", "{v}");
+    } else {
+        assert_eq!(v["ok"], false, "{v}");
+        assert_eq!(v["error"], "ffmpeg not installed", "{v}");
+        assert_eq!(code, 400, "{v}");
+    }
+
+    // Status.
+    let (code, v) = req(s.port, Method::GET, "/api/reels/status", vec![], vec![]).await;
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(v["enabled"], true, "{v}");
+    assert_eq!(v["reels_today"], 1, "{v}");
+    assert_eq!(v["ffmpeg"], ffmpeg_present(), "{v}");
+
+    // Admin config: readable and writable from loopback.
+    let (code, v) = req(
+        s.port,
+        Method::GET,
+        "/api/admin/reels/config",
+        vec![],
+        vec![],
+    )
+    .await;
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(v["config"]["per_day"], 3, "{v}");
+    let (code, v) = post_json(
+        s.port,
+        "/api/admin/reels/config",
+        serde_json::json!({"per_day": 2, "allow_online_music": false}),
+    )
+    .await;
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(v["config"]["per_day"], 2, "{v}");
+    assert_eq!(v["config"]["allow_online_music"], false, "{v}");
+    assert_eq!(v["config"]["enabled"], true, "{v}");
+    let (_, v) = req(
+        s.port,
+        Method::GET,
+        "/api/admin/reels/config",
+        vec![],
+        vec![],
+    )
+    .await;
+    assert_eq!(v["config"]["per_day"], 2, "{v}");
+    assert_eq!(v["config"]["allow_online_music"], false, "{v}");
+}
+
+#[tokio::test]
+async fn upload_wakes_worker_to_generate() {
+    let s = start_server(&[]).await;
+    register(s.port, "waker").await;
+    upload_four_photos(s.port, "waker").await;
+    let mut count = 0u64;
+    for _ in 0..100 {
+        let (_, v) = req(s.port, Method::GET, "/api/reels?all=1", vec![], vec![]).await;
+        count = v["count"].as_u64().unwrap_or(0);
+        if count >= 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+    assert!(count >= 1, "upload hook should trigger reel generation");
+}
+
+#[tokio::test]
+async fn no_reels_flag_disables_endpoints() {
+    let s = start_server(&["--no-reels"]).await;
+    for path in ["/api/reels", "/api/reels/status", "/api/admin/reels/config"] {
+        let (code, v) = req(s.port, Method::GET, path, vec![], vec![]).await;
+        assert_eq!(code, 503, "{path}: {v}");
+        assert_eq!(v["ok"], false, "{path}: {v}");
+        assert_eq!(v["error"], "reels disabled", "{path}: {v}");
+    }
+    let (code, v) = post_json(s.port, "/api/reels/generate", serde_json::json!({})).await;
+    assert_eq!(code, 503, "{v}");
+}

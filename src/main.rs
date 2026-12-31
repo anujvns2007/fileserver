@@ -64,7 +64,7 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("fileserver {} — LAN photo/file sync server\n\nUsage: fileserver [--port N] [--dest DIR] [--cert-dir DIR] [--tls-cert F --tls-key F [--tls-chain F]] [--http] [--no-quic] [--index FILE] [--local-http PORT] [--models-dir DIR] [--hf-base-url URL] [--no-search] [--version]", env!("CARGO_PKG_VERSION"));
+        println!("fileserver {} — LAN photo/file sync server\n\nUsage: fileserver [--port N] [--dest DIR] [--cert-dir DIR] [--tls-cert F --tls-key F [--tls-chain F]] [--http] [--no-quic] [--index FILE] [--local-http PORT] [--models-dir DIR] [--hf-base-url URL] [--no-search] [--reels-dir DIR] [--no-reels] [--version]", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
     // Default to 443 for HTTPS (short URL with no port); 8765 only in --http mode.
@@ -143,6 +143,24 @@ async fn main() -> anyhow::Result<()> {
         };
         Some(fileserver::search::SearchEngine::new(cfg, store.clone()))
     };
+    let reels = if args.iter().any(|a| a == "--no-reels") {
+        None
+    } else {
+        let reels_dir = arg_value(&args, "--reels-dir")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| dest.join("reels"));
+        let assets_dir = index_path.parent().map(|p| p.to_path_buf());
+        Some(
+            fileserver::reels::ReelsEngine::new(
+                &reels_dir,
+                &dest,
+                store.clone(),
+                search.clone(),
+                assets_dir,
+            )
+            .map_err(|e| anyhow::anyhow!("reels: {e}"))?,
+        )
+    };
     let ips = quic::lan_addresses();
     let quic_only = args.iter().any(|a| a == "--no-quic");
 
@@ -187,6 +205,7 @@ async fn main() -> anyhow::Result<()> {
         store: store.clone(),
         index_path: index_path.clone(),
         search: search.clone(),
+        reels: reels.clone(),
     };
     let app = router(state);
 
@@ -212,6 +231,7 @@ async fn main() -> anyhow::Result<()> {
             store: store.clone(),
             index_path: index_path.clone(),
             search: search.clone(),
+            reels: reels.clone(),
         };
         let app2 = router(state2);
         let l = TcpListener::new(lp_addr.clone()).bind().await;
