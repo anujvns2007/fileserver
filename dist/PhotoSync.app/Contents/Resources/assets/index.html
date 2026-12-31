@@ -439,9 +439,11 @@
   }
   /* ---------- shared photo editor ---------- */
   .pe-root { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; background: var(--viewer-body, #14110f); color: #f5f1ea; }
-  .pe-stage { position: relative; flex: 1; min-height: 0; display: grid; place-items: center; overflow: hidden; touch-action: none; background: var(--viewer-body, #14110f); }
-  .pe-canvas { display: block; max-width: none; max-height: none; background: transparent; cursor: grab; user-select: none; -webkit-user-drag: none; }
-  .pe-stage:active .pe-canvas { cursor: grabbing; }
+  .pe-stage { position: relative; flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; background: var(--viewer-body, #14110f); scrollbar-width: thin; touch-action: pan-x pan-y; }
+  .pe-stage.pe-scrollable { cursor: grab; }
+  .pe-stage.pe-grabbing { cursor: grabbing; }
+  .pe-canvas { position: absolute; display: block; max-width: none; max-height: none; background: transparent; user-select: none; -webkit-user-drag: none; pointer-events: none; }
+  .pe-stage::before { content: ""; display: block; width: var(--pe-w, 100%); height: var(--pe-h, 100%); }
   .pe-msg { position: absolute; inset: 0; display: grid; place-items: center; color: #9a8f83; font-size: 14px; }
   .pe-cropbox { position: absolute; border: 2px solid #fff; box-shadow: 0 0 0 9999px rgba(0, 0, 0, .55); touch-action: none; cursor: move; background: transparent; }
   .pe-handle { position: absolute; width: 22px; height: 22px; border-radius: 50%; background: #fff; border: 2px solid var(--accent, #b23a0a); box-shadow: 0 1px 4px rgba(0,0,0,.4); }

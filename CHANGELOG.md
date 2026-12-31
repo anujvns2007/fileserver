@@ -22,6 +22,9 @@ All notable changes to Photo Sync are documented here. Format follows
   passed on every call.
 
 ### Fixed
+- Photo viewer: zoomed photos scroll (mouse wheel, drag, touch, scrollbars) instead
+  of the old pan-only transform that could not reach parts of a large image;
+  plain wheel scrolls, Ctrl/⌘+wheel and pinch zoom around the pointer.
 - Downloads stream via `NamedFile` (true Range/206, no whole-file RAM buffering).
 - Uploads/record metadata and search index/settings are fsynced; graceful
   shutdown on SIGINT/SIGTERM (drains in-flight uploads); desktop log rotates at

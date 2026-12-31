@@ -9,8 +9,9 @@ phone page (`assets/index.html`) and the desktop app (`desktop/index.html`).
 - The whole photo is drawn fit-to-stage at its true aspect ratio — never cropped
   or stretched; the image overlay fills the screen edge to edge (100dvh) with a
   small header and toolbar.
-- **Zoom**: − / +, **Fit**, mouse wheel, pinch on touch, double-click toggles
-  1× ↔ 2×. Drag to pan while zoomed.
+- **Zoom**: − / +, **Fit**, Ctrl/⌘ + mouse wheel, pinch on touch, double-click
+  toggles 1× ↔ 2×. When zoomed past fit the photo scrolls — mouse wheel, drag,
+  touch or scrollbars — to reach every part of it.
 - **⛶ Fullscreen** toggles the Fullscreen API on the viewer overlay.
 - **⟳ Rotate** 90°, **⇆ / ⇅ Flip** horizontal / vertical.
 

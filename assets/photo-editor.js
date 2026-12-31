@@ -409,7 +409,7 @@
     const pickgrid = container.querySelector("[data-pickgrid]");
     const citems = container.querySelector("[data-citems]");
 
-    const view = { zoom: 1, panX: 0, panY: 0 };
+    const view = { zoom: 1 };
     let aspect = 0;
     let raf = 0;
     let cropping = false;
@@ -470,6 +470,9 @@
 
     function schedule() { if (!raf) raf = requestAnimationFrame(() => { raf = 0; draw(); }); }
 
+    // Scrollable stage: when the zoomed image is larger than the stage, the stage
+    // scrolls (mouse wheel, touch drag, scrollbars) to reach every part of it.
+    // At/below fit size the image is centered and the stage does not scroll.
     function draw() {
       const src = currentSource();
       if (!src) return;
@@ -478,11 +481,18 @@
       const dpr = Math.min(2, window.devicePixelRatio || 1);
       const { w: bw, h: bh } = dims();
       const fit = Math.min(sw / bw, sh / bh);
-      const dispW = Math.max(1, bw * fit * view.zoom), dispH = Math.max(1, bh * fit * view.zoom);
+      const dispW = Math.max(1, Math.round(bw * fit * view.zoom)), dispH = Math.max(1, Math.round(bh * fit * view.zoom));
       renderTo(canvas, src, s, { maxW: Math.round(dispW * dpr), maxH: Math.round(dispH * dpr) });
-      canvas.style.width = Math.round(dispW) + "px";
-      canvas.style.height = Math.round(dispH) + "px";
-      canvas.style.transform = "translate(" + view.panX + "px," + view.panY + "px)";
+      // Scroll area = max(image, stage): the image can be scrolled into view when
+      // zoomed past fit; at/below fit it is centered and nothing scrolls.
+      const boxW = Math.max(dispW, sw), boxH = Math.max(dispH, sh);
+      canvas.style.width = dispW + "px";
+      canvas.style.height = dispH + "px";
+      canvas.style.left = Math.round((boxW - dispW) / 2) + "px";
+      canvas.style.top = Math.round((boxH - dispH) / 2) + "px";
+      stage.style.setProperty("--pe-w", boxW + "px");
+      stage.style.setProperty("--pe-h", boxH + "px");
+      stage.classList.toggle("pe-scrollable", boxW > sw || boxH > sh);
       zoomLabel.textContent = Math.round(view.zoom * 100) + "%";
     }
 
@@ -506,6 +516,12 @@
       canvas.style.width = Math.round(b.dispW) + "px";
       canvas.style.height = Math.round(b.dispH) + "px";
       canvas.style.transform = "none";
+      // Crop mode is always fit-to-stage at scroll origin (no scrolling while cropping).
+      stage.style.setProperty("--pe-w", "100%");
+      stage.style.setProperty("--pe-h", "100%");
+      stage.classList.remove("pe-scrollable");
+      stage.scrollLeft = 0;
+      stage.scrollTop = 0;
       positionCropBox();
     }
 
@@ -531,7 +547,7 @@
       cropBefore = { crop: Object.assign({}, s.crop), rot: s.rot };
       cropping = true;
       cropbox.hidden = false;
-      view.zoom = 1; view.panX = 0; view.panY = 0;
+      view.zoom = 1;
       drawCropPreview();
     }
     function exitCrop(apply) {
@@ -580,35 +596,35 @@
     cropbox.addEventListener("pointerup", endDrag);
     cropbox.addEventListener("pointercancel", endDrag);
 
-    // Pan (when zoomed) + wheel zoom + double-click zoom + pinch
-    let panning = null;
+    // Drag-to-scroll when zoomed (mouse/pen); touch uses native pan-y/pan-x scrolling.
+    let scrolling = null;
     stage.addEventListener("pointerdown", (e) => {
-      if (cropping || pickerOpen) return;
-      if (view.zoom <= 1) return;
-      panning = { x: e.clientX, y: e.clientY, px: view.panX, py: view.panY };
+      if (cropping || pickerOpen || e.pointerType === "touch") return;
+      if (stage.scrollWidth <= stage.clientWidth && stage.scrollHeight <= stage.clientHeight) return;
+      scrolling = { x: e.clientX, y: e.clientY, sl: stage.scrollLeft, st: stage.scrollTop, id: e.pointerId };
       if (stage.setPointerCapture) stage.setPointerCapture(e.pointerId);
+      stage.classList.add("pe-grabbing");
       e.preventDefault();
     });
     stage.addEventListener("pointermove", (e) => {
-      if (!panning) return;
-      view.panX = panning.px + (e.clientX - panning.x);
-      view.panY = panning.py + (e.clientY - panning.y);
-      schedule();
+      if (!scrolling) return;
+      stage.scrollLeft = scrolling.sl - (e.clientX - scrolling.x);
+      stage.scrollTop = scrolling.st - (e.clientY - scrolling.y);
     });
-    stage.addEventListener("pointerup", () => { panning = null; });
-    stage.addEventListener("pointercancel", () => { panning = null; });
+    const endScroll = () => { scrolling = null; stage.classList.remove("pe-grabbing"); };
+    stage.addEventListener("pointerup", endScroll);
+    stage.addEventListener("pointercancel", endScroll);
+
+    // Double-click toggles 2× zoom; Ctrl/⌘+wheel zooms around the pointer; a plain
+    // wheel scrolls the stage natively (no preventDefault) when zoomed past fit.
     stage.addEventListener("dblclick", () => {
       if (cropping) return;
-      view.zoom = view.zoom > 1 ? 1 : 2;
-      if (view.zoom === 1) { view.panX = 0; view.panY = 0; }
-      schedule();
+      setZoom(view.zoom > 1 ? 1 : 2);
     });
     stage.addEventListener("wheel", (e) => {
-      if (cropping) return;
+      if (cropping || !(e.ctrlKey || e.metaKey)) return;
       e.preventDefault();
-      view.zoom = clamp(view.zoom * (e.deltaY < 0 ? 1.1 : 0.9), 0.5, 8);
-      if (view.zoom <= 1) { view.panX = 0; view.panY = 0; }
-      schedule();
+      zoomAround(e.clientX, e.clientY, view.zoom * (e.deltaY < 0 ? 1.1 : 0.9));
     }, { passive: false });
     let pinch = null;
     stage.addEventListener("touchstart", (e) => {
@@ -618,11 +634,48 @@
     stage.addEventListener("touchmove", (e) => {
       if (!pinch || e.touches.length !== 2) return;
       e.preventDefault();
-      view.zoom = clamp(pinch.zoom * (dist(e.touches) / pinch.d), 0.5, 8);
-      if (view.zoom <= 1) { view.panX = 0; view.panY = 0; }
-      schedule();
+      zoomAround((e.touches[0].clientX + e.touches[1].clientX) / 2, (e.touches[0].clientY + e.touches[1].clientY) / 2, pinch.zoom * (dist(e.touches) / pinch.d));
     }, { passive: false });
     stage.addEventListener("touchend", () => { pinch = null; });
+    // Zoom keeping the point under the pointer/fingers in place while the stage scrolls.
+    function zoomAround(clientX, clientY, want) {
+      const old = view.zoom;
+      const next = clamp(want, 0.5, 8);
+      if (next === old) return;
+      const r = stage.getBoundingClientRect();
+      const sx = stage.scrollLeft + (clientX - r.left), sy = stage.scrollTop + (clientY - r.top);
+      view.zoom = next;
+      draw();
+      if (next > 1 && old > 0) {
+        const k = next / old;
+        const maxX = Math.max(0, stage.scrollWidth - stage.clientWidth);
+        const maxY = Math.max(0, stage.scrollHeight - stage.clientHeight);
+        stage.scrollLeft = clamp(sx * k - (clientX - r.left), 0, maxX);
+        stage.scrollTop = clamp(sy * k - (clientY - r.top), 0, maxY);
+      }
+    }
+    // Zoom buttons: keep the view centred on the same spot and clamp scroll to the new bounds.
+    function setZoom(z) {
+      const old = view.zoom;
+      const next = clamp(z, 0.5, 8);
+      const cx = stage.scrollLeft + stage.clientWidth / 2, cy = stage.scrollTop + stage.clientHeight / 2;
+      view.zoom = next;
+      draw();
+      if (old > 0) {
+        const k = next / old;
+        const maxX = Math.max(0, stage.scrollWidth - stage.clientWidth);
+        const maxY = Math.max(0, stage.scrollHeight - stage.clientHeight);
+        stage.scrollLeft = clamp(cx * k - stage.clientWidth / 2, 0, maxX);
+        stage.scrollTop = clamp(cy * k - stage.clientHeight / 2, 0, maxY);
+      }
+    }
+    // Clamp in case the stage shrinks (resize, toolbar/panel toggle).
+    function clampScroll() {
+      const maxX = Math.max(0, stage.scrollWidth - stage.clientWidth);
+      const maxY = Math.max(0, stage.scrollHeight - stage.clientHeight);
+      stage.scrollLeft = clamp(stage.scrollLeft, 0, maxX);
+      stage.scrollTop = clamp(stage.scrollTop, 0, maxY);
+    }
     function dist(t) { const dx = t[0].clientX - t[1].clientX, dy = t[0].clientY - t[1].clientY; return Math.max(1, Math.sqrt(dx * dx + dy * dy)); }
 
     function syncSlider(k) {
@@ -697,9 +750,9 @@
       const b = e.target.closest("[data-act]");
       if (b) {
         const act = b.dataset.act;
-        if (act === "zoomin") { if (cropping) return; view.zoom = clamp(view.zoom * 1.25, 0.5, 8); schedule(); }
-        else if (act === "zoomout") { if (cropping) return; view.zoom = clamp(view.zoom / 1.25, 0.5, 8); if (view.zoom <= 1) { view.panX = 0; view.panY = 0; } schedule(); }
-        else if (act === "fit") { view.zoom = 1; view.panX = 0; view.panY = 0; if (cropping) drawCropPreview(); else schedule(); }
+        if (act === "zoomin") { if (cropping) return; setZoom(view.zoom * 1.25); }
+        else if (act === "zoomout") { if (cropping) return; setZoom(view.zoom / 1.25); }
+        else if (act === "fit") { view.zoom = 1; if (cropping) drawCropPreview(); else { schedule(); stage.scrollTo(0, 0); } }
         else if (act === "rotate") { s.rot = (s.rot + 90) % 360; if (cropping) drawCropPreview(); else schedule(); }
         else if (act === "fliph") { s.flipH = !s.flipH; if (cropping) drawCropPreview(); else schedule(); }
         else if (act === "flipv") { s.flipV = !s.flipV; if (cropping) drawCropPreview(); else schedule(); }
@@ -728,7 +781,7 @@
         else if (act === "reset") {
           if (cropping) { cropping = false; cropbox.hidden = true; cropBefore = null; }
           Object.assign(s, DEFAULTS);
-          view.zoom = 1; view.panX = 0; view.panY = 0;
+          view.zoom = 1;
           ["bright", "contrast", "sat", "warm", "hue", "sharp"].forEach(syncSlider);
           syncToggles();
           markPreset("original");
@@ -849,10 +902,10 @@
       }
     });
 
-    const onFs = () => { if (cropping) drawCropPreview(); else schedule(); };
+    const onFs = () => { if (cropping) drawCropPreview(); else { schedule(); requestAnimationFrame(clampScroll); } };
     document.addEventListener("fullscreenchange", onFs);
     document.addEventListener("webkitfullscreenchange", onFs);
-    const ro = new ResizeObserver(() => { if (cropping) drawCropPreview(); else schedule(); });
+    const ro = new ResizeObserver(() => { if (cropping) { drawCropPreview(); } else { schedule(); requestAnimationFrame(clampScroll); } });
     ro.observe(stage);
 
     updateCollageUI();
