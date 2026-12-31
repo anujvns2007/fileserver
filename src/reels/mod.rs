@@ -190,10 +190,24 @@ pub fn kind_of(name: &str) -> &'static str {
 const WORKER_INTERVAL: Duration = Duration::from_secs(15 * 60);
 const MAX_ITEMS: usize = 12;
 
-/// Today's local calendar day ("YYYY-MM-DD").
-pub fn local_today() -> String {
-    Local::now().date_naive().format("%Y-%m-%d").to_string()
+/// Today's calendar day ("YYYY-MM-DD") at the configured offset, or server-local
+/// when no offset is configured.
+pub fn today_local(offset_hours: Option<i32>) -> String {
+    match offset_hours.and_then(|h| FixedOffset::east_opt(h * 3600)) {
+        Some(off) => Utc::now()
+            .with_timezone(&off)
+            .format("%Y-%m-%d")
+            .to_string(),
+        None => Local::now().date_naive().format("%Y-%m-%d").to_string(),
+    }
 }
+
+/// Today's server-local calendar day ("YYYY-MM-DD").
+pub fn local_today() -> String {
+    today_local(None)
+}
+
+const KEEP_DAYS: i64 = 30;
 
 fn now_utc_human() -> String {
     Utc::now().format("%Y-%m-%d %H:%M:%S").to_string()
@@ -258,8 +272,18 @@ impl ReelsEngine {
                     let woken = *flag || timed_out;
                     *flag = false;
                     drop(flag);
-                    if woken && worker.config().enabled {
-                        worker.generate_once(&local_today());
+                    if woken {
+                        let cfg = worker.config();
+                        if cfg.enabled {
+                            let w = Arc::clone(&worker);
+                            let res =
+                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    w.generate_once(&today_local(cfg.tz_offset_hours));
+                                }));
+                            if res.is_err() {
+                                eprintln!("reels: worker generation panicked; continuing");
+                            }
+                        }
                     }
                 }
             })?;
@@ -300,20 +324,30 @@ impl ReelsEngine {
                 .unwrap_or_default()
         };
         let mut published: Vec<String> = Vec::new();
+        // Only regenerate days still inside the 30-day retention window.
+        let cutoff = NaiveDate::parse_from_str(today, "%Y-%m-%d")
+            .ok()
+            .and_then(|d| d.checked_sub_signed(chrono::Duration::days(KEEP_DAYS)));
         for (day, items) in bucket {
+            if let Some(cutoff) = cutoff {
+                let in_window = NaiveDate::parse_from_str(&day, "%Y-%m-%d")
+                    .map(|d| d >= cutoff)
+                    .unwrap_or(true);
+                if !in_window {
+                    continue;
+                }
+            }
             let kept: Vec<DayMedia> = items
                 .into_iter()
                 .filter(|d| !self.rstore.is_removed(&d.device, &d.entry.stored_as, now))
                 .collect();
-            if kept.is_empty() {
-                continue;
-            }
             let fresh: Vec<DayMedia> = kept
                 .iter()
                 .filter(|d| !self.rstore.used_recently(&d.entry.hash, &day))
                 .cloned()
                 .collect();
             let chosen = if fresh.len() >= 4 { fresh } else { kept };
+            let mut day_ids: Vec<String> = Vec::new();
             for d in split_themes(&day, &chosen, &tags_for, cfg.per_day, MAX_ITEMS) {
                 let n_photos = d
                     .items
@@ -336,7 +370,7 @@ impl ReelsEngine {
                         mime: m.entry.mime.clone(),
                         size: m.entry.size,
                         start_sec: None,
-                        caption: None,
+                        caption: tags_for(&m.entry.hash, &m.entry.name).first().cloned(),
                         added_by: "auto".into(),
                     })
                     .collect();
@@ -354,8 +388,11 @@ impl ReelsEngine {
                     mp4: None,
                 });
                 self.rstore.mark_used(&hashes, &day);
+                day_ids.push(d.id.clone());
                 published.push(d.id);
             }
+            // Regeneration replaces the day's set; days that now yield no reel lose theirs.
+            self.rstore.retain_day(&day, &day_ids);
         }
         self.rstore.prune(today);
         *self
@@ -372,7 +409,7 @@ impl ReelsEngine {
 
     pub fn status(&self) -> serde_json::Value {
         let cfg = self.config();
-        let today = local_today();
+        let today = today_local(cfg.tz_offset_hours);
         let reels_today = self
             .rstore
             .list(None)
@@ -439,23 +476,24 @@ impl ReelsEngine {
         }
         let audio = reel.audio.as_ref().and_then(|a| self.resolve_audio(a));
         let out = self.reels_dir.join(&reel.id).join("reel.mp4");
-        self.rstore.set_status(id, "rendering", None);
         let me = Arc::clone(self);
-        let id = id.to_string();
+        let tid = reel.id.clone();
+        // Spawn first so a failed spawn cannot leave the reel stuck in "rendering".
         std::thread::Builder::new()
             .name("reels-export".into())
             .spawn(
                 move || match export::export_mp4(&reel, &media, audio.as_deref(), &out) {
                     Ok(()) => {
-                        me.rstore.set_status(&id, "ready", Some("reel.mp4".into()));
+                        me.rstore.set_status(&tid, "ready", Some("reel.mp4".into()));
                     }
                     Err(e) => {
-                        eprintln!("reels: export {id} failed: {e}");
-                        me.rstore.set_status(&id, "failed", None);
+                        eprintln!("reels: export {tid} failed: {e}");
+                        me.rstore.set_status(&tid, "failed", None);
                     }
                 },
             )
             .map_err(|e| format!("spawn failed: {e}"))?;
+        self.rstore.set_status(id, "rendering", None);
         Ok(())
     }
 
@@ -822,23 +860,32 @@ mod tests {
         assert_eq!(eng.reels_dir(), td.path().join("dest").join("reels"));
     }
 
-    #[test]
-    fn search_tags_split_themes_and_captions() {
+    /// Build a store with `n` photos whose search index records carry `titles[i]`
+    /// (missing = not indexed), then an engine wired to that search index.
+    fn engine_with_search(
+        titles: &[&str],
+        n: usize,
+    ) -> (
+        tempfile::TempDir,
+        Arc<Store>,
+        Arc<ReelsEngine>,
+        Arc<SearchEngine>,
+    ) {
         use crate::search::{SearchConfig, SearchEngine};
         let td = tempfile::tempdir().unwrap();
         let dest = td.path().join("dest");
         let store = Arc::new(Store::open(dest.clone()).unwrap());
         let login = store.register("Phone", "secret1").unwrap();
-        let hashes = record_photos(&store, &login.slug, 5);
-        // 4 of 5 photos are indexed with a "Beach" title -> one theme reel; the
-        // 5th joins the only theme. Records are written before the engine loads them.
+        let hashes = record_photos(&store, &login.slug, n);
         std::fs::create_dir_all(dest.join("search")).unwrap();
-        let lines: String = hashes[..4]
+        let lines: String = hashes
             .iter()
-            .map(|h| {
+            .zip(titles.iter())
+            .filter(|(_, t)| !t.is_empty())
+            .map(|(h, title)| {
                 let rec = serde_json::json!({
                     "v": 1, "hash": h, "model": "embeddinggemma-2-q4",
-                    "title": "Beach.jpg", "source": "vision",
+                    "title": title, "source": "vision",
                     "status": "indexed", "vectors": false,
                     "chunks": [{"kind": "image", "text": ""}]
                 });
@@ -858,10 +905,19 @@ mod tests {
             &dest.join("reels"),
             &dest,
             Arc::clone(&store),
-            Some(search),
+            Some(Arc::clone(&search)),
             None,
         )
         .unwrap();
+        (td, store, eng, search)
+    }
+
+    #[test]
+    fn search_tags_split_themes_and_set_captions() {
+        // 4 of 5 photos are indexed with a "Beach" title -> one theme reel; the
+        // 5th joins the only theme.
+        let (_td, _store, eng, _search) =
+            engine_with_search(&["Beach.jpg", "Beach.jpg", "Beach.jpg", "Beach.jpg", ""], 5);
         let today = local_today();
         assert_eq!(eng.generate_once(&today), 1);
         let r = eng.reels_store().list(None).remove(0);
@@ -869,7 +925,73 @@ mod tests {
         assert_eq!(r.title, format!("{} · Beach", weekday_name(&today)));
         assert_eq!(r.tags, vec!["beach".to_string()]);
         assert_eq!(r.items.len(), 5);
-        assert!(r.items.iter().all(|it| it.caption.is_none()));
+        // indexed items carry their first tag as caption; the unindexed 5th has none
+        let with_caption = r
+            .items
+            .iter()
+            .filter(|it| it.caption.as_deref() == Some("beach"))
+            .count();
+        assert_eq!(with_caption, 4, "{:?}", r.items);
+        assert!(r
+            .items
+            .iter()
+            .all(|it| it.caption.is_none() || it.caption.as_deref() == Some("beach")));
+    }
+
+    #[test]
+    fn regeneration_replaces_the_days_reel_set() {
+        // Two themes, 4 items each: "beach" and "food".
+        let (_td, _store, eng, _search) = engine_with_search(
+            &[
+                "beach.jpg",
+                "beach.jpg",
+                "beach.jpg",
+                "beach.jpg",
+                "food.jpg",
+                "food.jpg",
+                "food.jpg",
+                "food.jpg",
+            ],
+            8,
+        );
+        let today = local_today();
+        assert_eq!(eng.generate_once(&today), 2);
+        let ids: Vec<String> = eng
+            .reels_store()
+            .list(None)
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(ids, vec![format!("{today}-beach"), format!("{today}-food")]);
+        // Bin the 4 "food" photos (p4..p7, recorded last): the day now yields only
+        // the beach reel, and the old <today>-food reel must not survive.
+        let slug = _store.devices_snapshot()[0].slug.clone();
+        for e in _store.list(&slug) {
+            if matches!(e.name.as_str(), "p4.jpg" | "p5.jpg" | "p6.jpg" | "p7.jpg") {
+                assert!(_store.delete_file(&slug, &e.stored_as));
+            }
+        }
+        assert_eq!(eng.generate_once(&today), 1);
+        let ids: Vec<String> = eng
+            .reels_store()
+            .list(None)
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(ids, vec![format!("{today}-beach")]);
+    }
+
+    #[test]
+    fn today_local_respects_offset() {
+        let utc = Utc::now().format("%Y-%m-%d").to_string();
+        assert_eq!(today_local(Some(0)), utc);
+        assert_eq!(today_local(None), local_today());
+        let plus = FixedOffset::east_opt(14 * 3600).unwrap();
+        let expect = Utc::now()
+            .with_timezone(&plus)
+            .format("%Y-%m-%d")
+            .to_string();
+        assert_eq!(today_local(Some(14)), expect);
     }
 
     #[test]

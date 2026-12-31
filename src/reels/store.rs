@@ -215,6 +215,18 @@ impl ReelStore {
         Some(out)
     }
 
+    /// Drop reels dated `day` whose id is not in `keep_ids`; other days untouched.
+    /// Lock order: index, then memory (same as `upsert`).
+    pub fn retain_day(&self, day: &str, keep_ids: &[String]) {
+        let mut idx = lock(&self.index);
+        let _mem = lock(&self.memory);
+        let before = idx.len();
+        idx.retain(|r| r.date != day || keep_ids.iter().any(|k| k == &r.id));
+        if idx.len() != before {
+            self.save_index(&idx);
+        }
+    }
+
     pub fn record_save(&self, hash: &str) {
         let mut mem = lock(&self.memory);
         *mem.saved.entry(hash.to_string()).or_insert(0) += 1;
@@ -595,5 +607,24 @@ mod tests {
         let g = s.get("2026-12-31-beach").unwrap();
         assert_eq!(g.status, "ready");
         assert_eq!(g.mp4.as_deref(), Some("reel.mp4"));
+    }
+
+    #[test]
+    fn retain_day_keeps_only_listed_ids_for_that_day() {
+        let (td, s) = store();
+        s.upsert(reel("2026-12-31-beach", "2026-12-31", vec![item("alex", "a1")]));
+        s.upsert(reel("2026-12-31-food", "2026-12-31", vec![item("alex", "a2")]));
+        s.upsert(reel("2026-12-30-day", "2026-12-30", vec![item("alex", "a3")]));
+        s.retain_day("2026-12-31", &["2026-12-31-beach".to_string()]);
+        let ids: Vec<_> = s.list(None).into_iter().map(|r| r.id).collect();
+        assert_eq!(ids, vec!["2026-12-31-beach", "2026-12-30-day"]);
+        // empty keep list removes every reel of that day
+        s.retain_day("2026-12-31", &[]);
+        let ids: Vec<_> = s.list(None).into_iter().map(|r| r.id).collect();
+        assert_eq!(ids, vec!["2026-12-30-day"]);
+        drop(s);
+        let s = ReelStore::open(&td.path().join("reels"), td.path()).unwrap();
+        let ids: Vec<_> = s.list(None).into_iter().map(|r| r.id).collect();
+        assert_eq!(ids, vec!["2026-12-30-day"]);
     }
 }

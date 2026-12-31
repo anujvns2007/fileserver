@@ -49,7 +49,9 @@ pub fn export_mp4(
     if let Some(dir) = out.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("mkdir failed: {e}"))?;
     }
-    let tmp = PathBuf::from(format!("{}.tmp", out.to_string_lossy()));
+    let mut tmp = out.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
 
     let mut cmd = Command::new("ffmpeg");
     cmd.arg("-y")
