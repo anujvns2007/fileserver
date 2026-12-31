@@ -1,5 +1,6 @@
 //! Daily memory reels: shared types and pure helpers.
 
+pub mod music;
 pub mod select;
 pub mod store;
 
