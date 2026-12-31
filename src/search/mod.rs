@@ -3,6 +3,7 @@
 
 pub mod asr;
 pub mod audio;
+pub mod embed;
 pub mod extract;
 pub mod index;
 pub mod models;
