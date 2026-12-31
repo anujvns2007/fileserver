@@ -9,6 +9,10 @@ phone page (`assets/index.html`) and the desktop app (`desktop/index.html`).
 - The whole photo is drawn fit-to-stage at its true aspect ratio — never cropped
   or stretched; the image overlay fills the screen edge to edge (100dvh) with a
   small header and toolbar.
+- **Delete**: the 🗑 button in the viewer header (phone) or Move to Bin in the
+  footer (desktop) moves the shown file to the 30-day Bin and advances to the
+  next one; each file row also has a 🗑 button. The row of the photo being
+  viewed stays highlighted in the list behind the viewer.
 - **Browse**: while viewing photos, swipe left/right on a phone (at fit size) or
   press ←/→ on a keyboard, or use the ‹ › header buttons, to move to the previous
   or next photo in the list; a position counter shows `2/12`.

@@ -22,6 +22,10 @@ All notable changes to Photo Sync are documented here. Format follows
   passed on every call.
 
 ### Fixed
+- Delete affordances on phone: each file row has a 🗑 Move-to-Bin button and the
+  open viewer has a 🗑 button (advances to the next file, restores from Bin as
+  before); desktop viewer footer has Move to Bin. The file shown in the viewer
+  is highlighted and scrolled into view in the list behind it.
 - Mobile viewer stuck on an old cached `photo-editor.js` (which showed the photo
   off to the bottom-left in a large surface): service worker is now network-first
   for the shell, `VERSION` v4, and the script URL is versioned `?v=3`.

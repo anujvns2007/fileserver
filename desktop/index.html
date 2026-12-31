@@ -205,6 +205,7 @@
   /* ---------- viewer overlay ---------- */
   .overlay { position: fixed; inset: 0; background: rgba(8,12,24,.86); display: none; align-items: center; justify-content: center; z-index: 50; padding: 24px; }
   .overlay.on { display: flex; }
+  tbody tr.viewing { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
   .viewer { background: var(--card); border-radius: 16px; width: min(1180px, 100%); height: min(86vh, 900px); display: grid; grid-template-rows: auto 1fr auto; overflow: hidden; box-shadow: 0 24px 60px rgba(0,0,0,.5); }
   .vhead { display: flex; align-items: center; gap: 12px; padding: 13px 16px; border-bottom: 1px solid var(--line); }
   .vhead .nm { font-size: 14px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -522,7 +523,7 @@
   </div>
 </div>
 <div class="toast" id="toast"></div>
-<script src="http://127.0.0.1:44790/photo-editor.js?v=3"></script>
+<script src="http://127.0.0.1:44790/photo-editor.js?v=4"></script>
 <script>
 (() => {
   "use strict";
@@ -1174,9 +1175,22 @@
   }
   $("vPrev").onclick = (e) => { e.stopPropagation(); viewerStep(-1); };
   $("vNext").onclick = (e) => { e.stopPropagation(); viewerStep(1); };
+  function markViewingRow(f) {
+    document.querySelectorAll("tbody tr.viewing").forEach((r) => r.classList.remove("viewing"));
+    if (!f) return;
+    const key = `${f.device}|${f.stored_as}`;
+    document.querySelectorAll("tbody tr[data-open]").forEach((r) => { if (r.dataset.open === key) r.classList.add("viewing"); });
+  }
+  async function moveViewerToBin(f) {
+    const r = await ipc({ cmd: "delete_file", device: f.device, stored: f.stored_as });
+    if (!r || !r.ok) { toast((r && r.error) || "Delete failed"); return false; }
+    toast("Moved to Bin — restorable for 30 days");
+    return true;
+  }
   function closeViewer() {
     const v = $("vBody");
     viewerList = []; viewerIdx = -1;
+    markViewingRow(null);
     if (activeEditor) { try { activeEditor.destroy(); } catch (e) {} activeEditor = null; }
     v.querySelectorAll("video").forEach((x) => { try { x.pause(); x.src = ""; } catch (e) {} });
     $("overlay").classList.remove("on");
@@ -1197,13 +1211,21 @@
 
   function openViewer(f, list, idx) {
     if (Array.isArray(list) && list.length) {
-      viewerList = list;
-      viewerIdx = typeof idx === "number" ? idx : viewerList.findIndex((x) => x.stored_as === f.stored_as && x.device === f.device);
+      if (isImg(f.name)) {
+        const imgs = list.filter((x) => isImg(x.name));
+        const li = imgs.findIndex((x) => x.stored_as === f.stored_as && x.device === f.device);
+        viewerList = imgs.length ? imgs : [f];
+        viewerIdx = li >= 0 ? li : 0;
+      } else {
+        viewerList = list;
+        viewerIdx = typeof idx === "number" ? idx : viewerList.findIndex((x) => x.stored_as === f.stored_as && x.device === f.device);
+      }
     } else {
       viewerList = [f];
       viewerIdx = 0;
     }
     updateViewerNav();
+    markViewingRow(f);
     $("vName").textContent = f.name;
     const pos = viewerList.length > 1 && viewerIdx >= 0 ? `${viewerIdx + 1}/${viewerList.length} · ` : "";
     $("vMeta").textContent = `${pos}${fmtSize(f.size)} · ${f.device} · ${f.received || ""}`;
@@ -1215,6 +1237,24 @@
     if (isImg(f.name)) openImageViewer(f);
     else if (isVid(f.name)) openVideoViewer(f);
     else openDocViewer(f);
+    // Delete action in the footer for every file type.
+    const ft = $("vFoot");
+    const db = document.createElement("button");
+    db.className = "btn sm danger"; db.id = "vDelete"; db.textContent = "Move to Bin";
+    db.style.cssText = "margin-left:auto";
+    db.onclick = async () => {
+      db.disabled = true;
+      const ok = await moveViewerToBin(f);
+      db.disabled = false;
+      if (!ok) return;
+      viewerList.splice(viewerIdx, 1);
+      if (viewerList.length) {
+        if (viewerIdx >= viewerList.length) viewerIdx = viewerList.length - 1;
+        openViewer(viewerList[viewerIdx], viewerList, viewerIdx);
+      } else closeViewer();
+      await refresh();
+    };
+    ft.appendChild(db);
   }
 
   // ----- photo -----

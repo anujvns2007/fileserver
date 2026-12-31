@@ -324,6 +324,8 @@
   .vfoot { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--line); flex-wrap: wrap; }
   .vfoot a { color: var(--accent); font-weight: 700; font-size: 13px; padding: 10px 12px; min-height: 44px; display: inline-flex; align-items: center; text-decoration: none; }
   .filehead { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); cursor: pointer; min-width: 0; }
+  .filehead.viewing { background: var(--accent-soft); outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 10px; }
+  .filehead .rowdel { border: 1.5px solid var(--danger-border); background: var(--field); border-radius: 10px; color: var(--bad, #b91c1c); padding: 8px 10px; min-height: 44px; font-size: 15px; line-height: 1; flex: none; }
   .filehead:last-child { border-bottom: 0; }
   .filehead .thumb { width: 44px; height: 44px; border-radius: 10px; object-fit: cover; background: var(--accent-soft); display: grid; place-items: center; color: var(--accent); flex: none; overflow: hidden; }
   .filehead .thumb img { width: 100%; height: 100%; object-fit: cover; }
@@ -626,7 +628,7 @@
 
 <div class="voverlay" id="vOverlay">
   <div class="vbox" role="dialog" aria-modal="true" aria-label="File viewer">
-    <div class="vhead"><div class="grow"><div class="nm" id="vName">—</div><div class="meta" id="vMeta"></div></div><button class="vclose" id="vPrev" aria-label="Previous photo" title="Previous (←)">‹</button><button class="vclose" id="vNext" aria-label="Next photo" title="Next (→)">›</button><button class="vclose" id="vClose">Close</button></div>
+    <div class="vhead"><div class="grow"><div class="nm" id="vName">—</div><div class="meta" id="vMeta"></div></div><button class="vclose" id="vDel" aria-label="Move to Bin" title="Move to Bin">🗑</button><button class="vclose" id="vPrev" aria-label="Previous photo" title="Previous (←)">‹</button><button class="vclose" id="vNext" aria-label="Next photo" title="Next (→)">›</button><button class="vclose" id="vClose">Close</button></div>
     <div class="vbody" id="vBody"></div>
     <div class="vfoot" id="vFoot"></div>
   </div>
@@ -640,7 +642,7 @@
 </div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-<script src="/photo-editor.js?v=3"></script>
+<script src="/photo-editor.js?v=4"></script>
 <script>
 (() => {
   "use strict";
@@ -1677,6 +1679,31 @@
   // Photos in the current list for left/right navigation inside the viewer.
   let viewerList = [];
   let viewerIdx = -1;
+  function markViewingRow(it) {
+    document.querySelectorAll(".filehead.viewing").forEach((r) => r.classList.remove("viewing"));
+    if (!it) return;
+    const dev = it.device || state.slug || state.device;
+    for (const r of document.querySelectorAll(".filehead[data-stored]")) {
+      if (r.dataset.stored === it.stored_as && r.dataset.device === dev) {
+        r.classList.add("viewing");
+        if (r.scrollIntoView) { try { r.scrollIntoView({ block: "nearest", behavior: "smooth" }); } catch (e) {} }
+        break;
+      }
+    }
+  }
+  // Move the shown file to Bin (shared library: works for any owner).
+  async function moveToBin(it) {
+    if (!it || !it.stored_as) return false;
+    const dev = it.device || state.slug || state.device;
+    const r = await fetch("/api/bin?device=" + encodeURIComponent(dev), {
+      method: "POST",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ names: [it.stored_as] }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (j && j.ok && (j.moved || []).length) { toast("Moved to Bin — restorable for 30 days"); return true; }
+    toast("Delete failed"); return false;
+  }
   let activeEditor = null;
   function trapFocus(ev, root) {
     if (ev.key !== "Tab") return;
@@ -1693,6 +1720,7 @@
   function closeViewer(fromPop) {
     if (activeEditor) { try { activeEditor.destroy(); } catch (e) {} activeEditor = null; }
     viewerList = []; viewerIdx = -1;
+    markViewingRow(null);
     $("vOverlay").classList.remove("vimg");
     const b = $("vBody");
     b.querySelectorAll("video").forEach((v) => { try { v.pause(); v.src = ""; } catch (e) {} });
@@ -1724,6 +1752,23 @@
   }
   $("vPrev").onclick = (e) => { e.stopPropagation(); viewerStep(-1); };
   $("vNext").onclick = (e) => { e.stopPropagation(); viewerStep(1); };
+  $("vDel").onclick = async (e) => {
+    e.stopPropagation();
+    const it = viewerList[viewerIdx];
+    if (!it) return;
+    const del = $("vDel"); del.disabled = true;
+    const ok = await moveToBin(it);
+    del.disabled = false;
+    if (!ok) return;
+    viewerList.splice(viewerIdx, 1);
+    if (viewerList.length) {
+      if (viewerIdx >= viewerList.length) viewerIdx = viewerList.length - 1;
+      openFileViewer(viewerList[viewerIdx], viewerList, viewerIdx);
+    } else {
+      closeViewer(false);
+    }
+    refreshFiles();
+  };
   // Swipe left/right on the photo to move to the next/previous photo (only at fit,
   // not while zoomed — a zoomed photo scrolls by touch instead).
   let vSwipe = null;
@@ -1762,6 +1807,7 @@
       viewerIdx = 0;
     }
     updateViewerNav();
+    markViewingRow(it);
     $("vName").textContent = it.name;
     const pos = viewerList.length > 1 && viewerIdx >= 0 ? `${viewerIdx + 1}/${viewerList.length} · ` : "";
     $("vMeta").textContent = `${pos}${fmtSize(it.size)} · ${it.category} · ${it.received || ""}`;
@@ -2031,7 +2077,16 @@
         sn.className = "snippet"; sn.textContent = it.snippet;
         mid.appendChild(sn);
       }
-      row.append(th, mid);
+      const rdel = document.createElement("button");
+      rdel.className = "rowdel"; rdel.setAttribute("aria-label", "Move " + it.name + " to Bin"); rdel.title = "Move to Bin"; rdel.textContent = "🗑";
+      rdel.onclick = async (ev) => {
+        ev.stopPropagation();
+        rdel.disabled = true;
+        if (!(await moveToBin({ ...it, device: dev }))) { rdel.disabled = false; return; }
+        refreshFiles();
+      };
+      row.dataset.stored = it.stored_as; row.dataset.device = dev;
+      row.append(th, mid, rdel);
       row.onclick = () => openFileViewer({ ...it, device: dev }, rows.map((x) => ({ ...x, device: x.device || dev })), rows.indexOf(it));
       box.appendChild(row);
     }
@@ -2295,6 +2350,7 @@
           chk.onchange = () => { if (chk.checked) selected.add(selKey(it)); else selected.delete(selKey(it)); updateBulkBar(); };
           row.prepend(chk);
         }
+        row.dataset.stored = it.stored_as; row.dataset.device = dev;
         row.append(th, mid);
         if (!selectMode) {
           const a = document.createElement("a");
@@ -2304,6 +2360,15 @@
           a.style.cssText = "color:var(--accent);font-weight:700;font-size:13px;padding:10px 8px;min-height:44px;display:inline-flex;align-items:center;text-decoration:none";
           a.onclick = (ev) => ev.stopPropagation();
           row.appendChild(a);
+          const rdel = document.createElement("button");
+          rdel.className = "rowdel"; rdel.setAttribute("aria-label", "Move " + it.name + " to Bin"); rdel.title = "Move to Bin"; rdel.textContent = "🗑";
+          rdel.onclick = async (ev) => {
+            ev.stopPropagation();
+            rdel.disabled = true;
+            if (!(await moveToBin({ ...it, device: dev }))) { rdel.disabled = false; return; }
+            refreshFiles();
+          };
+          row.appendChild(rdel);
         }
         row.onclick = () => {
           if (selectMode) {
@@ -2327,6 +2392,8 @@
         box.appendChild(more);
       }
       updateBulkBar();
+      const openIt = $("vOverlay").classList.contains("on") ? viewerList[viewerIdx] : null;
+      if (openIt) markViewingRow(openIt);
     } catch (e) {
       setOffline(true);
       box.innerHTML = `<div class="empty">Could not load: ${escapeHtml(e.message)}</div>`;
