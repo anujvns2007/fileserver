@@ -33,7 +33,7 @@ async fn start_server() -> Server {
     let bin = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("target/debug/fileserver");
     let child = Command::new(bin)
-        .args(["--port", &port.to_string(), "--dest", dest.to_str().unwrap()])
+        .args(["--http", "--no-search", "--port", &port.to_string(), "--dest", dest.to_str().unwrap()])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
