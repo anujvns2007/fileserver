@@ -16,6 +16,11 @@ phone page (`assets/index.html`) and the desktop app (`desktop/index.html`).
 - **Browse**: while viewing photos, swipe left/right on a phone (at fit size) or
   press ←/→ on a keyboard, or use the ‹ › header buttons, to move to the previous
   or next photo in the list; a position counter shows `2/12`.
+- **Layout**: on phones the viewer header puts the file name and meta on one
+  ellipsized line, with the action buttons (Faces, Bin, ‹ ›, Close) on a
+  second row; the editor toolbar is two rows (zoom + fullscreen, then
+  rotate/flip/crop/auto), and Edit/Reset sit above the save-size, Download
+  and Save row. The empty footer collapses.
 - **Zoom**: − / +, **Fit**, Ctrl/⌘ + mouse wheel, pinch on touch, double-click
   toggles 1× ↔ 2×. When zoomed past fit the photo scrolls — mouse wheel, drag,
   touch or scrollbars — to reach every part of it.
