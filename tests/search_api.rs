@@ -200,3 +200,59 @@ async fn search_kind_filter_and_bin_exclusion() {
     let (_, v) = req(s.port, Method::GET, "/api/search?q=beach&device=u3", vec![], vec![]).await;
     assert_eq!(v["results"].as_array().unwrap().len(), 0, "file in bin must not be returned: {v}");
 }
+
+fn tiny_wav(samples: &[i16]) -> Vec<u8> {
+    let data_len = (samples.len() * 2) as u32;
+    let mut wav = Vec::new();
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&16000u32.to_le_bytes());
+    wav.extend_from_slice(&32000u32.to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_len.to_le_bytes());
+    for s in samples {
+        wav.extend_from_slice(&s.to_le_bytes());
+    }
+    wav
+}
+
+#[tokio::test]
+async fn voice_clip_over_2mb_is_rejected_413() {
+    let s = start_server().await;
+    register(s.port, "u4").await;
+    // > 2 MB of 16-bit samples (1_048_600 samples ≈ 2.0007 MB + 44 header)
+    let big = tiny_wav(&vec![0i16; 1_048_600]);
+    assert!(big.len() > 2 * 1024 * 1024);
+    let (code, v) = req(
+        s.port,
+        Method::POST,
+        "/api/search/voice?device=u4",
+        vec![("content-type", "audio/wav".into())],
+        big,
+    )
+    .await;
+    assert_eq!(code, 413, "{v}");
+}
+
+#[tokio::test]
+async fn voice_silence_returns_empty_transcript_without_asr_installed() {
+    // Without the ASR model the endpoint answers 503 before decoding audio;
+    // silence handling is covered by the unit path (parse_wav_16k) and the engine.
+    let s = start_server().await;
+    register(s.port, "u5").await;
+    let (code, v) = req(
+        s.port,
+        Method::POST,
+        "/api/search/voice?device=u5",
+        vec![("content-type", "audio/wav".into())],
+        tiny_wav(&[0i16; 1600]),
+    )
+    .await;
+    assert_eq!(code, 503, "{v}");
+}

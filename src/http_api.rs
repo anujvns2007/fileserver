@@ -1290,7 +1290,11 @@ async fn search_voice_handler(req: &mut Request, depot: &mut Depot, res: &mut Re
     if !ct.starts_with("audio/wav") {
         return json_resp(res, StatusCode::BAD_REQUEST, json!({"ok": false, "error": "expected audio/wav"}));
     }
-    let body = req.payload_with_max_size(2 * 1024 * 1024).await.cloned().unwrap_or_default();
+    let declared = req.header::<usize>("content-length").unwrap_or(0);
+    if declared > 2 * 1024 * 1024 {
+        return json_resp(res, StatusCode::PAYLOAD_TOO_LARGE, json!({"ok": false, "error": "audio clip too large (max 2 MB)"}));
+    }
+    let body = req.payload_with_max_size(2 * 1024 * 1024 + 1).await.cloned().unwrap_or_default();
     if body.len() > 2 * 1024 * 1024 {
         return json_resp(res, StatusCode::PAYLOAD_TOO_LARGE, json!({"ok": false, "error": "audio clip too large (max 2 MB)"}));
     }
