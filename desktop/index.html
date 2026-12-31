@@ -1296,7 +1296,61 @@
     }
     return out;
   }
-  const mic = { stream: null, ctx: null, src: null, proc: null, chunks: [], state: "idle", timer: null, startedAt: 0, level: 0, raf: 0 };
+  const mic = { stream: null, ctx: null, src: null, proc: null, chunks: [], state: "idle", timer: null, startedAt: 0, level: 0, raf: 0, sid: "", raw: [], rawLen: 0, chain: Promise.resolve(), liveText: "" };
+  // 16 kHz mono Float32 -> i16 LE bytes (what /api/search/voice/stream takes).
+  function pcm16le(pcm) {
+    const out = new Uint8Array(pcm.length * 2);
+    const dv = new DataView(out.buffer);
+    for (let i = 0; i < pcm.length; i++) dv.setInt16(i * 2, Math.max(-1, Math.min(1, pcm[i])) * 32767, true);
+    return out;
+  }
+  function micVoiceUrl(finalChunk) {
+    const scope = accountFilter && accountFilter !== "all" ? "device=" + encodeURIComponent(accountFilter) : "all=1";
+    return `/api/search/voice/stream?id=${encodeURIComponent(mic.sid)}&${scope}&kind=${encodeURIComponent(kindFilter)}${finalChunk ? "&final=1" : ""}`;
+  }
+  // Pull all buffered raw audio (ctx rate), resample to 16 kHz and POST it. Chunks are
+  // serialized on mic.chain so the server sees them in capture order.
+  function micSendChunk(finalChunk) {
+    if (!mic.rawLen && !finalChunk) return;
+    const rate = mic.ctx ? mic.ctx.sampleRate : 48000;
+    const total = mic.raw.reduce((n, c) => n + c.length, 0);
+    const merged = new Float32Array(total);
+    let off = 0; for (const c of mic.raw) { merged.set(c, off); off += c.length; }
+    mic.raw = []; mic.rawLen = 0;
+    const pcm = to16kMono(merged, rate);
+    const bytes = pcm16le(pcm);
+    const sid = mic.sid;
+    mic.chain = mic.chain.then(async () => {
+      if (mic.sid !== sid) return;   // a newer listening session started
+      try {
+        const r = await fetch(micVoiceUrl(finalChunk), { method: "POST", headers: { "content-type": "audio/pcm" }, body: bytes });
+        const j = await r.json();
+        if (mic.sid !== sid) return;
+        if (!j.ok) { toast(j.error || "Voice search failed"); if (!finalChunk) stopMic(false); return; }
+        if (!finalChunk) {
+          mic.liveText = j.text || "";
+          if (mic.liveText) $("fileSearch").value = mic.liveText;
+          if (mic.state === "listening") $("searchHint").textContent = "Listening… " + mic.liveText;
+          return;
+        }
+        // Final chunk: search results for the transcript.
+        const tr = (j.transcript || "").trim();
+        mic.state = "idle"; renderMic();
+        if (!tr) { $("searchHint").textContent = ""; toast("Didn't catch that — try again."); return; }
+        $("fileSearch").value = tr;
+        searchResults = j.results || [];
+        searchMode = j.mode || "";
+        searchMissing = j.models_missing || [];
+        $("searchHint").textContent = "“" + tr + "” · " + searchResults.length + (searchResults.length === 1 ? " result" : " results");
+        renderFiles();
+      } catch (e) {
+        if (mic.sid !== sid) return;
+        if (!finalChunk) { toast("Voice search failed"); stopMic(false); }
+        else { mic.state = "idle"; renderMic(); $("searchHint").textContent = ""; toast("Voice search failed"); }
+      }
+    });
+    return mic.chain;
+  }
   // Live waveform: 5 bars scaled by the smoothed mic RMS while listening.
   function micPaintWave() {
     const bars = $("micWave").children;
@@ -1337,14 +1391,21 @@
     mic.src = mic.ctx.createMediaStreamSource(mic.stream);
     mic.proc = mic.ctx.createScriptProcessor(4096, 1, 1);
     mic.chunks = [];
+    mic.raw = []; mic.rawLen = 0; mic.liveText = "";
+    mic.sid = Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+    mic.chain = Promise.resolve();
+    const chunkSamples = Math.round(mic.ctx.sampleRate * 0.4);   // flush every ~400 ms
     mic.proc.onaudioprocess = (ev) => {
       if (mic.state !== "listening") return;
       const inp = ev.inputBuffer.getChannelData(0);
       mic.chunks.push(new Float32Array(inp));
+      mic.raw.push(new Float32Array(inp));
+      mic.rawLen += inp.length;
       let sum = 0;
       for (let i = 0; i < inp.length; i += 4) sum += inp[i] * inp[i];
       const rms = Math.sqrt(sum / (inp.length / 4));
       mic.level = mic.level * 0.6 + rms * 0.4;   // smoothed so the bars don't flicker
+      if (mic.rawLen >= chunkSamples) micSendChunk(false);
     };
     mic.src.connect(mic.proc);
     mic.proc.connect(mic.ctx.destination);
@@ -1357,7 +1418,7 @@
     $("searchHint").textContent = "Listening… 0:00";
     mic.timer = setInterval(() => {
       const s = Math.floor((Date.now() - mic.startedAt) / 1000);
-      $("searchHint").textContent = "Listening… " + Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+      if (mic.state === "listening") $("searchHint").textContent = "Listening… " + Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0") + (mic.liveText ? " · " + mic.liveText : "");
       if (s >= 30) stopMic(true);
     }, 250);
   }
@@ -1368,36 +1429,26 @@
     micWaveReset();
     renderMic();
     try { mic.proc.disconnect(); mic.src.disconnect(); } catch (e) {}
-    const rate = mic.ctx.sampleRate;
     try { mic.stream.getTracks().forEach((t) => t.stop()); } catch (e) {}
+    const rate = mic.ctx ? mic.ctx.sampleRate : 48000;
     try { mic.ctx.close(); } catch (e) {}
+    mic.ctx = null;
     const chunks = mic.chunks; mic.chunks = [];
-    if (!send) { mic.state = "idle"; renderMic(); $("searchHint").textContent = ""; return; }
-    // Concatenate and downmix (single channel already), then resample.
-    const total = chunks.reduce((n, c) => n + c.length, 0);
-    const merged = new Float32Array(total);
-    let off = 0; for (const c of chunks) { merged.set(c, off); off += c.length; }
-    const pcm = to16kMono(merged, rate);
-    if (pcm.length < 1600) { mic.state = "idle"; renderMic(); toast("Didn't catch that — try again."); $("searchHint").textContent = ""; return; }
-    const wav = encodeWav16k(pcm);
-    if (wav.length > 2 * 1024 * 1024) { mic.state = "idle"; renderMic(); toast("Recording too long — keep it under 30 seconds"); return; }
-    $("searchHint").textContent = "Transcribing…";
-    const res = await ipc({ cmd: "search_voice", wav_base64: bytesToBase64(wav), kind: kindFilter });
-    mic.state = "idle";
-    renderMic();
-    if (!res || res.ok === false) {
-      $("searchHint").textContent = "";
-      toast((res && res.error) || "Voice search failed");
+    if (!send) {
+      // Abort: finalize the server session without searching.
+      micSendChunk(true);
+      mic.state = "idle"; renderMic(); $("searchHint").textContent = "";
       return;
     }
-    const tr = (res.transcript || "").trim();
-    if (!tr) { $("searchHint").textContent = ""; toast("Didn't catch that — try again."); return; }
-    $("fileSearch").value = tr;
-    searchResults = res.results || [];
-    searchMode = res.mode || "";
-    searchMissing = res.models_missing || [];
-    $("searchHint").textContent = "“" + tr + "” · " + searchResults.length + (searchResults.length === 1 ? " result" : " results");
-    renderFiles();
+    $("searchHint").textContent = "Transcribing…";
+    const total = chunks.reduce((n, c) => n + c.length, 0);
+    if (total < rate * 0.1) {
+      micSendChunk(true);
+      mic.state = "idle"; renderMic(); $("searchHint").textContent = ""; toast("Didn't catch that — try again."); return;
+    }
+    // Flush the tail and finish the session; the server returns transcript + results.
+    await micSendChunk(true);
+    if (mic.state === "transcribing") { mic.state = "idle"; renderMic(); }
   }
   $("micBtn").onclick = () => {
     if (!micSupported()) { toast("Voice search needs the desktop window served over http://127.0.0.1 — start the server first"); return; }

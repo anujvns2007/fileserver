@@ -1982,7 +1982,58 @@
     }
     return out;
   }
-  const mMic = { stream: null, ctx: null, src: null, proc: null, chunks: [], state: "idle", timer: null, startedAt: 0 };
+  const mMic = { stream: null, ctx: null, src: null, proc: null, chunks: [], state: "idle", timer: null, startedAt: 0, sid: "", raw: [], rawLen: 0, chain: Promise.resolve(), liveText: "" };
+  function mpcm16le(pcm) {
+    const out = new Uint8Array(pcm.length * 2);
+    const dv = new DataView(out.buffer);
+    for (let i = 0; i < pcm.length; i++) dv.setInt16(i * 2, Math.max(-1, Math.min(1, pcm[i])) * 32767, true);
+    return out;
+  }
+  function mMicVoiceUrl(finalChunk) {
+    return `/api/search/voice/stream?id=${encodeURIComponent(mMic.sid)}&all=1&kind=${encodeURIComponent(mSearchKindParam())}${finalChunk ? "&final=1" : ""}`;
+  }
+  function mMicSendChunk(finalChunk) {
+    if (!mMic.rawLen && !finalChunk) return;
+    const rate = mMic.ctx ? mMic.ctx.sampleRate : 48000;
+    const total = mMic.raw.reduce((n, c) => n + c.length, 0);
+    const merged = new Float32Array(total);
+    let off = 0; for (const c of mMic.raw) { merged.set(c, off); off += c.length; }
+    mMic.raw = []; mMic.rawLen = 0;
+    const bytes = mpcm16le(to16kMono(merged, rate));
+    const sid = mMic.sid;
+    mMic.chain = mMic.chain.then(async () => {
+      if (mMic.sid !== sid) return;
+      try {
+        const r = await fetch(mMicVoiceUrl(finalChunk), { method: "POST", headers: { "content-type": "audio/pcm" }, body: bytes });
+        const j = await r.json();
+        if (mMic.sid !== sid) return;
+        if (!j.ok) { toast(j.error || "Voice search failed"); if (!finalChunk) stopMMic(false); return; }
+        if (!finalChunk) {
+          mMic.liveText = j.text || "";
+          if (mMic.liveText) $("mSearch").value = mMic.liveText;
+          if (mMic.state === "listening") $("mSearchHint").textContent = "Listening… " + mMic.liveText;
+          return;
+        }
+        const tr = (j.transcript || "").trim();
+        mMic.state = "idle"; renderMMic();
+        if (!tr) { $("mSearchHint").textContent = ""; toast("Didn't catch that — try again."); return; }
+        $("mSearch").value = tr;
+        mQuery = tr;
+        mSearchResults = j.results || [];
+        mSearchMode = j.mode || "";
+        mSearchMissing = j.models_missing || [];
+        let rows = mSearchResults;
+        if (mUser !== "all") rows = rows.filter((it) => it.device === mUser);
+        $("mSearchHint").textContent = "“" + tr + "” · " + rows.length + (rows.length === 1 ? " result" : " results");
+        renderSearchResults(rows);
+      } catch (e) {
+        if (mMic.sid !== sid) return;
+        if (!finalChunk) { toast("Voice search failed"); stopMMic(false); }
+        else { mMic.state = "idle"; renderMMic(); $("mSearchHint").textContent = ""; toast("Voice search failed"); }
+      }
+    });
+    return mMic.chain;
+  }
   function mMicSupported() { return !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && (window.AudioContext || window.webkitAudioContext)); }
   function renderMMic() {
     const b = $("mMicBtn");
@@ -2001,7 +2052,18 @@
     mMic.src = mMic.ctx.createMediaStreamSource(mMic.stream);
     mMic.proc = mMic.ctx.createScriptProcessor(4096, 1, 1);
     mMic.chunks = [];
-    mMic.proc.onaudioprocess = (ev) => { if (mMic.state !== "listening") return; mMic.chunks.push(new Float32Array(ev.inputBuffer.getChannelData(0))); };
+    mMic.raw = []; mMic.rawLen = 0; mMic.liveText = "";
+    mMic.sid = Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+    mMic.chain = Promise.resolve();
+    const chunkSamples = Math.round(mMic.ctx.sampleRate * 0.4);
+    mMic.proc.onaudioprocess = (ev) => {
+      if (mMic.state !== "listening") return;
+      const inp = ev.inputBuffer.getChannelData(0);
+      mMic.chunks.push(new Float32Array(inp));
+      mMic.raw.push(new Float32Array(inp));
+      mMic.rawLen += inp.length;
+      if (mMic.rawLen >= chunkSamples) mMicSendChunk(false);
+    };
     mMic.src.connect(mMic.proc);
     mMic.proc.connect(mMic.ctx.destination);
     mMic.state = "listening";
@@ -2010,7 +2072,7 @@
     $("mSearchHint").textContent = "Listening… 0:00";
     mMic.timer = setInterval(() => {
       const s = Math.floor((Date.now() - mMic.startedAt) / 1000);
-      $("mSearchHint").textContent = "Listening… " + fmtClock(s) + " — tap ⏹ to search";
+      if (mMic.state === "listening") $("mSearchHint").textContent = "Listening… " + fmtClock(s) + " — tap ⏹ to search" + (mMic.liveText ? " · " + mMic.liveText : "");
       if (s >= 30) stopMMic(true);
     }, 250);
   }
@@ -2020,42 +2082,17 @@
     clearInterval(mMic.timer);
     renderMMic();
     try { mMic.proc.disconnect(); mMic.src.disconnect(); } catch (e) {}
-    const rate = mMic.ctx.sampleRate;
+    const rate = mMic.ctx ? mMic.ctx.sampleRate : 48000;
     try { mMic.stream.getTracks().forEach((t) => t.stop()); } catch (e) {}
     try { mMic.ctx.close(); } catch (e) {}
+    mMic.ctx = null;
     const chunks = mMic.chunks; mMic.chunks = [];
-    if (!send) { mMic.state = "idle"; renderMMic(); $("mSearchHint").textContent = ""; return; }
-    const total = chunks.reduce((n, c) => n + c.length, 0);
-    const merged = new Float32Array(total);
-    let off = 0; for (const c of chunks) { merged.set(c, off); off += c.length; }
-    const pcm = to16kMono(merged, rate);
-    if (pcm.length < 1600) { mMic.state = "idle"; renderMMic(); toast("Didn't catch that — try again."); $("mSearchHint").textContent = ""; return; }
-    const wav = encodeWav16k(pcm);
-    if (wav.length > 2 * 1024 * 1024) { mMic.state = "idle"; renderMMic(); toast("Recording too long — keep it under 30 seconds"); return; }
+    if (!send) { mMicSendChunk(true); mMic.state = "idle"; renderMMic(); $("mSearchHint").textContent = ""; return; }
     $("mSearchHint").textContent = "Transcribing…";
-    try {
-      const r = await fetch(`/api/search/voice?all=1&kind=${encodeURIComponent(mSearchKindParam())}`, { method: "POST", headers: { "content-type": "audio/wav" }, body: wav });
-      const j = await r.json();
-      mMic.state = "idle";
-      renderMMic();
-      if (!j.ok) { $("mSearchHint").textContent = ""; toast(j.error || "Voice search failed"); return; }
-      const tr = (j.transcript || "").trim();
-      if (!tr) { $("mSearchHint").textContent = ""; toast("Didn't catch that — try again."); return; }
-      $("mSearch").value = tr;
-      mQuery = tr;
-      mSearchResults = j.results || [];
-      mSearchMode = j.mode || "";
-      mSearchMissing = j.models_missing || [];
-      let rows = mSearchResults;
-      if (mUser !== "all") rows = rows.filter((it) => it.device === mUser);
-      $("mSearchHint").textContent = "“" + tr + "” · " + rows.length + (rows.length === 1 ? " result" : " results");
-      renderSearchResults(rows);
-    } catch (e) {
-      mMic.state = "idle";
-      renderMMic();
-      $("mSearchHint").textContent = "";
-      toast("Voice search failed");
-    }
+    const total = chunks.reduce((n, c) => n + c.length, 0);
+    if (total < rate * 0.1) { mMicSendChunk(true); mMic.state = "idle"; renderMMic(); $("mSearchHint").textContent = ""; toast("Didn't catch that — try again."); return; }
+    await mMicSendChunk(true);
+    if (mMic.state === "transcribing") { mMic.state = "idle"; renderMMic(); }
   }
   $("mMicBtn").onclick = () => { if (mMic.state === "listening") stopMMic(true); else if (mMic.state === "idle") startMMic(); };
   renderMMic();

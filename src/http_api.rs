@@ -138,6 +138,7 @@ pub fn router(state: AppState) -> Router {
                 .push(Router::with_path("api/qr").get(qr_handler))
                 .push(Router::with_path("api/search").get(search_handler))
                 .push(Router::with_path("api/search/voice").post(search_voice_handler))
+                .push(Router::with_path("api/search/voice/stream").post(search_voice_stream_handler))
                 .push(Router::with_path("api/search/status").get(search_status_handler))
                 .push(Router::with_path("api/search/models").get(search_models_handler))
                 .push(
@@ -2049,6 +2050,89 @@ async fn search_voice_handler(req: &mut Request, depot: &mut Depot, res: &mut Re
     };
     let engine = Arc::clone(engine);
     match tokio::task::spawn_blocking(move || engine.voice_search(&body, filters, limit)).await {
+        Ok(Ok(v)) => json_resp(res, StatusCode::OK, v),
+        Ok(Err((code, msg))) => {
+            let status = StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+            json_resp(res, status, json!({"ok": false, "error": msg}))
+        }
+        Err(e) => json_resp(
+            res,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({"ok": false, "error": e.to_string()}),
+        ),
+    }
+}
+
+/// Live streaming voice search: POST one chunk of raw 16 kHz mono i16 LE PCM per call.
+/// Query: `id` (client session id), `device`/`all=1`/`kind` (same filters as
+/// `/api/search`), `final=1` on the last chunk. Each call returns the live transcript
+/// so the UI can show words as they are recognized; the final call returns search
+/// results too.
+#[handler]
+async fn search_voice_stream_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let st = state(depot);
+    let ct = req
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    // Accept raw PCM (audio/pcm, application/octet-stream) or WAV-as-pcm; the client
+    // sends raw i16 LE captured PCM.
+    if ct.starts_with("multipart/") {
+        return json_resp(
+            res,
+            StatusCode::BAD_REQUEST,
+            json!({"ok": false, "error": "send raw audio/pcm, not multipart"}),
+        );
+    }
+    let declared = req.header::<usize>("content-length").unwrap_or(0);
+    if declared > 2 * 1024 * 1024 {
+        return json_resp(
+            res,
+            StatusCode::PAYLOAD_TOO_LARGE,
+            json!({"ok": false, "error": "audio chunk too large"}),
+        );
+    }
+    let Some(engine) = &st.search else {
+        return json_resp(
+            res,
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({"ok": false, "error": "search disabled"}),
+        );
+    };
+    let q = req
+        .uri()
+        .query()
+        .map(urllib::parse_query)
+        .unwrap_or_default();
+    let id = q.get("id").cloned().unwrap_or_default();
+    let final_chunk = q.get("final").map(|v| v == "1").unwrap_or(false);
+    let limit = q
+        .get("limit")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(30);
+    let filters = match search_filters(req, st, false) {
+        Ok(f) => f,
+        Err((code, msg)) => return json_resp(res, code, json!({"ok": false, "error": msg})),
+    };
+    let body = req
+        .payload_with_max_size(2 * 1024 * 1024 + 1)
+        .await
+        .cloned()
+        .unwrap_or_default();
+    if body.len() > 2 * 1024 * 1024 {
+        return json_resp(
+            res,
+            StatusCode::PAYLOAD_TOO_LARGE,
+            json!({"ok": false, "error": "audio chunk too large"}),
+        );
+    }
+    let engine = Arc::clone(engine);
+    match tokio::task::spawn_blocking(move || {
+        engine.voice_stream_chunk(&id, &body, final_chunk, filters, limit)
+    })
+    .await
+    {
         Ok(Ok(v)) => json_resp(res, StatusCode::OK, v),
         Ok(Err((code, msg))) => {
             let status = StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);

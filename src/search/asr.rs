@@ -4,6 +4,7 @@ use super::extract::RawChunk;
 use super::models::{model_state, ModelState};
 use super::Fail;
 use std::path::Path;
+use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Segment {
@@ -13,6 +14,151 @@ pub struct Segment {
 
 pub struct Asr {
     models: tinyasr::Models,
+}
+
+/// Join recognized words into text, respecting tinyasr's `join` flag (no space before joined tokens).
+pub fn join_words(words: &[tinyasr::Word]) -> String {
+    let mut s = String::new();
+    for w in words {
+        if !s.is_empty() && !w.join {
+            s.push(' ');
+        }
+        s.push_str(&w.text);
+    }
+    s.trim().to_string()
+}
+
+/// Accumulated state of a live streaming session.
+#[derive(Default, Clone)]
+struct LiveText {
+    committed: Vec<tinyasr::Word>,
+    partial: Vec<tinyasr::Word>,
+}
+
+impl LiveText {
+    fn apply(&mut self, ev: tinyasr::Event) {
+        match ev {
+            tinyasr::Event::Commit(ws) => {
+                self.committed.extend(ws);
+                self.partial.clear();
+            }
+            tinyasr::Event::Partial { open, tail } => {
+                self.partial = open;
+                self.partial.extend(tail);
+            }
+            tinyasr::Event::Replace(ws) => {
+                self.committed = ws;
+                self.partial.clear();
+            }
+            tinyasr::Event::Language(_) | tinyasr::Event::Eou { .. } => {}
+        }
+    }
+    /// Committed + partial (live transcript the UI shows).
+    fn text(&self) -> String {
+        let mut all = self.committed.clone();
+        all.extend(self.partial.iter().cloned());
+        join_words(&all)
+    }
+    fn final_text(&self) -> String {
+        join_words(&self.committed)
+    }
+}
+
+/// One live streaming push result.
+#[derive(Debug, Clone)]
+pub struct StreamUpdate {
+    /// Live transcript: committed words + the in-progress partial.
+    pub text: String,
+    /// Final transcript (committed words only).
+    pub final_text: String,
+    /// True when `finish` was called and the session ended.
+    pub ended: bool,
+}
+
+enum StreamCmd {
+    Push(Vec<f32>, std::sync::mpsc::SyncSender<StreamUpdate>),
+    Finish(std::sync::mpsc::SyncSender<StreamUpdate>),
+}
+
+/// Handle to a live TinyASR streaming session running on its own thread.
+/// TinyASR's `Session` borrows `&Models`, so the thread owns the `Arc<Asr>` and
+/// keeps the session for its lifetime; commands are serialized through a channel.
+#[derive(Clone)]
+pub struct StreamHandle {
+    tx: std::sync::mpsc::Sender<StreamCmd>,
+}
+
+impl StreamHandle {
+    pub fn push(&self, pcm: &[f32]) -> Result<StreamUpdate, Fail> {
+        let (rtx, rrx) = std::sync::mpsc::sync_channel(1);
+        self.tx
+            .send(StreamCmd::Push(pcm.to_vec(), rtx))
+            .map_err(|_| Fail::Decode("voice stream ended".into()))?;
+        rrx.recv_timeout(std::time::Duration::from_secs(30))
+            .map_err(|_| Fail::Decode("voice stream timeout".into()))
+    }
+
+    pub fn finish(&self) -> Result<StreamUpdate, Fail> {
+        let (rtx, rrx) = std::sync::mpsc::sync_channel(1);
+        self.tx
+            .send(StreamCmd::Finish(rtx))
+            .map_err(|_| Fail::Decode("voice stream ended".into()))?;
+        rrx.recv_timeout(std::time::Duration::from_secs(30))
+            .map_err(|_| Fail::Decode("voice stream timeout".into()))
+    }
+}
+
+impl Asr {
+    /// Start a live streaming session (own thread, borrows this `Arc<Asr>`).
+    pub fn start_stream(self: &Arc<Self>) -> Result<StreamHandle, Fail> {
+        let langs = self.models.langs();
+        let lang: String = if langs.contains(&"en") {
+            "en".to_string()
+        } else {
+            langs
+                .first()
+                .map(|s| s.to_string())
+                .ok_or_else(|| Fail::Decode("asr model has no languages".into()))?
+        };
+        let asr = Arc::clone(self);
+        let (tx, rx) = std::sync::mpsc::channel::<StreamCmd>();
+        std::thread::Builder::new()
+            .name("voice-stream".into())
+            .spawn(move || {
+                let mut sess =
+                    tinyasr::Session::new(&asr.models, &[lang.as_str()], tinyasr::Options::default());
+                let mut live = LiveText::default();
+                loop {
+                    // Idle timeout: drop abandoned sessions (client closed the tab etc.).
+                    match rx.recv_timeout(std::time::Duration::from_secs(60)) {
+                        Ok(StreamCmd::Push(pcm, reply)) => {
+                            for ev in sess.push(&pcm) {
+                                live.apply(ev);
+                            }
+                            let _ = reply.send(StreamUpdate {
+                                text: live.text(),
+                                final_text: live.final_text(),
+                                ended: false,
+                            });
+                        }
+                        Ok(StreamCmd::Finish(reply)) => {
+                            for ev in sess.finish() {
+                                live.apply(ev);
+                            }
+                            let _ = reply.send(StreamUpdate {
+                                text: live.final_text(),
+                                final_text: live.final_text(),
+                                ended: true,
+                            });
+                            break;
+                        }
+                        Err(_) => break,
+                    }
+                }
+            })
+            .map_err(|e| Fail::Decode(format!("spawn voice stream: {e}")))?;
+        Ok(StreamHandle { tx })
+    }
 }
 
 /// True when the ASR model files are present and valid.
@@ -140,6 +286,14 @@ mod tests {
     #[test]
     fn empty_transcript_gives_no_chunks() {
         assert!(segment_chunks(&[]).is_empty());
+    }
+
+    #[test]
+    fn join_words_respects_join_flag() {
+        let w = |t: &str, j: bool| tinyasr::Word { text: t.into(), start: 0.0, end: 0.0, join: j };
+        assert_eq!(join_words(&[w("Hello", false), w("world", false)]), "Hello world");
+        assert_eq!(join_words(&[w("caf", false), w("é", true)]), "café");
+        assert_eq!(join_words(&[]), "");
     }
 
     #[test]

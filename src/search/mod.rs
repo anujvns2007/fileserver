@@ -300,6 +300,8 @@ pub struct SearchEngine {
     progress: Arc<Mutex<HashMap<String, (u64, u64)>>>,
     store: Arc<crate::store::Store>,
     pub max_image_bytes: u64,
+    /// Live voice-stream sessions (id -> handle to a TinyASR streaming thread).
+    voice_streams: Mutex<HashMap<String, asr::StreamHandle>>,
 }
 
 fn slot_ready<T>(slot: &ModelSlot<T>) -> bool {
@@ -327,6 +329,7 @@ impl SearchEngine {
             progress: Arc::new(Mutex::new(HashMap::new())),
             store,
             max_image_bytes: 40 * 1024 * 1024,
+            voice_streams: Mutex::new(HashMap::new()),
         });
         // Worker thread: blocking CPU work, one job at a time.
         let worker = Arc::clone(&engine);
@@ -956,6 +959,70 @@ impl SearchEngine {
             );
         }
         let mut res = self.search(&transcript, filters, limit);
+        res["transcript"] = serde_json::json!(transcript);
+        Ok(res)
+    }
+
+    /// Live streaming voice search: one chunk of 16 kHz mono i16 LE PCM.
+    /// `session_id` is client-generated; on `final_chunk` the session is finished
+    /// and the final transcript is searched (`final: true`, results included).
+    pub fn voice_stream_chunk(
+        &self,
+        session_id: &str,
+        pcm_i16_le: &[u8],
+        final_chunk: bool,
+        filters: rank::Filters,
+        limit: usize,
+    ) -> Result<serde_json::Value, (u16, String)> {
+        if session_id.is_empty() || session_id.len() > 64 {
+            return Err((400, "missing session id".into()));
+        }
+        if pcm_i16_le.len() % 2 != 0 {
+            return Err((400, "pcm body must be i16 LE (even length)".into()));
+        }
+        let mut pcm: Vec<f32> = Vec::with_capacity(pcm_i16_le.len() / 2);
+        for c in pcm_i16_le.chunks_exact(2) {
+            pcm.push(i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0);
+        }
+        let asr = match self.ensure_asr() {
+            Some(a) => a,
+            None => return Err((503, "speech model not installed".into())),
+        };
+        let handle = {
+            let mut map = self.voice_streams.lock().unwrap();
+            if let Some(h) = map.get(session_id) {
+                h.clone()
+            } else {
+                let h = asr.start_stream().map_err(|e| (500, e.to_string()))?;
+                map.insert(session_id.to_string(), h.clone());
+                h
+            }
+        };
+        let upd = if final_chunk {
+            let r = handle.finish().map_err(|e| (500, e.to_string()));
+            self.voice_streams.lock().unwrap().remove(session_id);
+            r?
+        } else {
+            handle.push(&pcm).map_err(|e| (500, e.to_string()))?
+        };
+        if !final_chunk {
+            return Ok(serde_json::json!({
+                "ok": true, "final": false,
+                "text": upd.text,
+                "final_text": upd.final_text,
+                "models_missing": self.models_missing(),
+            }));
+        }
+        // Final chunk: search the final transcript with the same pipeline as voice_search.
+        let transcript = upd.final_text.trim().to_string();
+        if transcript.is_empty() {
+            return Ok(serde_json::json!({
+                "ok": true, "final": true, "transcript": "", "results": [],
+                "mode": "empty", "models_missing": self.models_missing(),
+            }));
+        }
+        let mut res = self.search(&transcript, filters, limit);
+        res["final"] = serde_json::json!(true);
         res["transcript"] = serde_json::json!(transcript);
         Ok(res)
     }

@@ -515,3 +515,30 @@ async fn desktop_page_is_served_over_loopback_for_secure_context() {
     assert_eq!(status2, 200);
     assert!(!String::from_utf8_lossy(&bytes2).contains("micBtn"));
 }
+
+#[tokio::test]
+async fn voice_stream_without_asr_returns_503() {
+    let s = start_server().await;
+    register(s.port, "u8").await;
+    // 0.2 s of i16 LE 16 kHz PCM
+    let pcm: Vec<u8> = vec![0u8; 6400];
+    let (code, v) = req(
+        s.port,
+        Method::POST,
+        "/api/search/voice/stream?id=s1&device=u8",
+        vec![("content-type", "audio/pcm".into())],
+        pcm,
+    )
+    .await;
+    assert_eq!(code, 503, "{v}");
+    // Missing session id -> 400
+    let (code, _) = req(
+        s.port,
+        Method::POST,
+        "/api/search/voice/stream?device=u8",
+        vec![("content-type", "audio/pcm".into())],
+        vec![0u8; 4],
+    )
+    .await;
+    assert_eq!(code, 400);
+}
