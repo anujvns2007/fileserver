@@ -262,7 +262,7 @@ fn login_ok(ip: &str) {
     }
 }
 
-fn disk_free_bytes(path: &std::path::Path) -> Option<u64> {
+fn disk_free_bytes_uncached(path: &std::path::Path) -> Option<u64> {
     let out = std::process::Command::new("df")
         .args(["-k", &path.to_string_lossy()])
         .output()
@@ -271,6 +271,24 @@ fn disk_free_bytes(path: &std::path::Path) -> Option<u64> {
     let line = text.lines().nth(1)?;
     let avail: u64 = line.split_whitespace().nth(3)?.parse().ok()?;
     Some(avail * 1024)
+}
+
+/// Cached free-disk lookup (5 s TTL) so a chunked upload does not spawn `df` per chunk.
+fn disk_free_bytes(path: &std::path::Path) -> Option<u64> {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    static CACHE: std::sync::OnceLock<Mutex<Option<(Instant, Option<u64>)>>> =
+        std::sync::OnceLock::new();
+    let cell = CACHE.get_or_init(|| Mutex::new(None));
+    let mut g = cell.lock().unwrap();
+    if let Some((at, val)) = *g {
+        if at.elapsed() < Duration::from_secs(5) {
+            return val;
+        }
+    }
+    let val = disk_free_bytes_uncached(path);
+    *g = Some((Instant::now(), val));
+    val
 }
 
 #[handler]
@@ -315,7 +333,11 @@ async fn share_fallback_handler(res: &mut Response) {
 #[handler]
 async fn desktop_page_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     if !is_loopback(req) {
-        return json_resp(res, StatusCode::FORBIDDEN, json!({"ok": false, "error": "localhost only"}));
+        return json_resp(
+            res,
+            StatusCode::FORBIDDEN,
+            json!({"ok": false, "error": "localhost only"}),
+        );
     }
     let st = state(depot);
     // Candidates: next to the phone UI (assets/../desktop), next to the exe,
@@ -331,7 +353,12 @@ async fn desktop_page_handler(req: &mut Request, depot: &mut Depot, res: &mut Re
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             cands.push(dir.join("desktop").join("index.html"));
-            cands.push(dir.join("..").join("Resources").join("desktop").join("index.html"));
+            cands.push(
+                dir.join("..")
+                    .join("Resources")
+                    .join("desktop")
+                    .join("index.html"),
+            );
         }
     }
     cands.push(PathBuf::from("desktop/index.html"));
@@ -348,9 +375,17 @@ async fn desktop_page_handler(req: &mut Request, depot: &mut Depot, res: &mut Re
                     .insert("cache-control", HeaderValue::from_static("no-store"));
                 res.render(Bytes::from(bytes));
             }
-            Err(e) => json_resp(res, StatusCode::INTERNAL_SERVER_ERROR, json!({"ok": false, "error": e.to_string()})),
+            Err(e) => json_resp(
+                res,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({"ok": false, "error": e.to_string()}),
+            ),
         },
-        None => json_resp(res, StatusCode::NOT_FOUND, json!({"ok": false, "error": "desktop UI not found"})),
+        None => json_resp(
+            res,
+            StatusCode::NOT_FOUND,
+            json!({"ok": false, "error": "desktop UI not found"}),
+        ),
     }
 }
 
@@ -615,6 +650,17 @@ async fn upload_handler(req: &mut Request, depot: &mut Depot, res: &mut Response
     }
 }
 
+fn page_params(req: &Request) -> (usize, usize) {
+    // Returns (offset, limit); limit 0 = everything.
+    let q = req.uri().query().unwrap_or("");
+    let get = |k: &str| {
+        q.split('&')
+            .find_map(|kv| kv.strip_prefix(&format!("{}=", k)))
+            .and_then(|v| v.parse::<usize>().ok())
+    };
+    (get("offset").unwrap_or(0), get("limit").unwrap_or(0))
+}
+
 #[handler]
 async fn files_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     // ?all=1 lists every account's files (for the "all users" view in the phone UI).
@@ -636,31 +682,35 @@ async fn files_handler(req: &mut Request, depot: &mut Depot, res: &mut Response)
             }
         }
         items.sort_by(|a, b| b["received"].as_str().cmp(&a["received"].as_str()));
+        let all_count = items.len();
         let total: i64 = items.iter().map(|i| i["size"].as_i64().unwrap_or(0)).sum();
+        let (offset, limit) = page_params(req);
+        let page: Vec<Value> = if limit > 0 {
+            items.into_iter().skip(offset).take(limit).collect()
+        } else {
+            items
+        };
         return json_resp(
             res,
             StatusCode::OK,
-            json!({"ok": true, "count": items.len(), "total_bytes": total, "items": items, "all": true}),
+            json!({"ok": true, "count": all_count, "returned": page.len(), "offset": offset, "limit": limit, "total_bytes": total, "items": page, "all": true}),
         );
     }
     match device_from(req, depot) {
         Some((slug, store)) => {
-            let items: Vec<Value> = store
-                .list(&slug)
-                .into_iter()
-                .map(|e| {
-                    json!({
-                        "name": e.name, "hash": e.hash, "category": e.category, "source": e.source,
-                        "size": e.size, "mime": e.mime, "received": e.received, "stored_as": e.stored_as,
-                        "device": slug,
-                    })
+            let (offset, limit) = page_params(req);
+            let (entries, count, total) = store.list_page(&slug, offset, limit);
+            let items: Vec<Value> = entries.into_iter().map(|e| {
+                json!({
+                    "name": e.name, "hash": e.hash, "category": e.category, "source": e.source,
+                    "size": e.size, "mime": e.mime, "received": e.received, "stored_as": e.stored_as,
+                    "device": slug,
                 })
-                .collect();
-            let total: i64 = store.list(&slug).iter().map(|e| e.size).sum();
+            }).collect();
             json_resp(
                 res,
                 StatusCode::OK,
-                json!({"ok": true, "count": items.len(), "total_bytes": total, "items": items, "device": slug}),
+                json!({"ok": true, "count": count, "returned": items.len(), "offset": offset, "limit": limit, "total_bytes": total, "items": items}),
             )
         }
         None => json_resp(
@@ -1050,11 +1100,18 @@ async fn admin_files_handler(req: &mut Request, depot: &mut Depot, res: &mut Res
         }
     }
     items.sort_by(|a, b| b["received"].as_str().cmp(&a["received"].as_str()));
+    let all_count = items.len();
     let total: i64 = items.iter().map(|i| i["size"].as_i64().unwrap_or(0)).sum();
+    let (offset, limit) = page_params(req);
+    let page: Vec<Value> = if limit > 0 {
+        items.into_iter().skip(offset).take(limit).collect()
+    } else {
+        items
+    };
     json_resp(
         res,
         StatusCode::OK,
-        json!({"ok": true, "count": items.len(), "total_bytes": total, "items": items}),
+        json!({"ok": true, "count": all_count, "returned": page.len(), "offset": offset, "limit": limit, "total_bytes": total, "items": page}),
     );
 }
 

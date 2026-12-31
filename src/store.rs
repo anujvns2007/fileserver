@@ -118,12 +118,70 @@ struct FinishedInfo {
     stored_as: String,
     hash: String,
     received: u64,
+    at: std::time::Instant,
+}
+
+/// In-memory metadata for one account, loaded once from `received.jsonl` and kept
+/// in sync by record/delete/restore. Avoids re-reading and re-parsing the JSONL on
+/// every list / duplicate check / byte count (the 100k-file bottleneck).
+#[derive(Default)]
+struct AcctIndex {
+    /// Live files (duplicate_of none, bytes present on disk), in index file order.
+    entries: Vec<FileEntry>,
+    /// hash -> position in `entries` (first live copy).
+    by_hash: HashMap<String, usize>,
+    /// Duplicate sightings (no bytes stored).
+    sightings: Vec<FileEntry>,
+    /// Every hash ever recorded for this account (live + sightings), for dedupe.
+    hashes: HashSet<String>,
+    /// Sum of live entry sizes.
+    bytes: u64,
+}
+
+impl AcctIndex {
+    fn insert_live(&mut self, e: FileEntry) {
+        if let Some(i) = self.by_hash.get(&e.hash) {
+            let _ = i;
+            self.entries.push(e);
+            return;
+        }
+        let idx = self.entries.len();
+        self.hashes.insert(e.hash.clone());
+        self.bytes += e.size.max(0) as u64;
+        self.by_hash.insert(e.hash.clone(), idx);
+        self.entries.push(e);
+    }
+    fn insert_sighting(&mut self, e: FileEntry) {
+        self.hashes.insert(e.hash.clone());
+        self.sightings.push(e);
+    }
+    fn rebuild_hashes(&mut self) {
+        self.hashes.clear();
+        for e in &self.entries {
+            self.hashes.insert(e.hash.clone());
+        }
+        for e in &self.sightings {
+            self.hashes.insert(e.hash.clone());
+        }
+    }
+    fn remove_by_stored(&mut self, stored_as: &str, hash: &str) {
+        if let Some(pos) = self.entries.iter().position(|e| e.stored_as == stored_as) {
+            let e = self.entries.remove(pos);
+            self.bytes = self.bytes.saturating_sub(e.size.max(0) as u64);
+        }
+        self.by_hash.clear();
+        for (i, e) in self.entries.iter().enumerate() {
+            self.by_hash.entry(e.hash.clone()).or_insert(i);
+        }
+        let _ = hash;
+        self.rebuild_hashes();
+    }
 }
 
 pub struct Store {
     dest: PathBuf,
     devices: Mutex<HashMap<String, DeviceRecord>>,
-    index: Mutex<HashMap<String, HashSet<String>>>,
+    index: Mutex<HashMap<String, AcctIndex>>,
     sessions: Mutex<HashMap<(String, String), UploadSession>>,
     completed: Mutex<HashMap<(String, String), FinishedInfo>>,
     bin: Mutex<Vec<BinRecord>>,
@@ -357,19 +415,24 @@ impl Store {
                 migrated = true;
             }
         }
-        // Load per-device indexes.
-        let mut index: HashMap<String, HashSet<String>> = HashMap::new();
+        // Load per-device metadata indexes once into memory (kept in sync afterwards).
+        let mut index: HashMap<String, AcctIndex> = HashMap::new();
         for rec in devices.values() {
             let p = dest.join("devices").join(&rec.slug).join("received.jsonl");
-            let mut set = HashSet::new();
+            let files_dir = dest.join("devices").join(&rec.slug).join("files");
+            let mut acct = AcctIndex::default();
             if let Ok(text) = std::fs::read_to_string(&p) {
                 for line in text.lines() {
                     if let Ok(e) = serde_json::from_str::<FileEntry>(line) {
-                        set.insert(e.hash);
+                        if e.duplicate_of.is_none() && files_dir.join(&e.stored_as).exists() {
+                            acct.insert_live(e);
+                        } else if e.duplicate_of.is_some() {
+                            acct.insert_sighting(e);
+                        }
                     }
                 }
             }
-            index.insert(rec.slug.clone(), set);
+            index.insert(rec.slug.clone(), acct);
         }
         let bin_path = dest.join(".bin").join("index.json");
         let bin: Vec<BinRecord> = std::fs::read_to_string(&bin_path)
@@ -454,7 +517,7 @@ impl Store {
         self.index
             .lock()
             .unwrap()
-            .insert(slug.clone(), HashSet::new());
+            .insert(slug.clone(), AcctIndex::default());
         Ok(DeviceLogin {
             slug,
             created: true,
@@ -523,7 +586,7 @@ impl Store {
             .lock()
             .unwrap()
             .get(slug)
-            .map(|s| s.iter().cloned().collect())
+            .map(|a| a.hashes.iter().cloned().collect())
             .unwrap_or_default()
     }
 
@@ -560,7 +623,7 @@ impl Store {
             .lock()
             .unwrap()
             .get(slug)
-            .map(|s| s.contains(&sha))
+            .map(|a| a.hashes.contains(&sha))
             .unwrap_or(false);
         if here {
             let existing = self.find_stored_name(slug, &sha).unwrap_or_default();
@@ -649,7 +712,7 @@ impl Store {
             .unwrap()
             .entry(slug.to_string())
             .or_default()
-            .insert(sha.clone());
+            .insert_live(entry);
         Ok(RecordResult {
             duplicate: false,
             stored_as,
@@ -659,6 +722,12 @@ impl Store {
 
     /// Append a duplicate-sighting line to the account's index (no bytes copied).
     fn append_sighting(&self, slug: &str, entry: &FileEntry) {
+        self.index
+            .lock()
+            .unwrap()
+            .entry(slug.to_string())
+            .or_default()
+            .insert_sighting(entry.clone());
         let path = self.index_path(slug);
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -675,22 +744,15 @@ impl Store {
         }
     }
 
-    /// Find the account and stored name of the first copy of `hash` anywhere.
+    /// Find the account and stored name of the first copy of `hash` anywhere (in-memory).
     fn find_first_copy(&self, hash: &str) -> Option<(String, String)> {
-        let devices = self.devices.lock().unwrap();
+        let idx = self.index.lock().unwrap();
         let mut best: Option<(String, String, String)> = None;
-        for rec in devices.values() {
-            let Some(text) = std::fs::read_to_string(self.index_path(&rec.slug)).ok() else {
-                continue;
-            };
-            for line in text.lines() {
-                if let Ok(e) = serde_json::from_str::<FileEntry>(line) {
-                    if e.hash == hash
-                        && e.duplicate_of.is_none()
-                        && best.as_ref().map(|b| e.received < b.2).unwrap_or(true)
-                    {
-                        best = Some((rec.slug.clone(), e.stored_as.clone(), e.received.clone()));
-                    }
+        for (slug, acct) in idx.iter() {
+            if let Some(&i) = acct.by_hash.get(hash) {
+                let e = &acct.entries[i];
+                if best.as_ref().map(|b| e.received < b.2).unwrap_or(true) {
+                    best = Some((slug.clone(), e.stored_as.clone(), e.received.clone()));
                 }
             }
         }
@@ -713,52 +775,42 @@ impl Store {
     }
 
     /// Grouped duplicate report: one group per hash that arrived more than once
-    /// (across accounts or with a different name/source on resend).
+    /// (across accounts or with a different name/source on resend). Uses the in-memory index.
     pub fn duplicates(&self) -> Vec<serde_json::Value> {
-        let devices = self.devices.lock().unwrap();
-        // hash -> (first, copies)
+        let idx = self.index.lock().unwrap();
+        // hash -> (first entry + slug, copies with slug)
         struct G {
-            first: Option<FileEntry>,
-            first_slug: String,
-            copies: Vec<FileEntry>,
-            copy_slug: Vec<String>,
+            first: Option<(String, FileEntry)>,
+            copies: Vec<(String, FileEntry)>,
         }
         let mut map: HashMap<String, G> = HashMap::new();
-        for rec in devices.values() {
-            let Ok(text) = std::fs::read_to_string(self.index_path(&rec.slug)) else {
-                continue;
-            };
-            for line in text.lines() {
-                let Ok(e) = serde_json::from_str::<FileEntry>(line) else {
-                    continue;
-                };
+        for (slug, acct) in idx.iter() {
+            for e in &acct.entries {
                 let g = map.entry(e.hash.clone()).or_insert(G {
                     first: None,
-                    first_slug: rec.slug.clone(),
                     copies: vec![],
-                    copy_slug: vec![],
                 });
-                if e.duplicate_of.is_none() {
-                    if g.first.is_none() {
-                        g.first = Some(e.clone());
-                        g.first_slug = rec.slug.clone();
-                    }
-                } else {
-                    g.copies.push(e);
-                    g.copy_slug.push(rec.slug.clone());
+                if g.first.is_none() {
+                    g.first = Some((slug.clone(), e.clone()));
                 }
+            }
+            for e in &acct.sightings {
+                let g = map.entry(e.hash.clone()).or_insert(G {
+                    first: None,
+                    copies: vec![],
+                });
+                g.copies.push((slug.clone(), e.clone()));
             }
         }
         let mut out: Vec<serde_json::Value> = map.into_iter().filter_map(|(hash, g)| {
-            let first = g.first?;
+            let (first_slug, first) = g.first?;
             if g.copies.is_empty() { return None; }
-            let copies: Vec<serde_json::Value> = g.copies.iter().zip(g.copy_slug.iter()).map(|(c, slug)| {
-                serde_json::json!({"device": devices.values().find(|d| &d.slug == slug).map(|d| d.slug.clone()).unwrap_or(slug.clone()),
-                    "name": c.name, "source": c.source, "received": c.received})
+            let copies: Vec<serde_json::Value> = g.copies.iter().map(|(slug, c)| {
+                serde_json::json!({"device": slug, "name": c.name, "source": c.source, "received": c.received})
             }).collect();
             Some(serde_json::json!({
                 "hash": hash, "size": first.size, "mime": first.mime,
-                "first": {"device": g.first_slug, "name": first.name, "stored_as": first.stored_as, "received": first.received},
+                "first": {"device": first_slug, "name": first.name, "stored_as": first.stored_as, "received": first.received},
                 "copies": copies, "count": copies.len() + 1,
             }))
         }).collect();
@@ -799,8 +851,8 @@ impl Store {
             let _ = std::fs::write(&idx_path, kept.join("\n") + "\n");
         }
         if let Ok(mut idx) = self.index.lock() {
-            if let Some(set) = idx.get_mut(slug) {
-                set.remove(hash);
+            if let Some(acct) = idx.get_mut(slug) {
+                acct.remove_by_stored(stored_as, hash);
             }
         }
     }
@@ -820,11 +872,12 @@ impl Store {
                 let _ = writeln!(f, "{}", line);
             }
         }
-        if let Ok(mut idx) = self.index.lock() {
-            idx.entry(slug.to_string())
-                .or_default()
-                .insert(entry.hash.clone());
-        }
+        self.index
+            .lock()
+            .unwrap()
+            .entry(slug.to_string())
+            .or_default()
+            .insert_live(entry.clone());
     }
 
     /// Soft-delete: move a stored file into the bin for 30 days (restorable).
@@ -1013,30 +1066,51 @@ impl Store {
     }
 
     fn find_stored_name(&self, slug: &str, hash: &str) -> Option<String> {
-        let text = std::fs::read_to_string(self.index_path(slug)).ok()?;
-        for line in text.lines().rev() {
-            if let Ok(e) = serde_json::from_str::<FileEntry>(line) {
-                if e.hash == hash {
-                    return Some(e.stored_as);
-                }
-            }
-        }
-        None
+        let idx = self.index.lock().unwrap();
+        let acct = idx.get(slug)?;
+        acct.by_hash
+            .get(hash)
+            .and_then(|&i| acct.entries.get(i))
+            .map(|e| e.stored_as.clone())
     }
 
+    /// Live files of one account, newest-first (reverse index order), from memory.
     pub fn list(&self, slug: &str) -> Vec<FileEntry> {
-        let text = match std::fs::read_to_string(self.index_path(slug)) {
-            Ok(t) => t,
-            Err(_) => return Vec::new(),
+        let idx = self.index.lock().unwrap();
+        match idx.get(slug) {
+            Some(a) => a.entries.iter().rev().cloned().collect(),
+            None => Vec::new(),
+        }
+    }
+
+    /// Page of a list without cloning the whole account: offset from newest.
+    pub fn list_page(
+        &self,
+        slug: &str,
+        offset: usize,
+        limit: usize,
+    ) -> (Vec<FileEntry>, usize, i64) {
+        let idx = self.index.lock().unwrap();
+        let Some(a) = idx.get(slug) else {
+            return (Vec::new(), 0, 0);
         };
-        let files_dir = self.files_dir(slug);
-        let mut out: Vec<FileEntry> = text
-            .lines()
-            .filter_map(|l| serde_json::from_str::<FileEntry>(l).ok())
-            .filter(|e| e.duplicate_of.is_none() && files_dir.join(&e.stored_as).exists())
+        let total = a.entries.len();
+        let bytes: i64 = a.bytes as i64;
+        let start = offset.min(total);
+        let end = if limit == 0 {
+            total
+        } else {
+            (start + limit).min(total)
+        };
+        let items: Vec<FileEntry> = a
+            .entries
+            .iter()
+            .rev()
+            .skip(start)
+            .take(end - start)
+            .cloned()
             .collect();
-        out.reverse();
-        out
+        (items, total, bytes)
     }
 
     // ---------- chunked upload sessions ----------
@@ -1093,7 +1167,12 @@ impl Store {
 
     /// Total bytes stored by one account (non-sighting files present on disk).
     pub fn account_bytes(&self, slug: &str) -> u64 {
-        self.list(slug).iter().map(|e| e.size.max(0) as u64).sum()
+        self.index
+            .lock()
+            .unwrap()
+            .get(slug)
+            .map(|a| a.bytes)
+            .unwrap_or(0)
     }
 
     /// Total bytes stored across all accounts.
@@ -1173,7 +1252,14 @@ impl Store {
         let key = (slug.to_string(), upload_id.to_string());
         // A retried final chunk after a lost response must return the original
         // completion result instead of starting a fresh session.
-        if let Some(fin) = self.completed.lock().unwrap().get(&key).cloned() {
+        if let Some(fin) = self
+            .completed
+            .lock()
+            .unwrap()
+            .get(&key)
+            .filter(|f| f.at.elapsed() < std::time::Duration::from_secs(600))
+            .cloned()
+        {
             return Ok(ChunkOutcome::Finished {
                 duplicate: fin.duplicate,
                 stored_as: fin.stored_as,
@@ -1304,15 +1390,22 @@ impl Store {
             mime,
         )?;
         sessions.remove(&key);
-        self.completed.lock().unwrap().insert(
-            key,
-            FinishedInfo {
-                duplicate: res.duplicate,
-                stored_as: res.stored_as.clone(),
-                hash: res.hash.clone(),
-                received,
-            },
-        );
+        {
+            let mut c = self.completed.lock().unwrap();
+            if c.len() > 500 {
+                c.retain(|_, v| v.at.elapsed() < std::time::Duration::from_secs(600));
+            }
+            c.insert(
+                key,
+                FinishedInfo {
+                    duplicate: res.duplicate,
+                    stored_as: res.stored_as.clone(),
+                    hash: res.hash.clone(),
+                    received,
+                    at: std::time::Instant::now(),
+                },
+            );
+        }
         Ok(ChunkOutcome::Finished {
             duplicate: res.duplicate,
             stored_as: res.stored_as,
@@ -1851,5 +1944,69 @@ mod tests {
             now
         );
         assert!(s.login("legacy", "secret123").is_ok());
+    }
+
+    #[test]
+    fn paged_list_and_memory_index_stay_in_sync() {
+        let dir = tmpdir("paging");
+        let s = Store::open(dir).unwrap();
+        let l = s.register("pager", "secret123").unwrap();
+        // Record 5 distinct small files.
+        for i in 0..5 {
+            let data = format!("file number {i}");
+            let tmp = s.temp_path();
+            std::fs::write(&tmp, data.as_bytes()).unwrap();
+            let hash = sha256_hex(data.as_bytes());
+            s.record(
+                &l.slug,
+                &tmp,
+                hash,
+                &format!("f{i}.txt"),
+                "notes",
+                "test",
+                data.len() as i64,
+                "text/plain",
+            )
+            .unwrap();
+        }
+        // list_page newest first: page 1 = 2 items, total 5
+        let (page, total, bytes) = s.list_page(&l.slug, 0, 2);
+        assert_eq!(total, 5);
+        assert_eq!(page.len(), 2);
+        assert!(bytes > 0);
+        let (page2, _, _) = s.list_page(&l.slug, 2, 2);
+        assert_eq!(page2.len(), 2);
+        let (page3, _, _) = s.list_page(&l.slug, 4, 2);
+        assert_eq!(page3.len(), 1);
+        // account_bytes from memory matches list sum
+        let sum: u64 = s.list(&l.slug).iter().map(|e| e.size as u64).sum();
+        assert_eq!(s.account_bytes(&l.slug), sum);
+        // duplicate upload is detected via memory index, account_bytes unchanged
+        let data = "file number 0";
+        let tmp = s.temp_path();
+        std::fs::write(&tmp, data.as_bytes()).unwrap();
+        let r = s
+            .record(
+                &l.slug,
+                &tmp,
+                sha256_hex(data.as_bytes()),
+                "copy.txt",
+                "notes",
+                "test",
+                data.len() as i64,
+                "text/plain",
+            )
+            .unwrap();
+        assert!(r.duplicate);
+        assert_eq!(s.account_bytes(&l.slug), sum);
+        // duplicates() from memory lists the sighting
+        let d = s.duplicates();
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0]["count"], 2);
+        // delete to bin removes from memory index and bytes
+        let first = s.list(&l.slug)[0].stored_as.clone();
+        assert!(s.delete_file(&l.slug, &first));
+        assert_eq!(s.list(&l.slug).len(), 4);
+        assert!(s.account_bytes(&l.slug) < sum);
     }
 }

@@ -183,7 +183,12 @@ pub fn should_reindex(rec: Option<&IndexRecord>, embed: bool, asr: bool) -> bool
 
 /// Like `should_reindex`, with the active embedding model id (ONNX or GGUF) as the
 /// target: records embedded by the other backend re-embed when the backend changes.
-pub fn should_reindex_for(rec: Option<&IndexRecord>, embed: bool, asr: bool, embed_model: &str) -> bool {
+pub fn should_reindex_for(
+    rec: Option<&IndexRecord>,
+    embed: bool,
+    asr: bool,
+    embed_model: &str,
+) -> bool {
     match rec {
         None => true,
         Some(r) => {
@@ -218,7 +223,16 @@ pub fn chunks_to_record(
     reason: Option<String>,
     vectors: bool,
 ) -> IndexRecord {
-    chunks_to_record_with_model(hash, title, source, raw, status, reason, vectors, embed::EMBED_MODEL_ID)
+    chunks_to_record_with_model(
+        hash,
+        title,
+        source,
+        raw,
+        status,
+        reason,
+        vectors,
+        embed::EMBED_MODEL_ID,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -414,7 +428,10 @@ impl SearchEngine {
             if embed::chosen_backend_is_gguf(&self.cfg.models_dir) {
                 embed::embed_files_ready(&self.cfg.models_dir)
             } else {
-                matches!(models::model_state(&self.cfg.models_dir, "embed"), ModelState::Ready)
+                matches!(
+                    models::model_state(&self.cfg.models_dir, "embed"),
+                    ModelState::Ready
+                )
             },
             matches!(
                 models::model_state(&self.cfg.models_dir, "asr"),
@@ -454,7 +471,10 @@ impl SearchEngine {
             let ready = if gguf {
                 embed::embed_files_ready(&self.cfg.models_dir)
             } else {
-                matches!(models::model_state(&self.cfg.models_dir, "embed"), ModelState::Ready)
+                matches!(
+                    models::model_state(&self.cfg.models_dir, "embed"),
+                    ModelState::Ready
+                )
             };
             let loaded = if ready {
                 match embed::Embedder::load(&self.cfg.models_dir) {
@@ -975,7 +995,11 @@ impl SearchEngine {
             }
         };
         let gguf = embed::chosen_backend_is_gguf(&self.cfg.models_dir);
-        let embed_state = if gguf { state_of("embed-gguf") } else { state_of("embed") };
+        let embed_state = if gguf {
+            state_of("embed-gguf")
+        } else {
+            state_of("embed")
+        };
         serde_json::json!({
             "ready": embed_state == "ready",
             "models": {"embed": embed_state, "rerank": state_of("rerank"), "asr": state_of("asr")},
