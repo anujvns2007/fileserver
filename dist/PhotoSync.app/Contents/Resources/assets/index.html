@@ -366,6 +366,10 @@
   .filehead .selchk { width: 22px; height: 22px; accent-color: var(--accent); flex: none; }
   .librow { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
   .iconbtn.mic-listen { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+  .voicelive { margin: 0 2px 8px; padding: 8px 12px; border: 1.5px solid var(--line); border-radius: 12px; background: var(--card-2, var(--card)); font-size: 14px; line-height: 1.4; min-height: 36px; }
+  .voicelive[hidden] { display: none; }
+  .voicelive .partial { color: var(--muted); }
+  .voicelive .listening-tag { display: inline-block; margin-right: 8px; font-size: 11px; text-transform: uppercase; letter-spacing: .07em; color: var(--accent); font-weight: 700; }
   .badge-s { display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 999px; background: var(--accent-soft, #fff2ec); color: var(--accent); font-size: 11px; font-weight: 700; white-space: nowrap; vertical-align: 1px; }
   .snippet { font-size: 12px; color: var(--muted); margin-top: 2px; overflow-wrap: anywhere; }
   .librow input[type=search] { flex: 1; min-width: 0; background: var(--field); padding: 9px 12px; border: 1.5px solid var(--field-border); border-radius: 10px; font: inherit; font-size: 13px; background: var(--card); color: var(--ink); min-height: 40px; }
@@ -598,6 +602,7 @@
       <button class="iconbtn" id="mSelectBtn" aria-label="Select files" title="Select">☑</button>
     </div>
     <div class="meta" id="mSearchHint" role="status" aria-live="polite" style="margin:2px 2px 8px;min-height:16px"></div>
+    <div class="voicelive" id="mVoiceLive" hidden aria-live="polite"><span class="listening-tag" id="mVoiceLiveTag">Listening</span><span id="mVoiceCommitted"></span><span class="partial" id="mVoicePartial"></span></div>
     <div class="bulkbar" id="bulkBar">
       <span class="grow" id="bulkCount">0 selected</span>
       <button class="btn-ghost" id="bulkCancel">Cancel</button>
@@ -1992,6 +1997,22 @@
   function mMicVoiceUrl(finalChunk) {
     return `/api/search/voice/stream?id=${encodeURIComponent(mMic.sid)}&all=1&kind=${encodeURIComponent(mSearchKindParam())}${finalChunk ? "&final=1" : ""}`;
   }
+  function mVoiceLiveShow(committed, text) {
+    const box = $("mVoiceLive");
+    box.hidden = false;
+    committed = committed || "";
+    const partial = (text || "").startsWith(committed) ? (text || "").slice(committed.length).replace(/^\s+/, "") : (text || "");
+    const cEl = $("mVoiceCommitted"), pEl = $("mVoicePartial");
+    if (cEl.textContent !== committed) cEl.textContent = committed;
+    const want = (committed && partial ? " " : "") + partial;
+    if (pEl.textContent !== want) pEl.textContent = want;
+  }
+  function mVoiceLiveHide() {
+    const box = $("mVoiceLive");
+    box.hidden = true;
+    $("mVoiceCommitted").textContent = "";
+    $("mVoicePartial").textContent = "";
+  }
   function mMicSendChunk(finalChunk) {
     if (!mMic.rawLen && !finalChunk) return;
     const rate = mMic.ctx ? mMic.ctx.sampleRate : 48000;
@@ -2010,10 +2031,10 @@
         if (!j.ok) { toast(j.error || "Voice search failed"); if (!finalChunk) stopMMic(false); return; }
         if (!finalChunk) {
           mMic.liveText = j.text || "";
-          if (mMic.liveText) $("mSearch").value = mMic.liveText;
-          if (mMic.state === "listening") $("mSearchHint").textContent = "Listening… " + mMic.liveText;
+          if (mMic.state === "listening") mVoiceLiveShow(j.final_text || "", j.text || "");
           return;
         }
+        mVoiceLiveHide();
         const tr = (j.transcript || "").trim();
         mMic.state = "idle"; renderMMic();
         if (!tr) { $("mSearchHint").textContent = ""; toast("Didn't catch that — try again."); return; }
@@ -2068,11 +2089,14 @@
     mMic.proc.connect(mMic.ctx.destination);
     mMic.state = "listening";
     mMic.startedAt = Date.now();
+    mMic.shownSecs = "0:00";
     renderMMic();
+    mVoiceLiveHide();
     $("mSearchHint").textContent = "Listening… 0:00";
     mMic.timer = setInterval(() => {
       const s = Math.floor((Date.now() - mMic.startedAt) / 1000);
-      if (mMic.state === "listening") $("mSearchHint").textContent = "Listening… " + fmtClock(s) + " — tap ⏹ to search" + (mMic.liveText ? " · " + mMic.liveText : "");
+      const secs = fmtClock(s);
+      if (mMic.state === "listening" && mMic.shownSecs !== secs) { mMic.shownSecs = secs; $("mSearchHint").textContent = "Listening… " + secs + " — tap ⏹ to search"; }
       if (s >= 30) stopMMic(true);
     }, 250);
   }
@@ -2087,10 +2111,10 @@
     try { mMic.ctx.close(); } catch (e) {}
     mMic.ctx = null;
     const chunks = mMic.chunks; mMic.chunks = [];
-    if (!send) { mMicSendChunk(true); mMic.state = "idle"; renderMMic(); $("mSearchHint").textContent = ""; return; }
+    if (!send) { mMicSendChunk(true); mVoiceLiveHide(); mMic.state = "idle"; renderMMic(); $("mSearchHint").textContent = ""; return; }
     $("mSearchHint").textContent = "Transcribing…";
     const total = chunks.reduce((n, c) => n + c.length, 0);
-    if (total < rate * 0.1) { mMicSendChunk(true); mMic.state = "idle"; renderMMic(); $("mSearchHint").textContent = ""; toast("Didn't catch that — try again."); return; }
+    if (total < rate * 0.1) { mMicSendChunk(true); mVoiceLiveHide(); mMic.state = "idle"; renderMMic(); $("mSearchHint").textContent = ""; toast("Didn't catch that — try again."); return; }
     await mMicSendChunk(true);
     if (mMic.state === "transcribing") { mMic.state = "idle"; renderMMic(); }
   }
