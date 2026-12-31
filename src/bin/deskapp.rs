@@ -346,6 +346,14 @@ fn cmd_start(ctx: &Ctx, port: u16, dest: &str, cert_dir: &str) -> Result<(), Str
             cmd.stdout(Stdio::null()).stderr(Stdio::null());
         }
     }
+    // A just-stopped old server may still hold the local-http port for a moment;
+    // wait up to ~3 s for it before spawning so the child does not panic on bind.
+    for _ in 0..30 {
+        if local_http_free() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
     let child = cmd
         .spawn()
         .map_err(|e| format!("spawn {}: {}", bin.display(), e))?;
@@ -404,9 +412,13 @@ fn kill_stale_server() {
         let _ = Command::new("kill")
             .args(["-TERM", &pid.to_string()])
             .status();
+        // The old server drains in-flight connections for a while after SIGTERM
+        // and keeps its sockets bound until it exits; wait for the process to be
+        // gone, then give the OS a moment to release the listening sockets.
+        let mut alive = true;
         for _ in 0..25 {
             std::thread::sleep(Duration::from_millis(100));
-            let alive = Command::new("ps")
+            alive = Command::new("ps")
                 .args(["-p", &pid.to_string(), "-o", "pid="])
                 .output()
                 .map(|o| !String::from_utf8_lossy(&o.stdout).trim().is_empty())
@@ -415,8 +427,20 @@ fn kill_stale_server() {
                 break;
             }
         }
+        if alive {
+            let _ = Command::new("kill")
+                .args(["-KILL", &pid.to_string()])
+                .status();
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(400));
     }
     let _ = std::fs::remove_file(&path);
+}
+
+/// True when nothing is listening on `127.0.0.1:44790` anymore (bind probe).
+fn local_http_free() -> bool {
+    std::net::TcpListener::bind("127.0.0.1:44790").is_ok()
 }
 
 fn stop_locked(ctx: &Ctx) {
