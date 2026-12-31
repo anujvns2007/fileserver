@@ -1,6 +1,8 @@
 //! Local AI search: model folder management, index, extraction, embedding,
 //! transcription and hybrid ranking.
 
+pub mod asr;
+pub mod audio;
 pub mod extract;
 pub mod index;
 pub mod models;
