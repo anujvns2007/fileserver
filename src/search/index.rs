@@ -35,8 +35,7 @@ impl SearchIndex {
 
     pub fn append(&mut self, rec: &IndexRecord) -> io::Result<()> {
         use std::io::Write;
-        let line =
-            serde_json::to_string(rec).map_err(io::Error::other)?;
+        let line = serde_json::to_string(rec).map_err(io::Error::other)?;
         let mut f = std::fs::OpenOptions::new()
             .create(true)
             .append(true)

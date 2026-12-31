@@ -685,11 +685,12 @@ impl Store {
             };
             for line in text.lines() {
                 if let Ok(e) = serde_json::from_str::<FileEntry>(line) {
-                    if e.hash == hash && e.duplicate_of.is_none()
-                        && best.as_ref().map(|b| e.received < b.2).unwrap_or(true) {
-                            best =
-                                Some((rec.slug.clone(), e.stored_as.clone(), e.received.clone()));
-                        }
+                    if e.hash == hash
+                        && e.duplicate_of.is_none()
+                        && best.as_ref().map(|b| e.received < b.2).unwrap_or(true)
+                    {
+                        best = Some((rec.slug.clone(), e.stored_as.clone(), e.received.clone()));
+                    }
                 }
             }
         }
@@ -1044,6 +1045,45 @@ impl Store {
         self.dest
             .join(".tmp")
             .join(format!("up-{}.tmp", uuid::Uuid::new_v4()))
+    }
+
+    /// Startup consistency check: returns (index entries with missing bytes, bytes on disk not in index).
+    pub fn verify_library(&self) -> (usize, usize) {
+        let mut missing_bytes = 0usize;
+        let mut orphans = 0usize;
+        for rec in self.devices_snapshot() {
+            let files_dir = self.files_dir(&rec.slug);
+            let listed = self.list(&rec.slug);
+            let known: HashSet<String> = {
+                // read raw index (including entries whose file is missing)
+                let mut set = HashSet::new();
+                if let Ok(text) = std::fs::read_to_string(self.index_path(&rec.slug)) {
+                    for line in text.lines() {
+                        if let Ok(e) = serde_json::from_str::<FileEntry>(line) {
+                            if e.duplicate_of.is_none() {
+                                set.insert(e.stored_as);
+                            }
+                        }
+                    }
+                }
+                set
+            };
+            for stored in &known {
+                if !files_dir.join(stored).exists() {
+                    missing_bytes += 1;
+                }
+            }
+            let _ = listed;
+            if let Ok(rd) = std::fs::read_dir(&files_dir) {
+                for ent in rd.flatten() {
+                    let name = ent.file_name().to_string_lossy().to_string();
+                    if !name.starts_with('.') && !known.contains(&name) {
+                        orphans += 1;
+                    }
+                }
+            }
+        }
+        (missing_bytes, orphans)
     }
 
     pub fn sweep_tmp(&self) -> usize {

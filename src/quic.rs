@@ -31,8 +31,8 @@ pub fn ensure_cert(cert_dir: &Path, lan_ips: &[String]) -> io::Result<CertPem> {
             names.push(ip.clone());
         }
     }
-    let CertifiedKey { cert, signing_key } = generate_simple_self_signed(names)
-        .map_err(|e| io::Error::other(e.to_string()))?;
+    let CertifiedKey { cert, signing_key } =
+        generate_simple_self_signed(names).map_err(|e| io::Error::other(e.to_string()))?;
     let cert_pem = cert.pem();
     let key_pem = signing_key.serialize_pem();
     std::fs::write(&cert_path, cert_pem.as_bytes())?;

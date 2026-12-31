@@ -104,6 +104,20 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let store = Arc::new(Store::open(dest.clone())?);
+    {
+        let (missing, orphans) = store.verify_library();
+        if missing > 0 || orphans > 0 {
+            tracing::warn!(
+                "library check: {} index entr(ies) missing files, {} orphan file(s) on disk",
+                missing,
+                orphans
+            );
+            println!(
+                "Library check: {} index entr(ies) missing files, {} orphan file(s) on disk",
+                missing, orphans
+            );
+        }
+    }
     let search = if args.iter().any(|a| a == "--no-search") {
         None
     } else {

@@ -193,9 +193,23 @@ async fn index_handler(depot: &mut Depot, res: &mut Response) {
     }
 }
 
+static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+fn disk_free_bytes(path: &std::path::Path) -> Option<u64> {
+    let out = std::process::Command::new("df")
+        .args(["-k", &path.to_string_lossy()])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let line = text.lines().nth(1)?;
+    let avail: u64 = line.split_whitespace().nth(3)?.parse().ok()?;
+    Some(avail * 1024)
+}
+
 #[handler]
 async fn health_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let st = state(depot);
+    let started = START.get_or_init(std::time::Instant::now);
     json_resp(
         res,
         StatusCode::OK,
@@ -204,6 +218,9 @@ async fn health_handler(req: &mut Request, depot: &mut Depot, res: &mut Response
             "files_dir": st.store().dest().join("devices").to_string_lossy(),
             "transports": ["quic", "grpc-web", "http"],
             "grpc_web": true,
+            "uptime_secs": started.elapsed().as_secs(),
+            "free_bytes": disk_free_bytes(st.store().dest()),
+            "search": st.search.is_some(),
         }),
     );
     let ver = match req.version() {
@@ -342,9 +359,26 @@ async fn register_handler(req: &mut Request, depot: &mut Depot, res: &mut Respon
     }
 }
 
+/// Refuse writes when the destination disk has less than 64 MB free.
+fn disk_guard(st: &AppState) -> Result<(), String> {
+    if let Some(free) = disk_free_bytes(st.store().dest()) {
+        if free < 64 * 1024 * 1024 {
+            return Err(format!("disk full: only {} MB free", free / (1024 * 1024)));
+        }
+    }
+    Ok(())
+}
+
 #[handler]
 async fn upload_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let st = state(depot);
+    if let Err(e) = disk_guard(st) {
+        return json_resp(
+            res,
+            StatusCode::INSUFFICIENT_STORAGE,
+            json!({"ok": false, "error": e}),
+        );
+    }
     let device = req
         .headers()
         .get("x-device")
@@ -1409,6 +1443,14 @@ async fn grpc_upload_chunk(req: &mut Request, depot: &mut Depot, res: &mut Respo
             return grpc_reply(req, res, grpc_message_ok(&reply), 16, "unknown device");
         }
     };
+    if let Err(e) = disk_guard(st) {
+        let reply = pfs::UploadChunkReply {
+            ok: false,
+            error: e,
+            ..Default::default()
+        };
+        return grpc_reply(req, res, grpc_message_ok(&reply), 13, "disk full");
+    }
     let declared_size = if msg.size > 0 {
         Some(msg.size as u64)
     } else {

@@ -676,7 +676,6 @@
   const HASH_LIMIT = 128 * 1024 * 1024;
 
   const supportsPicker = typeof window.showDirectoryPicker === "function";
-  const supportsLocalWrite = supportsPicker && !/iPhone|iPad|iPod/.test(navigator.userAgent);
 
   const state = {
     device: localStorage.getItem("ps_device") || "",
@@ -685,7 +684,6 @@
     typeFilter: "all",
     running: false,
     paused: false,
-    abort: null,
     grpcWeb: false,
     httpVersion: "",
     items: [],
@@ -1068,7 +1066,7 @@
     if (state.items.length > 3) {
       const more = document.createElement("div");
       more.className = "meta"; more.style.cssText = "font-size:11px;color:var(--muted)";
-      more.textContent = state.showAllQueue ? "" : `${done} of ${state.items.length} finished · showing active files`;
+      more.textContent = `${done} of ${state.items.length} finished · showing active files`;
       if (more.textContent) box.appendChild(more);
     }
   }
@@ -1471,8 +1469,21 @@
     updateProgress();
   }
 
+  let wakeLock = null;
+  async function acquireWakeLock() {
+    try {
+      if (navigator.wakeLock && !wakeLock) {
+        wakeLock = await navigator.wakeLock.request("screen");
+        wakeLock.addEventListener("release", () => { wakeLock = null; });
+      }
+    } catch (e) { /* not supported or denied */ }
+  }
+  function releaseWakeLock() { try { if (wakeLock) wakeLock.release(); wakeLock = null; } catch (e) {} }
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && state.running) acquireWakeLock(); });
+
   async function startSync() {
     if (state.running) return;
+    acquireWakeLock();
     const queue = queuedItems();
     if (!queue.length) return;
     const useGrpc = !!state.grpcWeb;
@@ -1577,6 +1588,7 @@
     clearInterval(tick);
     updateProgress();
     state.running = false;
+    releaseWakeLock();
     $("stopBtn").style.display = "none";
     $("startBtn").disabled = false;
     renderSources(); renderFilters();
@@ -1627,10 +1639,9 @@
   function isViewVid(name) { return VID.includes(extOf(name)); }
   function fileUrl(it, dev, inline = true) {
     const d = dev || it.device || state.device;
-    return "/api/download/" + encodeURIComponent(it.stored_as) + "?device=" + encodeURIComponent(devAlt(d)) + (inline ? "&inline=1" : "");
+    return "/api/download/" + encodeURIComponent(it.stored_as) + "?device=" + encodeURIComponent(d) + (inline ? "&inline=1" : "");
   }
   // Accounts can be addressed by login name or slug; the server accepts both.
-  function devAlt(d) { return d; }
   function viewUrl(it, inline = true) {
     return fileUrl(it, it.device || state.device, inline);
   }

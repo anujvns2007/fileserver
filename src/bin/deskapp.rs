@@ -74,6 +74,29 @@ fn resolve_bundled(rel: &str) -> Option<PathBuf> {
     bundled_candidates(rel).into_iter().find(|p| p.exists())
 }
 
+fn log_path() -> PathBuf {
+    let base: Option<PathBuf> = if cfg!(target_os = "macos") {
+        std::env::var("HOME").ok().map(|h| {
+            PathBuf::from(h)
+                .join("Library")
+                .join("Logs")
+                .join("PhotoSync")
+        })
+    } else {
+        std::env::var("XDG_STATE_HOME")
+            .ok()
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var("HOME")
+                    .ok()
+                    .map(|h| PathBuf::from(h).join(".local").join("state"))
+            })
+            .map(|b| b.join("PhotoSync"))
+    };
+    base.unwrap_or_else(|| std::env::temp_dir())
+        .join("fileserver.log")
+}
+
 fn config_path() -> Option<PathBuf> {
     let base = if cfg!(target_os = "macos") {
         std::env::var("HOME")
@@ -275,10 +298,31 @@ fn cmd_start(ctx: &Ctx, port: u16, dest: &str, cert_dir: &str) -> Result<(), Str
     if !cert_path.join("server.pem").exists() {
         cmd.arg("--http");
     }
-    cmd.env("RUST_LOG", "warn")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+    let lp = log_path();
+    if let Some(dir) = lp.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let logf = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&lp)
+        .ok();
+    cmd.env("RUST_LOG", "info");
+    cmd.stdin(Stdio::null());
+    match logf {
+        Some(f) => {
+            let f2 = f.try_clone().ok();
+            cmd.stdout(Stdio::from(f));
+            if let Some(f2) = f2 {
+                cmd.stderr(Stdio::from(f2));
+            } else {
+                cmd.stderr(Stdio::null());
+            }
+        }
+        None => {
+            cmd.stdout(Stdio::null()).stderr(Stdio::null());
+        }
+    }
     let child = cmd
         .spawn()
         .map_err(|e| format!("spawn {}: {}", bin.display(), e))?;
@@ -307,6 +351,16 @@ fn cmd_start(ctx: &Ctx, port: u16, dest: &str, cert_dir: &str) -> Result<(), Str
 
 fn stop_locked(ctx: &Ctx) {
     if let Some(mut c) = ctx.child.lock().unwrap().take() {
+        // Ask politely first (SIGTERM) so a file being finalized can complete, then force-kill.
+        let pid = c.id().to_string();
+        let _ = Command::new("kill").args(["-TERM", &pid]).status();
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(2500) {
+            if let Ok(Some(_)) = c.try_wait() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
         let _ = c.kill();
         let _ = c.wait();
     }
@@ -518,6 +572,27 @@ fn handle_ipc(ctx: &Ctx, body: &str) -> (String, String) {
         "copy" => {
             cmd_copy(v["text"].as_str().unwrap_or(""));
             serde_json::json!({"ok": true})
+        }
+        "show_logs" => {
+            let lp = log_path();
+            let content = std::fs::read_to_string(&lp).unwrap_or_default();
+            let tail: String = content
+                .lines()
+                .rev()
+                .take(300)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect::<Vec<_>>()
+                .join("\n");
+            serde_json::json!({"ok": true, "path": lp.to_string_lossy(), "log": tail})
+        }
+        "open_logs_folder" => {
+            let lp = log_path();
+            if let Some(dir) = lp.parent() {
+                let _ = Command::new("open").arg(dir).spawn();
+            }
+            serde_json::json!({"ok": true, "path": lp.to_string_lossy()})
         }
         "open_url" => {
             cmd_open_url(v["url"].as_str().unwrap_or(""));

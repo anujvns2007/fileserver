@@ -459,6 +459,7 @@
         <h2>About</h2>
         <div class="meta">Photo Sync Desktop <span id="verText"></span> · server binary ships next to this app · files are stored under <code>&lt;folder&gt;/devices/&lt;account&gt;/files/</code> and deduplicated by SHA-256. Same photo uploaded from another device is reported under Duplicates instead of copied again.</div>
         <div class="meta" style="margin-top:8px">Shortcuts: <span class="kbd">⌘1</span>–<span class="kbd">⌘5</span> switch views · <span class="kbd">⌘F</span> search files · <span class="kbd">Esc</span> close viewer</div>
+        <div class="row" style="margin-top:10px"><button class="btn sm" id="showLogsBtn">Server logs…</button><span class="meta" id="logsMsg"></span></div>
       </div>
     </section>
   </main>
@@ -522,6 +523,8 @@
       if (cmd === "search_model_download" || cmd === "search_model_remove" || cmd === "search_reindex") return { ok: true };
       if (cmd === "choose_models_folder") return { ok: true, path: "/Users/preview/models" };
       if (cmd === "copy" || cmd === "open_url") return { ok: true };
+      if (cmd === "show_logs") return { ok: true, path: "/Users/preview/Library/Logs/PhotoSync/fileserver.log", log: "[preview] server log tail\nsearch: ready\nfileserver listening on 443" };
+      if (cmd === "open_logs_folder") return { ok: true };
       return { ok: false, error: "preview" };
     };
     window.ipc = { postMessage: (raw) => { const m = JSON.parse(raw); setTimeout(() => window.__ipcResult(m.id, fx(m.cmd, m)), 5); } };
@@ -972,6 +975,18 @@
   $("portInput").addEventListener("input", dirtyCheck);
   $("certDirInput").addEventListener("input", dirtyCheck);
   $("autostartChk").addEventListener("change", dirtyCheck);
+  $("showLogsBtn").onclick = async () => {
+    const r = await ipc({ cmd: "show_logs" });
+    if (!r || !r.ok) { $("logsMsg").textContent = "No log available"; return; }
+    $("logsMsg").textContent = r.path;
+    // Show tail in a simple modal overlay using the viewer body
+    $("vName").textContent = "Server log";
+    $("vMeta").textContent = r.path || "";
+    $("overlay").classList.remove("vimg");
+    $("overlay").classList.add("on");
+    $("vBody").innerHTML = `<pre style="white-space:pre-wrap;padding:14px;overflow:auto;height:100%;width:100%;margin:0;font:12px/1.5 ui-monospace,Menlo,monospace">${esc(r.log || "(empty)")}</pre>`;
+    $("vFoot").innerHTML = "";
+  };
   $("renewCertBtn").onclick = async () => {
     const b = $("renewCertBtn"); b.disabled = true; $("renewMsg").textContent = "Renewing…";
     const r = await ipc({ cmd: "renew_cert" });
