@@ -1863,7 +1863,7 @@
       if (seq !== mSearchSeq) return;
       const j = await r.json();
       if (!j.ok) throw new Error(j.error || "search failed");
-      if (j.mode === "disabled") { mSearchResults = null; $("mSearchHint").textContent = "Search is disabled on the computer."; refreshFiles(); return; }
+      if (j.mode === "disabled") { mSearchResults = null; mSearchMode = ""; mSearchMissing = []; $("mSearchHint").textContent = "Search is disabled on the computer."; return; }
       mSearchResults = j.results || [];
       mSearchMode = j.mode || "";
       mSearchMissing = j.models_missing || [];

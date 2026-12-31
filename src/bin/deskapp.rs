@@ -571,7 +571,23 @@ fn handle_ipc(ctx: &Ctx, body: &str) -> (String, String) {
                     }
                 })
                 .collect();
-            let path = format!("/api/search?q={}&all=1&kind={}&limit=50", enc, kind);
+            let device = v["device"].as_str().unwrap_or("");
+            let scope = if device.is_empty() {
+                "all=1".to_string()
+            } else {
+                let denc: String = device
+                    .bytes()
+                    .map(|b| {
+                        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+                            (b as char).to_string()
+                        } else {
+                            format!("%{:02X}", b)
+                        }
+                    })
+                    .collect();
+                format!("device={denc}")
+            };
+            let path = format!("/api/search?q={}&{}&kind={}&limit=50", enc, scope, kind);
             let body = http_get(ctx, &path);
             serde_json::from_str(&body).unwrap_or_else(
                 |_| serde_json::json!({"ok": false, "mode": "error", "results": []}),

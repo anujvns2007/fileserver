@@ -758,7 +758,7 @@
       if (f) openViewer(f);
     });
   }
-  $("accountSelect").onchange = () => { accountFilter = $("accountSelect").value; renderFiles(); };
+  $("accountSelect").onchange = () => { accountFilter = $("accountSelect").value; if (searchIsOn()) emitSearch(); else renderFiles(); };
   function searchIsOn() { return ($("fileSearch").value || "").trim().length > 0; }
   function emitSearch() {
     const q = ($("fileSearch").value || "").trim();
@@ -766,7 +766,7 @@
     if (!q) { searchResults = null; searchMode = ""; searchMissing = []; $("searchHint").textContent = ""; renderFiles(); return; }
     if (!state.running) { $("searchHint").textContent = "Start the server to search"; return; }
     $("searchHint").textContent = "Searching…";
-    ipc({ cmd: "search", q, kind: kindFilter }).then((res) => {
+    ipc({ cmd: "search", q, kind: kindFilter, device: accountFilter === "all" ? "" : accountFilter }).then((res) => {
       if (seq !== searchSeq) return;   // a newer query won
       if (!res || res.ok === false) { $("searchHint").textContent = (res && res.error) || "Search failed"; return; }
       if (res.mode === "disabled") { $("searchHint").textContent = "Search is disabled"; return; }

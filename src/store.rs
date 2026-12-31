@@ -917,6 +917,12 @@ impl Store {
 
     /// Restore a bin item back to its account folder. Returns Some(slug) on success.
     pub fn restore_bin(&self, id: &str) -> Option<String> {
+        self.restore_bin_entry(id)
+            .map(|(slug, _hash, _stored)| slug)
+    }
+
+    /// Restore a bin item; returns the restored (slug, hash, stored_as).
+    pub fn restore_bin_entry(&self, id: &str) -> Option<(String, String, String)> {
         self.purge_expired();
         let mut bin = self.bin.lock().unwrap();
         let pos = bin.iter().position(|r| r.id == id)?;
@@ -949,9 +955,14 @@ impl Store {
             duplicate_of: None,
             duplicate_owner: None,
         };
+        let restored = (
+            rec.device.clone(),
+            rec.hash.clone(),
+            entry.stored_as.clone(),
+        );
         self.add_to_index(&rec.device, &entry);
         self.save_bin_locked(&bin);
-        Some(rec.device)
+        Some(restored)
     }
 
     /// Delete a bin item permanently right now.

@@ -1089,12 +1089,10 @@ async fn bin_list_handler(req: &mut Request, depot: &mut Depot, res: &mut Respon
 async fn bin_restore_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let id = req.param::<String>("id").unwrap_or_default();
     let st = state(depot);
-    match st.store().restore_bin(&id) {
-        Some(slug) => {
+    match st.store().restore_bin_entry(&id) {
+        Some((slug, hash, stored_as)) => {
             if let Some(e) = &st.search {
-                for entry in st.store().list(&slug) {
-                    e.enqueue(&slug, &entry.stored_as, &entry.hash);
-                }
+                e.enqueue(&slug, &stored_as, &hash);
             }
             json_resp(res, StatusCode::OK, json!({"ok": true, "device": slug}))
         }
@@ -1623,19 +1621,57 @@ fn search_filters(
 #[handler]
 async fn search_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let st = state(depot);
-    let Some(engine) = &st.search else {
-        return json_resp(
-            res,
-            StatusCode::OK,
-            json!({"ok": true, "mode": "disabled", "results": [], "models_missing": ["embed", "rerank", "asr"]}),
-        );
-    };
     let q = req
         .uri()
         .query()
         .map(urllib::parse_query)
         .unwrap_or_default();
     let query = q.get("q").cloned().unwrap_or_default();
+    let Some(engine) = &st.search else {
+        // --no-search: still answer with filename matches from the store.
+        let limit = q
+            .get("limit")
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(30)
+            .clamp(1, 50);
+        let filters = match search_filters(req, st, false) {
+            Ok(f) => f,
+            Err((code, msg)) => return json_resp(res, code, json!({"ok": false, "error": msg})),
+        };
+        let visible = crate::search::visible_hashes(st.store());
+        let titles = crate::search::visible_titles(st.store());
+        let hits =
+            crate::search::rank::filename_only(query.trim(), &visible, &titles, &filters, limit);
+        let mut by_hash: std::collections::HashMap<String, Value> =
+            std::collections::HashMap::new();
+        for rec in st.store().devices_snapshot() {
+            for e in st.store().list(&rec.slug) {
+                by_hash.entry(e.hash.clone()).or_insert_with(|| json!({
+                    "name": e.name, "stored_as": e.stored_as, "device": rec.slug, "category": e.category,
+                    "mime": e.mime, "size": e.size, "received": e.received,
+                }));
+            }
+        }
+        let results: Vec<Value> = hits
+            .into_iter()
+            .map(|h| {
+                let mut r = by_hash
+                    .get(&h.hash)
+                    .cloned()
+                    .unwrap_or_else(|| json!({"name": h.title}));
+                r["score"] = json!(h.score);
+                r["snippet"] = json!(h.snippet);
+                r["badges"] = json!(h.badges);
+                r["chunk_ts"] = Value::Null;
+                r
+            })
+            .collect();
+        return json_resp(
+            res,
+            StatusCode::OK,
+            json!({"ok": true, "mode": "filename", "results": results, "models_missing": ["embed", "rerank", "asr"], "query": query.trim()}),
+        );
+    };
     let limit = q
         .get("limit")
         .and_then(|v| v.parse::<usize>().ok())
