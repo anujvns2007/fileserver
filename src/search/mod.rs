@@ -1,6 +1,7 @@
 //! Local AI search: model folder management, index, extraction, embedding,
 //! transcription and hybrid ranking.
 
+pub mod index;
 pub mod models;
 
 use std::path::PathBuf;
@@ -45,7 +46,7 @@ pub struct Chunk {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ts: Option<[f32; 2]>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "opt_f32_base64")]
     pub vec: Option<Vec<f32>>,
 }
 
@@ -72,4 +73,38 @@ pub struct SearchHit {
     pub chunk_ts: Option<[f32; 2]>,
     pub badges: Vec<String>,
     pub score: f32,
+}
+
+/// Vectors are stored as base64 of little-endian f32 bytes (compact index file).
+mod opt_f32_base64 {
+    use base64::Engine;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(v: &Option<Vec<f32>>, s: S) -> Result<S::Ok, S::Error> {
+        match v {
+            None => s.serialize_none(),
+            Some(xs) => {
+                let mut bytes = Vec::with_capacity(xs.len() * 4);
+                for x in xs {
+                    bytes.extend_from_slice(&x.to_le_bytes());
+                }
+                s.serialize_str(&base64::engine::general_purpose::STANDARD.encode(bytes))
+            }
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<f32>>, D::Error> {
+        let Some(s) = Option::<String>::deserialize(d)? else {
+            return Ok(None);
+        };
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(s.as_bytes())
+            .map_err(serde::de::Error::custom)?;
+        if bytes.len() % 4 != 0 {
+            return Err(serde::de::Error::custom("vector length not a multiple of 4"));
+        }
+        Ok(Some(
+            bytes.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect(),
+        ))
+    }
 }
