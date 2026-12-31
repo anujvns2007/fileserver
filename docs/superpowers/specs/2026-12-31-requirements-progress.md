@@ -78,7 +78,9 @@ Linux AppImage script). Native CLI `fsclient` negotiates QUIC → gRPC → HTTP.
 | 37 | Voice search via browser microphone (WebAudio → 16 kHz WAV → `/api/search/voice`) on phone and desktop | done | `assets/index.html` `#mMicBtn`, `desktop/index.html` `#micBtn`; `POST /api/search/voice`; desktop WKWebView mic capture unverified on macOS |
 | 38 | Models are a folder, not bundled: on-demand download (sha256 pinned), external `--models-dir`, `sources.json` mirror base, removable only in the app-owned default folder | done | `src/search/models.rs`; Settings → Search & AI card; degraded filename search when models missing |
 | 39 | Background worker indexes new uploads and backfills existing files; append-only `<dest>/search/index.jsonl`; two-stage extract→embed so partial work is kept | done | `SearchEngine::process/backfill`; worker test with empty models dir |
-| 40 | Search API + CLI flags `--models-dir`, `--no-search`; kinds photos/videos/documents/audio; bin-excluded results | done | `/api/search*` routes in `http_api.rs`; `tests/search_api.rs` (6 tests) |
+| 40 | Search API + CLI flags `--models-dir`, `--no-search`; kinds photos/videos/documents/audio; bin-excluded results | done | `/api/search*` routes in `http_api.rs`; `tests/search_api.rs` (11 tests) |
+| 41 | Privacy / index control: per-file Forget (`POST /api/search/forget`, desktop search-row button) and global indexing toggle (`GET/POST /api/search/settings`, persisted to `<dest>/search/settings.json`) | done | `SearchIndex::remove`; `SearchEngine::forget/set_indexing_enabled/load_settings`; `desktop/index.html`; unit test `indexing_toggle_and_forget`; integration test `settings_mirror_and_forget_endpoints` |
+| 42 | Model management polish: download Cancel button (keeps `.part`, next download resumes), error/resumed hints, `sources.json` mirror field in Settings | done | `models::download` cancel predicate; `POST /api/search/models/{id}/cancel`; `SearchEngine::mirror_url/set_mirror_url`; `desktop/index.html` Search & AI card |
 
 ## Known limits / open items
 - No real authentication (by design); admin endpoints localhost-only.

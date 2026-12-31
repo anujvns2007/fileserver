@@ -302,6 +302,14 @@ pub struct SearchEngine {
     pub max_image_bytes: u64,
     /// Live voice-stream sessions (id -> handle to a TinyASR streaming thread).
     voice_streams: Mutex<HashMap<String, asr::StreamHandle>>,
+    /// Global switch: when false new uploads are not indexed (filename search still works).
+    indexing_enabled: std::sync::atomic::AtomicBool,
+    /// Downloads the user asked to cancel.
+    cancel_downloads: Mutex<HashSet<String>>,
+    /// Last download error per model id (shown in Settings).
+    download_errors: Mutex<HashMap<String, String>>,
+    /// Model ids whose current download resumed from a partial file (UI hint).
+    download_resumed: Mutex<HashSet<String>>,
 }
 
 fn slot_ready<T>(slot: &ModelSlot<T>) -> bool {
@@ -330,7 +338,12 @@ impl SearchEngine {
             store,
             max_image_bytes: 40 * 1024 * 1024,
             voice_streams: Mutex::new(HashMap::new()),
+            indexing_enabled: std::sync::atomic::AtomicBool::new(true),
+            cancel_downloads: Mutex::new(HashSet::new()),
+            download_errors: Mutex::new(HashMap::new()),
+            download_resumed: Mutex::new(HashSet::new()),
         });
+        engine.load_settings();
         // Worker thread: blocking CPU work, one job at a time.
         let worker = Arc::clone(&engine);
         std::thread::Builder::new()
@@ -390,6 +403,9 @@ impl SearchEngine {
     }
 
     pub fn enqueue_job(&self, job: Job) {
+        if !self.indexing_enabled() {
+            return;
+        }
         {
             let mut inflight = self.in_flight.lock().unwrap();
             if !inflight.insert(job.hash.clone()) {
@@ -812,7 +828,7 @@ impl SearchEngine {
                 serde_json::json!({
                     "name": name, "stored_as": stored_as, "device": device, "category": category, "mime": mime,
                     "size": size, "received": received, "score": r.score, "snippet": r.snippet,
-                    "badges": r.badges, "chunk_ts": r.chunk_ts,
+                    "badges": r.badges, "chunk_ts": r.chunk_ts, "hash": r.hash,
                 })
             })
             .collect();
@@ -1027,6 +1043,91 @@ impl SearchEngine {
         Ok(res)
     }
 
+    // ---------- indexing toggle ----------
+    fn settings_path(&self) -> PathBuf {
+        self.cfg.dest.join("search").join("settings.json")
+    }
+
+    pub fn indexing_enabled(&self) -> bool {
+        self.indexing_enabled.load(Ordering::SeqCst)
+    }
+
+    /// Load the persisted indexing toggle at startup (absent file = enabled).
+    pub fn load_settings(&self) {
+        if let Ok(text) = std::fs::read_to_string(self.settings_path()) {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+                if let Some(on) = v.get("indexing_enabled").and_then(|x| x.as_bool()) {
+                    self.indexing_enabled.store(on, Ordering::SeqCst);
+                }
+            }
+        }
+    }
+
+    pub fn set_indexing_enabled(&self, on: bool) -> Result<(), String> {
+        self.indexing_enabled.store(on, Ordering::SeqCst);
+        let path = self.settings_path();
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let body = serde_json::json!({"indexing_enabled": on}).to_string();
+        std::fs::write(&path, body).map_err(|e| e.to_string())?;
+        if on {
+            self.backfill();
+        }
+        Ok(())
+    }
+
+    /// Current Hugging Face mirror override from `<models_dir>/sources.json`, if any.
+    pub fn mirror_url(&self) -> Option<String> {
+        let text = std::fs::read_to_string(self.cfg.models_dir.join("sources.json")).ok()?;
+        let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+        v.get("hf_base_url").and_then(|u| u.as_str()).map(str::to_string)
+    }
+
+    /// Set or clear the mirror override (keeps any other keys in sources.json).
+    pub fn set_mirror_url(&self, url: Option<&str>) -> Result<(), String> {
+        let path = self.cfg.models_dir.join("sources.json");
+        let mut v: serde_json::Value = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_else(|| serde_json::json!({}));
+        let obj = v.as_object_mut().ok_or_else(|| "sources.json is not an object".to_string())?;
+        match url.map(str::trim).filter(|u| !u.is_empty()) {
+            Some(u) if u.starts_with("http://") || u.starts_with("https://") => {
+                obj.insert("hf_base_url".into(), serde_json::json!(u));
+            }
+            Some(_) => return Err("mirror URL must start with http:// or https://".into()),
+            None => {
+                obj.remove("hf_base_url");
+            }
+        }
+        std::fs::create_dir_all(&self.cfg.models_dir).map_err(|e| e.to_string())?;
+        std::fs::write(&path, v.to_string()).map_err(|e| e.to_string())
+    }
+
+    /// Drop one file's index record (privacy: "forget this file"). Vectors and
+    /// extracted text for the hash are removed; a later reindex/backfill re-adds it.
+    pub fn forget(&self, hash: &str) -> bool {
+        self.index.lock().unwrap().remove(hash).unwrap_or(false)
+    }
+
+    // ---------- model download cancel / errors ----------
+    pub fn cancel_download(&self, id: &str) -> bool {
+        if !self.downloading.lock().unwrap().contains(id) {
+            return false;
+        }
+        self.cancel_downloads.lock().unwrap().insert(id.to_string());
+        true
+    }
+
+    pub fn download_error(&self, id: &str) -> Option<String> {
+        self.download_errors.lock().unwrap().get(id).cloned()
+    }
+
+    pub fn download_resumed_flag(&self, id: &str) -> bool {
+        self.download_resumed.lock().unwrap().contains(id)
+    }
+
     pub fn status(&self) -> serde_json::Value {
         let (indexed, skipped, failed) = self.index.lock().unwrap().stats();
         let downloading: Vec<String> = self.downloading.lock().unwrap().iter().cloned().collect();
@@ -1049,6 +1150,7 @@ impl SearchEngine {
             "embed_backend": if gguf { "llama.cpp" } else { "onnx" },
             "indexed": indexed, "skipped": skipped, "failed": failed,
             "pending": self.pending.load(Ordering::SeqCst), "dim": embed::DIM,
+            "indexing_enabled": self.indexing_enabled(),
         })
     }
 
@@ -1075,6 +1177,8 @@ impl SearchEngine {
                 let bytes: u64 = m.files.iter().map(|f| f.size).sum();
                 serde_json::json!({
                     "id": m.id, "label": m.label, "license": m.license, "bytes": bytes, "state": state, "files": m.files.len(),
+                    "error": self.download_error(m.id),
+                    "resumed": self.download_resumed_flag(m.id),
                 })
             })
             .collect()
@@ -1094,6 +1198,8 @@ impl SearchEngine {
             return Ok(());
         }
         self.downloading.lock().unwrap().insert(id.to_string());
+        self.cancel_downloads.lock().unwrap().remove(id);
+        self.download_errors.lock().unwrap().remove(id);
         let base = models::sources_base(&self.cfg.models_dir);
         let dir = self.cfg.models_dir.clone();
         let engine = Arc::clone(self);
@@ -1102,13 +1208,36 @@ impl SearchEngine {
         tokio::spawn(async move {
             let progress = Arc::clone(&prog);
             let id_p = id_owned.clone();
+            let res_engine = Arc::clone(&engine);
+            let id_res = id_owned.clone();
+            // A leftover .part means this run may resume from an earlier attempt.
+            let has_part = models::spec(&id_owned).map(|s| {
+                let mdir = models::model_dir(&dir, &id_owned);
+                s.files.iter().any(|f| mdir.join(format!("{}.part", f.local)).exists())
+            }).unwrap_or(false);
             let result = models::download(&base, &dir, spec, move |_i, done, total| {
                 progress.lock().unwrap().insert(id_p.clone(), (done, total));
-            })
+            }, || res_engine.cancel_downloads.lock().unwrap().contains(&id_res))
             .await;
+            let cancelled = engine.cancel_downloads.lock().unwrap().contains(&id_owned);
+            engine.cancel_downloads.lock().unwrap().remove(&id_owned);
             match result {
-                Ok(()) => tracing::info!("search: model {id_owned} downloaded"),
-                Err(e) => tracing::warn!("search: model {id_owned} download failed: {e}"),
+                Ok(()) => {
+                    tracing::info!("search: model {id_owned} downloaded");
+                    engine.download_errors.lock().unwrap().remove(&id_owned);
+                    if has_part {
+                        engine.download_resumed.lock().unwrap().insert(id_owned.clone());
+                    } else {
+                        engine.download_resumed.lock().unwrap().remove(&id_owned);
+                    }
+                }
+                Err(_) if cancelled => {
+                    tracing::info!("search: model {id_owned} download cancelled");
+                }
+                Err(e) => {
+                    tracing::warn!("search: model {id_owned} download failed: {e}");
+                    engine.download_errors.lock().unwrap().insert(id_owned.clone(), e.to_string());
+                }
             }
             engine.downloading.lock().unwrap().remove(&id_owned);
             prog.lock().unwrap().remove(&id_owned);
@@ -1411,6 +1540,63 @@ mod engine_tests {
             st.get("models_dir").is_none(),
             "public status must not expose host paths"
         );
+    }
+
+    /// Indexing toggle gates enqueue, persists to settings.json, and backfills on re-enable;
+    /// forget removes one hash from search results.
+    #[test]
+    fn indexing_toggle_and_forget() {
+        let d = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::store::Store::open(d.path().join("dest")).unwrap());
+        let login = store.register("bob", "pass").unwrap();
+        let tmp = store.temp_path();
+        std::fs::write(&tmp, b"hello quokka note").unwrap();
+        let h = crate::store::sha256_hex(b"hello quokka note");
+        let rr = store
+            .record(&login.slug, &tmp, h.clone(), "note.txt", "file", "x", 18, "text/plain")
+            .unwrap();
+        let cfg = SearchConfig {
+            dest: d.path().join("dest"),
+            models_dir: d.path().join("models"),
+            owned_models_dir: false,
+        };
+        let engine = SearchEngine::new(cfg.clone(), Arc::clone(&store));
+        // Turn indexing off before enqueueing: nothing is queued.
+        engine.set_indexing_enabled(false).unwrap();
+        engine.enqueue(&login.slug, &rr.stored_as, &rr.hash);
+        assert!(!engine.index.lock().unwrap().last_by_hash().contains_key(&h));
+        assert_eq!(engine.status()["indexing_enabled"], false);
+        // Re-enable: backfill re-queues and indexes.
+        engine.set_indexing_enabled(true).unwrap();
+        let mut ok = false;
+        for _ in 0..100 {
+            if engine
+                .index
+                .lock()
+                .unwrap()
+                .last_by_hash()
+                .get(&h)
+                .map(|r| r.status == "indexed")
+                .unwrap_or(false)
+            {
+                ok = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(ok, "backfill did not index after re-enable");
+        let filters = rank::Filters {
+            visible: visible_hashes(&store),
+            ..Default::default()
+        };
+        assert_eq!(engine.search("quokka", filters.clone(), 10)["results"].as_array().unwrap().len(), 1);
+        assert!(engine.forget(&h));
+        assert!(!engine.forget(&h));
+        assert_eq!(engine.search("quokka", filters, 10)["results"].as_array().unwrap().len(), 0);
+        // Settings persist across engine construction.
+        engine.set_indexing_enabled(false).unwrap();
+        let engine2 = SearchEngine::new(cfg, Arc::clone(&store));
+        assert!(!engine2.indexing_enabled());
     }
 }
 

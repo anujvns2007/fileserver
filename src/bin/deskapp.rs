@@ -719,6 +719,10 @@ fn handle_ipc(ctx: &Ctx, body: &str) -> (String, String) {
             serde_json::from_str(&body)
                 .unwrap_or_else(|_| serde_json::json!({"ok": false, "models": []}))
         }
+        "search_settings_get" => {
+            let body = http_get(ctx, "/api/search/settings");
+            serde_json::from_str(&body).unwrap_or_else(|_| serde_json::json!({"ok": false}))
+        }
         "search_status" => {
             let body = http_get(ctx, "/api/search/status");
             serde_json::from_str(&body).unwrap_or_else(|_| serde_json::json!({"ok": false}))
@@ -830,6 +834,49 @@ fn handle_ipc(ctx: &Ctx, body: &str) -> (String, String) {
                 .unwrap_or_default();
             serde_json::from_str(&body)
                 .unwrap_or_else(|_| serde_json::json!({"ok": false, "error": "remove failed"}))
+        }
+        "search_model_cancel" => {
+            let id = v["id"].as_str().unwrap_or("");
+            let out = Command::new("curl")
+                .args([
+                    "-s", "-m", "15", "-X", "POST",
+                    &format!("http://127.0.0.1:44790/api/search/models/{}/cancel", id),
+                ])
+                .output();
+            let body = out.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+            serde_json::from_str(&body).unwrap_or_else(|_| serde_json::json!({"ok": false}))
+        }
+        "search_forget" => {
+            let hash = v["hash"].as_str().unwrap_or("");
+            let tmp = std::env::temp_dir().join(format!("ps-forget-{}.json", uuid_like()));
+            let _ = std::fs::write(&tmp, serde_json::json!({"hash": hash}).to_string());
+            let out = Command::new("curl")
+                .args([
+                    "-s", "-m", "15", "-X", "POST",
+                    "-H", "content-type: application/json",
+                    "--data-binary", &format!("@{}", tmp.display()),
+                    "http://127.0.0.1:44790/api/search/forget",
+                ])
+                .output();
+            let _ = std::fs::remove_file(&tmp);
+            let body = out.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+            serde_json::from_str(&body).unwrap_or_else(|_| serde_json::json!({"ok": false}))
+        }
+        "search_settings" => {
+            let enabled = v["indexing_enabled"].as_bool().unwrap_or(true);
+            let tmp = std::env::temp_dir().join(format!("ps-settings-{}.json", uuid_like()));
+            let _ = std::fs::write(&tmp, serde_json::json!({"indexing_enabled": enabled}).to_string());
+            let out = Command::new("curl")
+                .args([
+                    "-s", "-m", "15", "-X", "POST",
+                    "-H", "content-type: application/json",
+                    "--data-binary", &format!("@{}", tmp.display()),
+                    "http://127.0.0.1:44790/api/search/settings",
+                ])
+                .output();
+            let _ = std::fs::remove_file(&tmp);
+            let body = out.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+            serde_json::from_str(&body).unwrap_or_else(|_| serde_json::json!({"ok": false}))
         }
         "search_reindex" => {
             let out = Command::new("curl")

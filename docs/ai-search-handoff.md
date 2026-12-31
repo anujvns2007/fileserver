@@ -1,7 +1,7 @@
 # AI Search — handoff / remaining work
 
-Status as of 2026-12-31 (after the llama.cpp GGUF backend + desktop mic/download
-fixes). The AI search feature is **implemented and verified end-to-end** with the
+Status as of 2026-12-31 (after the llama.cpp GGUF backend, desktop mic/download
+fixes, voice-stream flicker fix and the open-items pass below). The AI search feature is **implemented and verified end-to-end** with the
 real models (ONNX and llama.cpp GGUF backends). What follows is what remains.
 
 ## Done since the first handoff (do not redo)
@@ -30,18 +30,25 @@ real models (ONNX and llama.cpp GGUF backends). What follows is what remains.
 - Resumable downloads (HTTP Range, streamed prefix hash), atomic gunzip, per-file
   budgets (images > 40 MB skipped, audio/video capped at 4 h).
 
+## Done in the latest pass (open items closed)
+- **Privacy / index control**: `POST /api/search/forget` (loopback, removes one hash
+  from `search/index.jsonl` by rewriting the compacted file) + a per-row **Forget**
+  button on desktop search results; global **indexing toggle**
+  (`GET/POST /api/search/settings`, persisted to `<dest>/search/settings.json`,
+  loaded at engine start, gates `enqueue_job`, re-enabling triggers backfill).
+- **Model management polish**: download **Cancel** (`POST /api/search/models/{id}/cancel`;
+  keeps `.part` so the next attempt resumes via HTTP Range), per-model error text and
+  "resumed" hint in the Settings card (offline/network errors suggest the mirror),
+  and a **Download mirror** field in Settings backed by `sources.json`'s `hf_base_url`.
+- **Voice transcript flicker fixed**: live words render in a dedicated line
+  (`#voiceLive` desktop / `#mVoiceLive` phone); the search box is set only on the
+  final transcript.
+- Desktop app bundle rebuilt from `main` with all of the above.
+
 ## Remaining work
-### Privacy / index control (not built)
-- `POST /api/search/forget` (loopback or owner-scoped): remove one hash from
-  `search/index.jsonl` (rewrite compacted file) and expose it per file in desktop.
-- Global "disable indexing" setting (skip `enqueue`, keep lexical filename search).
-### Model management polish
-- Download cancel button (no cancel once started); optionally surface a distinct
-  "resuming…" progress state.
-- `sources.json` mirror field + offline error copy in the Settings model card.
-### Smaller items
-- Requirements record rows 36–40: keep the verification notes current (done as of
-  this session; see `docs/superpowers/specs/2026-12-31-requirements-progress.md`).
-- Desktop app bundle (`scripts/build-dmg.sh`) must be rebuilt and released from
-  the current `main` so users get the mic/download fixes (needs cmake + network
-  for the `llama-cpp-2` git dependency).
+- Desktop microphone capture inside WKWebView on macOS should be re-verified by
+  hand with a real macOS app launch (the loopback secure-context page and wry
+  permission handler are in place; headless checks show `isSecureContext` and
+  `navigator.mediaDevices` present).
+- Optional: expose `hf_base_url` also as a CLI flag/env var; currently Settings or
+  hand-editing `<models-dir>/sources.json` is the interface.

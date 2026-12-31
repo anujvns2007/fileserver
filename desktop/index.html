@@ -477,8 +477,16 @@
           <button class="btn sm" id="chooseModelsBtn">Change folder…</button>
         </div>
         <div class="row" style="margin-top:8px">
+          <label class="meta"><input type="checkbox" id="indexingToggle"> Index uploaded files automatically</label>
+        </div>
+        <div class="row" style="margin-top:8px">
           <span class="meta" id="searchIndexLine">—</span>
           <button class="btn sm" id="reindexBtn">Rebuild index</button>
+        </div>
+        <div class="row" style="margin-top:8px">
+          <label class="meta">Download mirror</label>
+          <input type="url" id="mirrorUrl" class="grow" placeholder="https://huggingface.co (default)">
+          <button class="btn sm" id="mirrorSaveBtn">Save</button>
         </div>
         <div class="meta" id="searchRuntimeLine" style="margin-top:6px"></div>
       </div>
@@ -550,7 +558,8 @@
         return { ok: true, mode: "hybrid", results: hits, models_missing: ["rerank", "asr"], query: msg.q };
       }
       if (cmd === "search_voice") return { ok: true, transcript: "beach sunset", mode: "hybrid", results: [], models_missing: ["asr"] };
-      if (cmd === "search_model_download" || cmd === "search_model_remove" || cmd === "search_reindex") return { ok: true };
+      if (cmd === "search_model_download" || cmd === "search_model_remove" || cmd === "search_reindex" || cmd === "search_model_cancel" || cmd === "search_forget" || cmd === "search_settings") return { ok: true };
+      if (cmd === "search_settings_get") return { ok: true, indexing_enabled: true, hf_base_url: null };
       if (cmd === "choose_models_folder") return { ok: true, path: "/Users/preview/models" };
       if (cmd === "copy" || cmd === "open_url") return { ok: true };
       if (cmd === "show_logs") return { ok: true, path: "/Users/preview/Library/Logs/PhotoSync/fileserver.log", log: "[preview] server log tail\nsearch: ready\nfileserver listening on 443" };
@@ -688,7 +697,7 @@
       const thumb = isImg(r.name) ? `<img src="${state.localUrl}/api/download/${encodeURIComponent(r.stored_as)}?device=${encodeURIComponent(r.device)}" alt="" loading="lazy">` : (isVid(r.name) ? "▶" : "▤");
       const badges = (r.badges || []).map((b) => `<span class="badge">${esc(b)}</span>`).join("");
       const ts = r.chunk_ts ? `<span class="meta"> · spoken ${fmtClock(r.chunk_ts[0])}–${fmtClock(r.chunk_ts[1])}</span>` : "";
-      return `<tr style="cursor:pointer" data-open="${esc(k)}"><td></td><td><div class="thumb">${thumb}</div></td><td><div class="nm">${esc(r.name)}${badges}</div><div class="snippet">${esc(r.snippet || "")}${ts}</div></td><td><span class="pill">${esc(r.device)}</span></td><td>${fmtSize(r.size)}</td><td class="meta">${esc(r.received || "")}</td><td></td></tr>`;
+      return `<tr style="cursor:pointer" data-open="${esc(k)}"><td></td><td><div class="thumb">${thumb}</div></td><td><div class="nm">${esc(r.name)}${badges}</div><div class="snippet">${esc(r.snippet || "")}${ts}</div></td><td><span class="pill">${esc(r.device)}</span></td><td>${fmtSize(r.size)}</td><td class="meta">${esc(r.received || "")}</td><td>${r.hash ? `<button class="btn sm" data-forget="${esc(r.hash)}" title="Remove this file from the search index">Forget</button>` : ``}</td></tr>`;
     }).join("");
     $("filesEmpty").style.display = rows.length ? "none" : "";
     $("filesEmpty").textContent = rows.length ? "" : (searchMissing.length ? "No matches. Search is limited to file names until AI models are installed in Settings → Search & AI." : "No matches.");
@@ -700,7 +709,18 @@
   function renderFiles() {
     if (searchActive()) {
       const body = renderSearchRows(searchResults);
-      body.querySelectorAll("[data-open]").forEach((tr) => tr.onclick = (ev) => {
+      body.querySelectorAll("[data-open]").forEach((tr) => tr.onclick = async (ev) => {
+        if (ev.target.closest("[data-forget]")) {
+          const hash = ev.target.closest("[data-forget]").dataset.forget;
+          const r = await ipc({ cmd: "search_forget", hash });
+          if (r && r.ok) {
+            searchResults = searchResults.filter((x) => x.hash !== hash);
+            $("searchHint").textContent = searchResults.length + (searchResults.length === 1 ? " result" : " results");
+            toast("Removed from the search index — the file itself is untouched");
+            renderFiles();
+          } else toast("Could not remove from the index");
+          return;
+        }
         const [dev, stored] = tr.dataset.open.split("|");
         const f = searchResults.find((x) => x.device === dev && x.stored_as === stored) || state.files.find((x) => x.device === dev && x.stored_as === stored);
         if (f) openViewer(f);
@@ -1495,7 +1515,12 @@
       $("searchRuntimeLine").textContent = "";
       return;
     }
-    const [ml, st] = await Promise.all([ipc({ cmd: "search_models" }), ipc({ cmd: "search_status" })]);
+    const [ml, st, se] = await Promise.all([ipc({ cmd: "search_models" }), ipc({ cmd: "search_status" }), ipc({ cmd: "search_settings_get" })]);
+    const tog = $("indexingToggle");
+    if (se && se.ok) {
+      if (document.activeElement !== tog) tog.checked = se.indexing_enabled !== false;
+      if (document.activeElement !== $("mirrorUrl")) $("mirrorUrl").value = se.hf_base_url || "";
+    }
     const models = (ml && ml.models) || [];
     const owned = ml && ml.owned;
     $("modelsDirPath").textContent = (ml && ml.models_dir) || state.modelsDir || "—";
@@ -1506,8 +1531,12 @@
       const prog = m.state === "downloading" ? `<span class="meta">${fmtSize(m.progress ? m.progress.done : 0)} / ${fmtSize(m.bytes)}</span><span class="bar" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><i style="width:${pct}%"></i></span>` : "";
       const action = m.state === "ready"
         ? (owned ? `<button class="btn sm danger" data-remove="${esc(m.id)}">Remove</button>` : ``)
-        : (m.state === "downloading" ? `` : `<button class="btn sm primary" data-download="${esc(m.id)}">Download</button>`);
-      return `<div class="modelrow"><div class="grow"><div class="nm">${esc(m.label)} <span class="pill ${m.state === "ready" ? "ok" : ""}">${esc(stateLabel)}</span></div><div class="meta">${fmtSize(m.bytes)} · ${esc(m.license || "")} · ${esc(m.id)}</div></div>${prog}${action}</div>`;
+        : (m.state === "downloading"
+          ? `<button class="btn sm" data-cancel="${esc(m.id)}">Cancel</button>`
+          : `<button class="btn sm primary" data-download="${esc(m.id)}">Download</button>`);
+      const err = m.error && m.state !== "downloading" ? `<div class="meta" style="color:var(--danger,#c00)">Last attempt failed: ${esc(m.error)}${/network|connect|dns|timed out|resolve/i.test(m.error) ? " — no connection to the model host. Check your internet, or set a Download mirror below." : ""}</div>` : "";
+      const resumed = m.resumed && m.state === "ready" ? `<div class="meta">Resumed from an earlier partial download.</div>` : "";
+      return `<div class="modelrow"><div class="grow"><div class="nm">${esc(m.label)} <span class="pill ${m.state === "ready" ? "ok" : ""}">${esc(stateLabel)}</span></div><div class="meta">${fmtSize(m.bytes)} · ${esc(m.license || "")} · ${esc(m.id)}</div>${err}${resumed}</div>${prog}${action}</div>`;
     }).join("") || `<div class="meta">No model definitions available.</div>`;
     box.querySelectorAll("[data-download]").forEach((b) => b.onclick = async () => {
       const m = models.find((x) => x.id === b.dataset.download);
@@ -1524,6 +1553,12 @@
       b.disabled = true; b.textContent = "Starting…";
       const r = await ipc({ cmd: "search_model_download", id: b.dataset.download });
       if (!r || !r.ok) toast((r && r.error) || "Download failed");
+      await refreshSearchPanel();
+    });
+    box.querySelectorAll("[data-cancel]").forEach((b) => b.onclick = async () => {
+      b.disabled = true; b.textContent = "Cancelling…";
+      const r = await ipc({ cmd: "search_model_cancel", id: b.dataset.cancel });
+      if (!r || !r.ok) toast((r && r.error) || "Cancel failed");
       await refreshSearchPanel();
     });
     box.querySelectorAll("[data-remove]").forEach((b) => b.onclick = async () => {
@@ -1543,6 +1578,20 @@
   $("chooseModelsBtn").onclick = async () => {
     const r = await ipc({ cmd: "choose_models_folder" });
     if (r && r.ok) { state.modelsDir = r.path; toast("Models folder changed"); await refresh(); await refreshSearchPanel(); }
+  };
+  $("indexingToggle").onchange = async () => {
+    const on = $("indexingToggle").checked;
+    const r = await ipc({ cmd: "search_settings", indexing_enabled: on });
+    toast(r && r.ok ? (on ? "Indexing enabled" : "Indexing paused — new files won't be indexed until re-enabled") : ((r && r.error) || "Could not save setting"));
+    await refreshSearchPanel();
+  };
+  $("mirrorSaveBtn").onclick = async () => {
+    const url = $("mirrorUrl").value.trim();
+    const b = $("mirrorSaveBtn"); b.disabled = true;
+    const r = await ipc({ cmd: "search_settings", indexing_enabled: $("indexingToggle").checked, hf_base_url: url });
+    b.disabled = false;
+    toast(r && r.ok ? (url ? "Mirror saved" : "Using the default model host") : ((r && r.error) || "Could not save mirror"));
+    await refreshSearchPanel();
   };
   $("reindexBtn").onclick = async () => {
     const b = $("reindexBtn"); b.disabled = true; b.textContent = "Rebuilding…";

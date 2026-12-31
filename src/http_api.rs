@@ -146,8 +146,14 @@ pub fn router(state: AppState) -> Router {
                         .post(search_model_download_handler),
                 )
                 .push(
+                    Router::with_path("api/search/models/{id}/cancel")
+                        .post(search_model_cancel_handler),
+                )
+                .push(
                     Router::with_path("api/search/models/{id}").delete(search_model_remove_handler),
                 )
+                .push(Router::with_path("api/search/settings").get(search_settings_get_handler).post(search_settings_post_handler))
+                .push(Router::with_path("api/search/forget").post(search_forget_handler))
                 .push(Router::with_path("api/search/reindex").post(search_reindex_handler))
                 .push(
                     Router::with_path("api/admin/quota")
@@ -2266,4 +2272,69 @@ async fn search_reindex_handler(req: &mut Request, depot: &mut Depot, res: &mut 
         e.reindex();
     }
     json_resp(res, StatusCode::OK, json!({"ok": true}))
+}
+
+#[handler]
+async fn search_model_cancel_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    if !is_loopback(req) {
+        return json_resp(res, StatusCode::FORBIDDEN, json!({"ok": false, "error": "localhost only"}));
+    }
+    let st = state(depot);
+    let id = req.param::<String>("id").unwrap_or_default();
+    let Some(e) = &st.search else {
+        return json_resp(res, StatusCode::SERVICE_UNAVAILABLE, json!({"ok": false, "error": "search disabled"}));
+    };
+    json_resp(res, StatusCode::OK, json!({"ok": true, "cancelling": e.cancel_download(&id)}))
+}
+
+#[handler]
+async fn search_settings_get_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    if !is_loopback(req) {
+        return json_resp(res, StatusCode::FORBIDDEN, json!({"ok": false, "error": "localhost only"}));
+    }
+    let st = state(depot);
+    let enabled = st.search.as_ref().map(|e| e.indexing_enabled()).unwrap_or(false);
+    let mirror = st.search.as_ref().and_then(|e| e.mirror_url());
+    json_resp(res, StatusCode::OK, json!({"ok": true, "indexing_enabled": enabled, "hf_base_url": mirror, "default_hf_base_url": "https://huggingface.co"}))
+}
+
+#[handler]
+async fn search_settings_post_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    if !is_loopback(req) {
+        return json_resp(res, StatusCode::FORBIDDEN, json!({"ok": false, "error": "localhost only"}));
+    }
+    let body: Value = req.parse_json().await.unwrap_or(json!({}));
+    let Some(e) = &state(depot).search else {
+        return json_resp(res, StatusCode::SERVICE_UNAVAILABLE, json!({"ok": false, "error": "search disabled"}));
+    };
+    if let Some(on) = body.get("indexing_enabled").and_then(|v| v.as_bool()) {
+        if let Err(msg) = e.set_indexing_enabled(on) {
+            return json_resp(res, StatusCode::INTERNAL_SERVER_ERROR, json!({"ok": false, "error": msg}));
+        }
+    }
+    if body.get("hf_base_url").is_some() {
+        let url = body.get("hf_base_url").and_then(|v| v.as_str());
+        if let Err(msg) = e.set_mirror_url(url) {
+            return json_resp(res, StatusCode::BAD_REQUEST, json!({"ok": false, "error": msg}));
+        }
+    }
+    json_resp(res, StatusCode::OK, json!({"ok": true, "indexing_enabled": e.indexing_enabled(), "hf_base_url": e.mirror_url()}))
+}
+
+#[handler]
+async fn search_forget_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    if !is_loopback(req) {
+        return json_resp(res, StatusCode::FORBIDDEN, json!({"ok": false, "error": "localhost only"}));
+    }
+    let body: Value = req.parse_json().await.unwrap_or(json!({}));
+    let hash = body.get("hash").and_then(|v| v.as_str()).unwrap_or("");
+    if hash.is_empty() {
+        return json_resp(res, StatusCode::BAD_REQUEST, json!({"ok": false, "error": "hash required"}));
+    }
+    let st = state(depot);
+    let Some(e) = &st.search else {
+        return json_resp(res, StatusCode::SERVICE_UNAVAILABLE, json!({"ok": false, "error": "search disabled"}));
+    };
+    let removed = e.forget(hash);
+    json_resp(res, StatusCode::OK, json!({"ok": true, "removed": removed}))
 }

@@ -45,6 +45,29 @@ impl SearchIndex {
         Ok(())
     }
 
+    /// Remove one hash from the index (rewrites the file compacted to the current
+    /// records). Returns true when a record existed.
+    pub fn remove(&mut self, hash: &str) -> io::Result<bool> {
+        let existed = self.records.remove(hash).is_some();
+        if existed {
+            use std::io::Write;
+            let mut out = String::new();
+            for rec in self.records.values() {
+                if let Ok(line) = serde_json::to_string(rec) {
+                    out.push_str(&line);
+                    out.push('\n');
+                }
+            }
+            let tmp = self.path.with_extension("jsonl.tmp");
+            {
+                let mut f = std::fs::File::create(&tmp)?;
+                f.write_all(out.as_bytes())?;
+            }
+            std::fs::rename(&tmp, &self.path)?;
+        }
+        Ok(existed)
+    }
+
     pub fn reset(&mut self) -> io::Result<()> {
         std::fs::write(&self.path, b"")?;
         self.records.clear();
@@ -158,6 +181,22 @@ mod tests {
         let idx = SearchIndex::open(&p).unwrap();
         assert_eq!(idx.last_by_hash()["h2"].status, "indexed");
         assert_eq!(idx.stats(), (2, 0, 0));
+    }
+
+    #[test]
+    fn remove_drops_one_hash_and_rewrites_file() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("index.jsonl");
+        let mut idx = SearchIndex::open(&p).unwrap();
+        idx.append(&rec("h1", "indexed", vec![])).unwrap();
+        idx.append(&rec("h2", "indexed", vec![])).unwrap();
+        assert!(idx.remove("h1").unwrap());
+        assert!(!idx.last_by_hash().contains_key("h1"));
+        assert!(idx.last_by_hash().contains_key("h2"));
+        let reopened = SearchIndex::open(&p).unwrap();
+        assert_eq!(reopened.last_by_hash().len(), 1);
+        assert!(reopened.last_by_hash().contains_key("h2"));
+        assert!(!idx.remove("nope").unwrap());
     }
 
     #[test]

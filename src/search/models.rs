@@ -311,6 +311,7 @@ pub async fn download<F: FnMut(usize, u64, u64) + Send>(
     dir: &Path,
     spec: &ModelSpec,
     mut on_progress: F,
+    should_cancel: impl Fn() -> bool,
 ) -> Result<(), Fail> {
     let mdir = model_dir(dir, spec.id);
     std::fs::create_dir_all(&mdir)?;
@@ -385,6 +386,11 @@ pub async fn download<F: FnMut(usize, u64, u64) + Send>(
             let mut stream = resp.bytes_stream();
             let mut written: u64 = resume_from;
             while let Some(chunk) = stream.next().await {
+                if should_cancel() {
+                    // Keep .part so the next attempt resumes from here.
+                    out.flush().await?;
+                    return Err(Fail::Decode("cancelled".into()));
+                }
                 let chunk = chunk.map_err(|e| Fail::Decode(e.to_string()))?;
                 hasher.update(&chunk);
                 out.write_all(&chunk).await?;
@@ -566,6 +572,7 @@ mod tests {
             d.path(),
             &spec,
             |i, done, total| last = (i, done, total),
+            || false,
         )
         .await
         .unwrap();
@@ -588,6 +595,7 @@ mod tests {
             |i, _, _| {
                 seen.insert(i);
             },
+            || false,
         )
         .await
         .unwrap();
@@ -619,6 +627,7 @@ mod tests {
             d.path(),
             &spec,
             |_, _, _| {},
+            || false,
         ));
         assert!(r.is_err());
         assert!(!d.path().join("bad/a").exists());

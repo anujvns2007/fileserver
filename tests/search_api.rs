@@ -542,3 +542,76 @@ async fn voice_stream_without_asr_returns_503() {
     .await;
     assert_eq!(code, 400);
 }
+
+#[tokio::test]
+async fn settings_mirror_and_forget_endpoints() {
+    let s = start_server().await;
+    let body = serde_json::json!({"indexing_enabled": false}).to_string();
+    let (code, v) = req(
+        s.port,
+        Method::POST,
+        "/api/search/settings",
+        vec![("content-type", "application/json".into())],
+        body.into_bytes(),
+    )
+    .await;
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(v["indexing_enabled"], false);
+    let (code, v) = req(s.port, Method::GET, "/api/search/settings", vec![], vec![]).await;
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(v["indexing_enabled"], false);
+    // Mirror roundtrip + validation.
+    let body = serde_json::json!({"hf_base_url": "https://mirror.example/hf"}).to_string();
+    let (code, v) = req(
+        s.port,
+        Method::POST,
+        "/api/search/settings",
+        vec![("content-type", "application/json".into())],
+        body.into_bytes(),
+    )
+    .await;
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(v["hf_base_url"], "https://mirror.example/hf");
+    let body = serde_json::json!({"hf_base_url": "ftp://bad"}).to_string();
+    let (code, _) = req(
+        s.port,
+        Method::POST,
+        "/api/search/settings",
+        vec![("content-type", "application/json".into())],
+        body.into_bytes(),
+    )
+    .await;
+    assert_eq!(code, 400);
+    // Forget unknown hash -> ok, removed=false; missing hash -> 400.
+    let body = serde_json::json!({"hash": "nope"}).to_string();
+    let (code, v) = req(
+        s.port,
+        Method::POST,
+        "/api/search/forget",
+        vec![("content-type", "application/json".into())],
+        body.into_bytes(),
+    )
+    .await;
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(v["removed"], false);
+    let (code, _) = req(
+        s.port,
+        Method::POST,
+        "/api/search/forget",
+        vec![("content-type", "application/json".into())],
+        b"{}".to_vec(),
+    )
+    .await;
+    assert_eq!(code, 400);
+    // Cancel when nothing is downloading -> cancelling=false.
+    let (code, v) = req(
+        s.port,
+        Method::POST,
+        "/api/search/models/embed/cancel",
+        vec![],
+        vec![],
+    )
+    .await;
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(v["cancelling"], false);
+}

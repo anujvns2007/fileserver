@@ -22,7 +22,7 @@ async fn main() {
             if done == total || done % (50 * 1024 * 1024) < 1024 * 1024 {
                 println!("  {} file {i}: {done}/{total}", m.id);
             }
-        })
+        }, || false)
         .await;
         println!("{} -> {:?}", m.id, r);
     }
