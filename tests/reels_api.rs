@@ -11,13 +11,26 @@ struct Server {
     child: Child,
     port: u16,
     dest: PathBuf,
+    cleanup: bool,
 }
 
 impl Drop for Server {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-        let _ = std::fs::remove_dir_all(&self.dest);
+        if self.cleanup {
+            let _ = std::fs::remove_dir_all(&self.dest);
+        }
+    }
+}
+
+impl Server {
+    /// Stop the server and hand back its dest (not removed) for a restart.
+    fn halt(&mut self) -> PathBuf {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        self.cleanup = false;
+        std::mem::take(&mut self.dest)
     }
 }
 
@@ -26,10 +39,8 @@ fn free_port() -> u16 {
     s.local_addr().unwrap().port()
 }
 
-async fn start_server(extra: &[&str]) -> Server {
+async fn start_server_in(dest: PathBuf, extra: &[&str]) -> Server {
     let port = free_port();
-    let dest = std::env::temp_dir().join(format!("fs-reels-it-{}-{}", std::process::id(), port));
-    let _ = std::fs::remove_dir_all(&dest);
     let bin = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/debug/fileserver");
     let mut args: Vec<String> = vec![
         "--http".into(),
@@ -56,7 +67,19 @@ async fn start_server(extra: &[&str]) -> Server {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     tokio::time::sleep(Duration::from_millis(400)).await;
-    Server { child, port, dest }
+    Server {
+        child,
+        port,
+        dest,
+        cleanup: true,
+    }
+}
+
+async fn start_server(extra: &[&str]) -> Server {
+    let port = free_port();
+    let dest = std::env::temp_dir().join(format!("fs-reels-it-{}-{}", std::process::id(), port));
+    let _ = std::fs::remove_dir_all(&dest);
+    start_server_in(dest, extra).await
 }
 
 async fn req(
@@ -413,6 +436,28 @@ async fn reels_list_detail_remove_restore_and_music() {
     )
     .await;
     assert_eq!(code, 404, "{v}");
+    // 416 for an unsatisfiable Range on the audio GET (shared serve_media_file).
+    for bad in ["bytes=99999-", "bytes=-0", "bytes=9-4"] {
+        let (code, _, _) = http_request(
+            addr,
+            Method::GET,
+            &format!("/api/reels/{id}/audio"),
+            vec![("range", bad.to_string())],
+            vec![],
+        )
+        .await
+        .unwrap();
+        assert_eq!(code, 416, "range {bad}");
+    }
+    // Malformed restore item is rejected instead of silently clearing memory.
+    let (code, v) = post_json(
+        s.port,
+        &format!("/api/reels/{id}/restore"),
+        serde_json::json!({"device": slug, "stored_as": "x", "item": 42}),
+    )
+    .await;
+    assert_eq!(code, 400, "{v}");
+    assert_eq!(v["error"], "invalid item");
 
     // Export: without ffmpeg it fails with the clear error; with ffmpeg it starts.
     let (code, v) = post_json(
@@ -451,17 +496,48 @@ async fn reels_list_detail_remove_restore_and_music() {
     assert_eq!(code, 200, "{v}");
     assert_eq!(v["ok"], true, "{v}");
     assert_eq!(v["config"]["per_day"], 3, "{v}");
+    // Disable reels in the same update so the worker does not regenerate (the
+    // bin delete left only 3 live photos, which would drop today's reel).
     let (code, v) = post_json(
         s.port,
         "/api/admin/reels/config",
-        serde_json::json!({"per_day": 2, "allow_online_music": false}),
+        serde_json::json!({"per_day": 2, "music_sources": ["https://example.test/c.json"], "allow_online_music": false, "enabled": false}),
     )
     .await;
     assert_eq!(code, 200, "{v}");
     assert_eq!(v["ok"], true, "{v}");
     assert_eq!(v["config"]["per_day"], 2, "{v}");
     assert_eq!(v["config"]["allow_online_music"], false, "{v}");
-    assert_eq!(v["config"]["enabled"], true, "{v}");
+    assert_eq!(v["config"]["enabled"], false, "{v}");
+    // Partial update keeps untouched fields (music_sources, enabled stay).
+    let (code, v) = post_json(
+        s.port,
+        "/api/admin/reels/config",
+        serde_json::json!({"export_mp4_auto": true}),
+    )
+    .await;
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(v["config"]["export_mp4_auto"], true, "{v}");
+    assert_eq!(v["config"]["per_day"], 2, "{v}");
+    assert_eq!(v["config"]["enabled"], false, "{v}");
+    assert_eq!(
+        v["config"]["music_sources"][0], "https://example.test/c.json",
+        "{v}"
+    );
+    assert_eq!(v["config"]["allow_online_music"], false, "{v}");
+    // Malformed JSON or non-object bodies are rejected and change nothing.
+    let (code, v) = req(
+        s.port,
+        Method::POST,
+        "/api/admin/reels/config",
+        vec![("content-type", "application/json".into())],
+        b"{not json".to_vec(),
+    )
+    .await;
+    assert_eq!(code, 400, "{v}");
+    assert_eq!(v["ok"], false, "{v}");
+    let (code, v) = post_json(s.port, "/api/admin/reels/config", serde_json::json!([1, 2])).await;
+    assert_eq!(code, 400, "{v}");
     let (_, v) = req(
         s.port,
         Method::GET,
@@ -471,7 +547,200 @@ async fn reels_list_detail_remove_restore_and_music() {
     )
     .await;
     assert_eq!(v["config"]["per_day"], 2, "{v}");
-    assert_eq!(v["config"]["allow_online_music"], false, "{v}");
+    assert_eq!(v["config"]["enabled"], false, "{v}");
+    assert_eq!(v["config"]["export_mp4_auto"], true, "{v}");
+    assert_eq!(
+        v["config"]["music_sources"][0], "https://example.test/c.json",
+        "{v}"
+    );
+
+    // With online music disabled, picking an online track is refused.
+    let (code, v) = post_json(
+        s.port,
+        &format!("/api/reels/{id}/audio"),
+        serde_json::json!({"source": "online", "track_id": "anything"}),
+    )
+    .await;
+    assert_eq!(code, 400, "{v}");
+    assert_eq!(v["error"], "online music disabled");
+}
+
+#[tokio::test]
+async fn reels_outside_30_day_window_are_not_served() {
+    let mut s = start_server(&[]).await;
+    register(s.port, "winu").await;
+    upload_four_photos(s.port, "winu").await;
+    let (code, v) = post_json(s.port, "/api/reels/generate", serde_json::json!({})).await;
+    assert_eq!(code, 200, "{v}");
+    let today = fileserver::reels::local_today();
+    let d = |days_ago: i64| {
+        chrono::NaiveDate::parse_from_str(&today, "%Y-%m-%d").unwrap()
+            - chrono::Duration::days(days_ago)
+    };
+    let old_date = d(60).format("%Y-%m-%d").to_string();
+    let recent_date = d(10).format("%Y-%m-%d").to_string();
+    // Seed an expired reel and an in-window (not today) reel into the store.
+    let dest = s.halt();
+    let idx_path = dest.join("reels").join("index.json");
+    let mut idx: Vec<serde_json::Value> =
+        serde_json::from_str(&std::fs::read_to_string(&idx_path).unwrap()).unwrap();
+    let today_id = idx[0]["id"].as_str().unwrap().to_string();
+    let mut old = idx[0].clone();
+    old["id"] = serde_json::json!(format!("{old_date}-day"));
+    old["date"] = serde_json::json!(old_date);
+    let mut recent = idx[0].clone();
+    recent["id"] = serde_json::json!(format!("{recent_date}-day"));
+    recent["date"] = serde_json::json!(recent_date);
+    idx.push(old);
+    idx.push(recent);
+    std::fs::write(&idx_path, serde_json::to_string(&idx).unwrap()).unwrap();
+    let s = start_server_in(dest, &[]).await;
+
+    let (code, v) = req(s.port, Method::GET, "/api/reels?all=1", vec![], vec![]).await;
+    assert_eq!(code, 200, "{v}");
+    let ids: Vec<&str> = v["reels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap())
+        .collect();
+    assert!(ids.contains(&today_id.as_str()), "{ids:?}");
+    assert!(
+        ids.contains(&format!("{recent_date}-day").as_str()),
+        "{ids:?}"
+    );
+    assert!(
+        !ids.contains(&format!("{old_date}-day").as_str()),
+        "{ids:?}"
+    );
+    let old_id = format!("{old_date}-day");
+    for path in [
+        format!("/api/reels/{old_id}"),
+        format!("/api/reels/{old_id}/mp4"),
+        format!("/api/reels/{old_id}/audio"),
+    ] {
+        let (code, v) = req(s.port, Method::GET, &path, vec![], vec![]).await;
+        assert_eq!(code, 404, "{path}: {v}");
+    }
+    let (code, v) = req(
+        s.port,
+        Method::GET,
+        &format!("/api/reels/{recent_date}-day"),
+        vec![],
+        vec![],
+    )
+    .await;
+    assert_eq!(code, 200, "{v}");
+}
+
+#[tokio::test]
+async fn music_uploaded_is_filtered_by_device() {
+    let s = start_server(&[]).await;
+    let a = register(s.port, "alpha").await;
+    let b = register(s.port, "beta").await;
+    upload(
+        s.port,
+        "alpha",
+        "songA.mp3",
+        "audio/mpeg",
+        b"ID3-alpha-song",
+    )
+    .await;
+    upload(s.port, "beta", "songB.mp3", "audio/mpeg", b"ID3-beta-song").await;
+
+    let (code, v) = req(s.port, Method::GET, "/api/reels/music", vec![], vec![]).await;
+    assert_eq!(code, 200, "{v}");
+    let mut names: Vec<&str> = v["uploaded"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|u| u["name"].as_str().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, vec!["songA.mp3", "songB.mp3"], "{v}");
+
+    let (code, v) = req(
+        s.port,
+        Method::GET,
+        &format!("/api/reels/music?device={a}"),
+        vec![],
+        vec![],
+    )
+    .await;
+    assert_eq!(code, 200, "{v}");
+    let uploaded = v["uploaded"].as_array().unwrap();
+    assert_eq!(uploaded.len(), 1, "{v}");
+    assert_eq!(uploaded[0]["name"], "songA.mp3", "{v}");
+    assert_eq!(uploaded[0]["device"], a.as_str(), "{v}");
+
+    let (code, v) = req(
+        s.port,
+        Method::GET,
+        &format!("/api/reels/music?device={b}"),
+        vec![],
+        vec![],
+    )
+    .await;
+    assert_eq!(code, 200, "{v}");
+    let uploaded = v["uploaded"].as_array().unwrap();
+    assert_eq!(uploaded.len(), 1, "{v}");
+    assert_eq!(uploaded[0]["name"], "songB.mp3", "{v}");
+
+    let (code, v) = req(
+        s.port,
+        Method::GET,
+        "/api/reels/music?device=nobody",
+        vec![],
+        vec![],
+    )
+    .await;
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(v["uploaded"].as_array().unwrap().len(), 0, "{v}");
+}
+
+#[tokio::test]
+async fn item_urls_are_percent_encoded_and_downloadable() {
+    let s = start_server(&[]).await;
+    register(s.port, "encu").await;
+    let mut bytes: Vec<(String, Vec<u8>)> = Vec::new();
+    for (i, name) in ["p0.jpg", "p1.jpg", "p2.jpg", "p#3%20.jpg"]
+        .iter()
+        .enumerate()
+    {
+        let mut data = vec![0xFFu8, 0xD8, 0xFF, 0xE0];
+        data.extend_from_slice(format!("enc-{i}").as_bytes());
+        data.extend_from_slice(&[0xFF, 0xD9]);
+        upload(s.port, "encu", name, "image/jpeg", &data).await;
+        bytes.push((name.to_string(), data));
+    }
+    let (code, v) = post_json(s.port, "/api/reels/generate", serde_json::json!({})).await;
+    assert_eq!(code, 200, "{v}");
+    let (_, v) = req(s.port, Method::GET, "/api/reels?all=1", vec![], vec![]).await;
+    let items = v["reels"][0]["items"].as_array().unwrap().clone();
+    assert_eq!(items.len(), 4, "{v}");
+    let special = items
+        .iter()
+        .find(|it| it["name"] == "p#3%20.jpg")
+        .unwrap_or_else(|| panic!("special item missing: {items:?}"));
+    let url = special["url"].as_str().unwrap();
+    assert!(!url.contains('#'), "raw # in url: {url}");
+    assert!(url.contains("%23"), "stored_as not percent-encoded: {url}");
+    assert!(
+        url.contains("%2520"),
+        "stored_as not percent-encoded: {url}"
+    );
+    // Every item url fetches the original bytes.
+    let addr: SocketAddr = format!("127.0.0.1:{}", s.port).parse().unwrap();
+    for it in &items {
+        let url = it["url"].as_str().unwrap();
+        let (code, _, body) = http_request(addr, Method::GET, url, vec![], vec![])
+            .await
+            .unwrap();
+        assert_eq!(code, 200, "{url}");
+        let name = it["name"].as_str().unwrap();
+        let expect = &bytes.iter().find(|(n, _)| n == name).unwrap().1;
+        assert_eq!(&body, expect, "{url}");
+    }
 }
 
 #[tokio::test]

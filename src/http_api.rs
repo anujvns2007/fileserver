@@ -778,9 +778,9 @@ async fn received_handler(req: &mut Request, depot: &mut Depot, res: &mut Respon
 
 #[handler]
 async fn download_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    // Salvo already percent-decodes path params; decoding again corrupts `%` names.
     let name = req.param::<String>("name").unwrap_or_default();
-    let decoded = urlencoding_decode(&name);
-    let safe = match crate::store::safe_filename(&decoded) {
+    let safe = match crate::store::safe_filename(&name) {
         Some(s) => s,
         None => {
             return json_resp(
@@ -1464,7 +1464,7 @@ async fn delete_file_handler(req: &mut Request, depot: &mut Depot, res: &mut Res
             json!({"ok": false, "error": "localhost only"}),
         );
     }
-    let name = urlencoding_decode(&req.param::<String>("name").unwrap_or_default());
+    let name = req.param::<String>("name").unwrap_or_default();
     let (slug, _store) = match device_from(req, depot) {
         Some(x) => x,
         None => {
@@ -2603,25 +2603,41 @@ fn live_media(store: &Store) -> HashSet<(String, String)> {
     out
 }
 
-/// Stale items (no longer in the library) are dropped at serve time; `device`
-/// narrows to that account's items. Reels left empty are dropped.
-fn filter_reel(
+/// Reels outside `[today - 30d, today]` (or with unparseable dates) are not served.
+fn reel_in_window(date: &str, today: &str) -> bool {
+    let (Some(d), Some(t)) = (
+        chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").ok(),
+        chrono::NaiveDate::parse_from_str(today, "%Y-%m-%d").ok(),
+    ) else {
+        return false;
+    };
+    d <= t && d >= t - chrono::Duration::days(30)
+}
+
+/// A reel as served: outside the 30-day window → None; stale items (no longer in
+/// the library) are dropped; `device` narrows to that account's items; reels left
+/// empty → None.
+fn visible_reel(
     mut reel: crate::reels::Reel,
     live: &HashSet<(String, String)>,
     device: Option<&str>,
-) -> Option<Value> {
+    today: &str,
+) -> Option<crate::reels::Reel> {
+    if !reel_in_window(&reel.date, today) {
+        return None;
+    }
     reel.items.retain(|it| {
         live.contains(&(it.device.clone(), it.stored_as.clone()))
             && device.map(|d| it.device == d).unwrap_or(true)
     });
-    if reel.items.is_empty() {
-        return None;
-    }
+    (!reel.items.is_empty()).then_some(reel)
+}
+
+fn reel_json(reel: &crate::reels::Reel) -> Value {
     let cover = reel
         .items
         .iter()
         .find(|it| it.kind == "photo")
-        .or_else(|| reel.items.first())
         .map(|it| json!({"device": it.device, "stored_as": it.stored_as}));
     let mp4_url = reel
         .mp4
@@ -2634,12 +2650,13 @@ fn filter_reel(
             let mut v = serde_json::to_value(it).unwrap_or_default();
             v["url"] = json!(format!(
                 "/api/download/{}?device={}&inline=1",
-                it.stored_as, it.device
+                percent_encode(&it.stored_as),
+                percent_encode(&it.device)
             ));
             v
         })
         .collect();
-    let mut v = serde_json::to_value(&reel).unwrap_or_default();
+    let mut v = serde_json::to_value(reel).unwrap_or_default();
     v["items"] = json!(items);
     v["cover"] = json!(cover);
     v["mp4_url"] = json!(mp4_url);
@@ -2647,7 +2664,20 @@ fn filter_reel(
         .audio
         .as_ref()
         .map(|_| format!("/api/reels/{}/audio", reel.id)));
-    Some(v)
+    v
+}
+
+fn filter_reel(
+    reel: crate::reels::Reel,
+    live: &HashSet<(String, String)>,
+    device: Option<&str>,
+    today: &str,
+) -> Option<Value> {
+    visible_reel(reel, live, device, today).map(|r| reel_json(&r))
+}
+
+fn reels_today(engine: &crate::reels::ReelsEngine) -> String {
+    crate::reels::today_local(engine.config().tz_offset_hours)
 }
 
 /// Requested account from `x-device` (phone) or `?device=` (desktop); empty = family.
@@ -2701,11 +2731,12 @@ async fn reels_list_handler(req: &mut Request, depot: &mut Depot, res: &mut Resp
         }
     };
     let live = live_media(st.store());
+    let today = reels_today(engine);
     let reels: Vec<Value> = engine
         .reels_store()
         .list(None)
         .into_iter()
-        .filter_map(|r| filter_reel(r, &live, device.as_deref()))
+        .filter_map(|r| filter_reel(r, &live, device.as_deref(), &today))
         .take(limit)
         .collect();
     json_resp(
@@ -2738,10 +2769,11 @@ async fn reels_detail_handler(req: &mut Request, depot: &mut Depot, res: &mut Re
         }
     };
     let live = live_media(st.store());
+    let today = reels_today(engine);
     match engine
         .reels_store()
         .get(&id)
-        .and_then(|r| filter_reel(r, &live, device.as_deref()))
+        .and_then(|r| filter_reel(r, &live, device.as_deref(), &today))
     {
         Some(reel) => json_resp(res, StatusCode::OK, json!({"ok": true, "reel": reel})),
         None => json_resp(
@@ -2793,10 +2825,19 @@ async fn reels_item_update(
         );
     }
     let updated = if restore {
-        let item = body
-            .get("item")
-            .cloned()
-            .and_then(|v| serde_json::from_value::<crate::reels::ReelItem>(v).ok());
+        let item = match body.get("item") {
+            None | Some(Value::Null) => None,
+            Some(v) => match serde_json::from_value::<crate::reels::ReelItem>(v.clone()) {
+                Ok(it) => Some(it),
+                Err(_) => {
+                    return json_resp(
+                        res,
+                        StatusCode::BAD_REQUEST,
+                        json!({"ok": false, "error": "invalid item"}),
+                    )
+                }
+            },
+        };
         engine
             .reels_store()
             .restore_item(&id, device, stored_as, item)
@@ -2804,7 +2845,8 @@ async fn reels_item_update(
         engine.reels_store().remove_item(&id, device, stored_as)
     };
     let live = live_media(st.store());
-    match updated.and_then(|r| filter_reel(r, &live, None)) {
+    let today = reels_today(engine);
+    match updated.and_then(|r| filter_reel(r, &live, None, &today)) {
         Some(reel) => json_resp(res, StatusCode::OK, json!({"ok": true, "reel": reel})),
         None => json_resp(
             res,
@@ -2887,6 +2929,13 @@ async fn reels_audio_handler(req: &mut Request, depot: &mut Depot, res: &mut Res
                 .unwrap_or("")
                 .to_string();
             let cfg = engine.config();
+            if !cfg.allow_online_music {
+                return json_resp(
+                    res,
+                    StatusCode::BAD_REQUEST,
+                    json!({"ok": false, "error": "online music disabled"}),
+                );
+            }
             let assets = assets_dir_of(st, engine);
             let reels_dir = engine.reels_dir().to_path_buf();
             let tracks = match tokio::task::spawn_blocking(move || {
@@ -2959,7 +3008,8 @@ async fn reels_audio_handler(req: &mut Request, depot: &mut Depot, res: &mut Res
         );
     };
     let live = live_media(st.store());
-    match filter_reel(updated, &live, None) {
+    let today = reels_today(engine);
+    match filter_reel(updated, &live, None, &today) {
         Some(reel) => json_resp(res, StatusCode::OK, json!({"ok": true, "reel": reel})),
         None => json_resp(
             res,
@@ -3010,22 +3060,39 @@ async fn serve_media_file(
     if let Some(r) = req.headers().get("range").and_then(|v| v.to_str().ok()) {
         if let Some(spec) = r.strip_prefix("bytes=") {
             let first = spec.split(',').next().unwrap_or("").trim();
-            if let Some((a, b)) = first.split_once('-') {
+            let parsed = first.split_once('-').and_then(|(a, b)| {
                 if a.is_empty() {
-                    if let Ok(n) = b.parse::<u64>() {
-                        start = total.saturating_sub(n);
-                        partial = true;
+                    let n = b.parse::<u64>().ok()?;
+                    (n > 0 && total > 0).then(|| (total.saturating_sub(n), total - 1))
+                } else {
+                    let s = a.parse::<u64>().ok()?;
+                    if s >= total {
+                        return None;
                     }
-                } else if let Ok(s) = a.parse::<u64>() {
-                    if s < total {
-                        start = s;
-                        if !b.is_empty() {
-                            if let Ok(e) = b.parse::<u64>() {
-                                end = e.min(total.saturating_sub(1));
-                            }
-                        }
-                        partial = true;
+                    let e = if b.is_empty() {
+                        total - 1
+                    } else {
+                        b.parse::<u64>().ok()?.min(total - 1)
+                    };
+                    (e >= s).then_some((s, e))
+                }
+            });
+            match parsed {
+                Some((s, e)) => {
+                    start = s;
+                    end = e;
+                    partial = true;
+                }
+                None => {
+                    if let Ok(v) = HeaderValue::from_str(&format!("bytes */{}", total)) {
+                        res.headers_mut().insert("content-range", v);
                     }
+                    json_resp(
+                        res,
+                        StatusCode::RANGE_NOT_SATISFIABLE,
+                        json!({"ok": false, "error": "range not satisfiable"}),
+                    );
+                    return true;
                 }
             }
         }
@@ -3095,7 +3162,8 @@ async fn reels_mp4_handler(req: &mut Request, depot: &mut Depot, res: &mut Respo
     let ready = engine
         .reels_store()
         .get(&id)
-        .map(|r| r.mp4.is_some())
+        .and_then(|r| filter_reel(r, &live_media(st.store()), None, &reels_today(engine)))
+        .map(|v| v["mp4"].is_string())
         .unwrap_or(false);
     if !ready {
         return not_ready(res);
@@ -3122,7 +3190,23 @@ async fn reels_audio_get_handler(req: &mut Request, depot: &mut Depot, res: &mut
             json!({"ok": false, "error": "no audio"}),
         )
     };
-    let Some(audio) = engine.reels_store().get(&id).and_then(|r| r.audio) else {
+    let live = live_media(st.store());
+    let today = reels_today(engine);
+    let raw_dev = requested_device(req);
+    let device = if raw_dev.is_empty() {
+        None
+    } else {
+        match st.store().slug_for_device(&raw_dev) {
+            Some(slug) => Some(slug),
+            None => return not_found(res),
+        }
+    };
+    let Some(audio) = engine
+        .reels_store()
+        .get(&id)
+        .and_then(|r| visible_reel(r, &live, device.as_deref(), &today))
+        .and_then(|r| r.audio)
+    else {
         return not_found(res);
     };
     let safe = |n: &str| !n.is_empty() && !n.contains(['/', '\\']) && !n.contains("..");
@@ -3193,8 +3277,24 @@ async fn reels_music_handler(req: &mut Request, depot: &mut Depot, res: &mut Res
         .map(urllib::parse_query)
         .unwrap_or_default();
     let mood = q.get("mood").cloned().unwrap_or_default();
+    let raw_dev = requested_device(req);
+    let device = if raw_dev.is_empty() {
+        None
+    } else {
+        match st.store().slug_for_device(&raw_dev) {
+            Some(slug) => Some(slug),
+            None => {
+                return json_resp(
+                    res,
+                    StatusCode::OK,
+                    json!({"ok": true, "uploaded": [], "suggested": []}),
+                )
+            }
+        }
+    };
     let uploaded: Vec<Value> = crate::reels::music::available_audio(st.store())
         .into_iter()
+        .filter(|c| device.as_deref().map(|d| c.device == d).unwrap_or(true))
         .map(
             |c| json!({"sha": c.sha, "name": c.name, "stored_as": c.stored_as, "device": c.device}),
         )
@@ -3240,11 +3340,18 @@ async fn reels_status_handler(depot: &mut Depot, res: &mut Response) {
 }
 
 #[handler]
-async fn reels_config_get_handler(depot: &mut Depot, res: &mut Response) {
+async fn reels_config_get_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let st = state(depot);
     let Some(engine) = reels_engine(st) else {
         return reels_disabled(res);
     };
+    if !is_loopback(req) {
+        return json_resp(
+            res,
+            StatusCode::FORBIDDEN,
+            json!({"ok": false, "error": "loopback only"}),
+        );
+    }
     json_resp(
         res,
         StatusCode::OK,
@@ -3265,8 +3372,32 @@ async fn reels_config_post_handler(req: &mut Request, depot: &mut Depot, res: &m
             json!({"ok": false, "error": "loopback only"}),
         );
     }
-    let body: Value = req.parse_json().await.unwrap_or(json!({}));
-    match serde_json::from_value::<crate::reels::ReelsConfig>(body) {
+    // Partial update: keys present in the request overlay the current config so
+    // untouched fields (music_sources, export_mp4_auto, …) are preserved.
+    let body: Value = match req.parse_json::<Value>().await {
+        Ok(v) if v.is_object() => v,
+        Ok(_) => {
+            return json_resp(
+                res,
+                StatusCode::BAD_REQUEST,
+                json!({"ok": false, "error": "config must be a JSON object"}),
+            )
+        }
+        Err(e) => {
+            return json_resp(
+                res,
+                StatusCode::BAD_REQUEST,
+                json!({"ok": false, "error": format!("invalid json: {e}")}),
+            )
+        }
+    };
+    let mut merged = serde_json::to_value(engine.config()).unwrap_or_else(|_| json!({}));
+    if let (Some(base), Some(patch)) = (merged.as_object_mut(), body.as_object()) {
+        for (k, v) in patch {
+            base.insert(k.clone(), v.clone());
+        }
+    }
+    match serde_json::from_value::<crate::reels::ReelsConfig>(merged) {
         Ok(cfg) => {
             engine.set_config(cfg.normalized());
             json_resp(
