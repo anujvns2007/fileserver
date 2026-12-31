@@ -1,5 +1,6 @@
 //! Daily memory reels: shared types and pure helpers.
 
+pub mod select;
 pub mod store;
 
 use std::collections::HashMap;
