@@ -2960,7 +2960,7 @@
         upList.appendChild(b);
       }
       sugList.innerHTML = "";
-      if (!suggested.length) sugList.innerHTML = `<div class="musicempty">No suggested tracks — online music is off on the computer.</div>`;
+      if (!suggested.length) sugList.innerHTML = `<div class="musicempty">No suggested tracks — the bundled catalogue has no track URLs yet. Upload audio, or ask the owner to add catalogue URLs on the computer.</div>`;
       for (const t of suggested) {
         const b = document.createElement("button");
         b.type = "button"; b.className = "musicpick" + (cur && cur.source === "online" && cur.title === t.title ? " on" : "");

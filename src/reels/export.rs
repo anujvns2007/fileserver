@@ -3,6 +3,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use super::Reel;
@@ -14,14 +15,24 @@ const VIDEO_SECS: f32 = 8.0;
 const W: u32 = 1280;
 const H: u32 = 720;
 const FPS: u32 = 30;
+const PROBE_TTL: Duration = Duration::from_secs(30);
 
-/// Checked on every call (not cached) so installing ffmpeg later just works.
+/// Cached for 30 s so `GET /api/reels/status` does not spawn ffmpeg on every call;
+/// installing ffmpeg later still works once the cache expires.
 pub fn ffmpeg_available() -> bool {
-    Command::new("ffmpeg")
+    static PROBE: OnceLock<Mutex<(Instant, bool)>> = OnceLock::new();
+    let m = PROBE.get_or_init(|| Mutex::new((Instant::now() - PROBE_TTL, false)));
+    let mut g = m.lock().unwrap_or_else(|e| e.into_inner());
+    if g.0.elapsed() < PROBE_TTL {
+        return g.1;
+    }
+    let ok = Command::new("ffmpeg")
         .arg("-version")
         .output()
         .map(|o| o.status.success())
-        .unwrap_or(false)
+        .unwrap_or(false);
+    *g = (Instant::now(), ok);
+    ok
 }
 
 fn normalize(idx: usize) -> String {
@@ -32,8 +43,71 @@ fn normalize(idx: usize) -> String {
     )
 }
 
+/// ffmpeg arguments (without the final tmp output path): photos as 3 s stills,
+/// videos cut to 8 s, concatenated at 1280x720 (letterboxed) and encoded H.264;
+/// optional audio looped so it covers the whole reel, ending at the video length.
+fn ffmpeg_args(media_paths: &[(PathBuf, &str)], audio: Option<&Path>) -> Vec<String> {
+    let n_media = media_paths.len();
+    let mut args: Vec<String> = Vec::new();
+    let push = |args: &mut Vec<String>, s: &str| args.push(s.to_string());
+    for s in ["-y", "-hide_banner", "-loglevel", "error"] {
+        push(&mut args, s);
+    }
+    for (path, kind) in media_paths {
+        if *kind == "video" {
+            push(&mut args, "-t");
+            push(&mut args, &format!("{VIDEO_SECS}"));
+            push(&mut args, "-i");
+            args.push(path.to_string_lossy().to_string());
+        } else {
+            push(&mut args, "-loop");
+            push(&mut args, "1");
+            push(&mut args, "-t");
+            push(&mut args, &format!("{PHOTO_SECS}"));
+            push(&mut args, "-i");
+            args.push(path.to_string_lossy().to_string());
+        }
+    }
+    if let Some(a) = audio {
+        // Loop the audio: with `-shortest` the output then ends at the finite video.
+        push(&mut args, "-stream_loop");
+        push(&mut args, "-1");
+        push(&mut args, "-i");
+        args.push(a.to_string_lossy().to_string());
+    }
+
+    let mut graph: Vec<String> = (0..n_media).map(normalize).collect();
+    let labels: String = (0..n_media).map(|i| format!("[v{i}]")).collect();
+    graph.push(format!("{labels}concat=n={n_media}:v=1:a=0[vout]"));
+    if audio.is_some() {
+        // Normalise the audio sample rate/layout so any input can be muxed.
+        graph.push(format!(
+            "[{n_media}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[aout]"
+        ));
+    }
+    push(&mut args, "-filter_complex");
+    push(&mut args, &graph.join(";"));
+    push(&mut args, "-map");
+    push(&mut args, "[vout]");
+    for s in ["-c:v", "libx264", "-pix_fmt", "yuv420p"] {
+        push(&mut args, s);
+    }
+    if audio.is_some() {
+        push(&mut args, "-map");
+        push(&mut args, "[aout]");
+        push(&mut args, "-c:a");
+        push(&mut args, "aac");
+    }
+    push(&mut args, "-movflags");
+    push(&mut args, "+faststart");
+    if audio.is_some() {
+        push(&mut args, "-shortest");
+    }
+    args
+}
+
 /// One ffmpeg call: photos as 3 s stills, videos cut to 8 s, concatenated at
-/// 1280x720 (letterboxed) and encoded H.264; optional audio track cut to video.
+/// 1280x720 (letterboxed) and encoded H.264; optional audio track looped to video.
 pub fn export_mp4(
     reel: &Reel,
     media_paths: &[(PathBuf, &str)],
@@ -54,56 +128,7 @@ pub fn export_mp4(
     let tmp = PathBuf::from(tmp);
 
     let mut cmd = Command::new("ffmpeg");
-    cmd.arg("-y")
-        .arg("-hide_banner")
-        .arg("-loglevel")
-        .arg("error");
-    for (path, kind) in media_paths {
-        if *kind == "video" {
-            cmd.arg("-t")
-                .arg(format!("{VIDEO_SECS}"))
-                .arg("-i")
-                .arg(path);
-        } else {
-            cmd.arg("-loop")
-                .arg("1")
-                .arg("-t")
-                .arg(format!("{PHOTO_SECS}"))
-                .arg("-i")
-                .arg(path);
-        }
-    }
-    if let Some(a) = audio {
-        cmd.arg("-i").arg(a);
-    }
-
-    let mut graph: Vec<String> = (0..media_paths.len()).map(normalize).collect();
-    let labels: String = (0..media_paths.len()).map(|i| format!("[v{i}]")).collect();
-    graph.push(format!(
-        "{labels}concat=n={}:v=1:a=0[vout]",
-        media_paths.len()
-    ));
-    if audio.is_some() {
-        // Normalise the audio sample rate/layout so any input can be muxed.
-        let ai = media_paths.len();
-        graph.push(format!(
-            "[{ai}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[aout]"
-        ));
-    }
-    cmd.arg("-filter_complex").arg(graph.join(";"));
-    cmd.arg("-map").arg("[vout]");
-    cmd.arg("-c:v")
-        .arg("libx264")
-        .arg("-pix_fmt")
-        .arg("yuv420p");
-    if audio.is_some() {
-        cmd.arg("-map").arg("[aout]");
-        cmd.arg("-c:a").arg("aac");
-    }
-    cmd.arg("-movflags").arg("+faststart");
-    if audio.is_some() {
-        cmd.arg("-shortest");
-    }
+    cmd.args(ffmpeg_args(media_paths, audio));
     cmd.arg(&tmp);
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -167,5 +192,44 @@ fn run_with_timeout(mut cmd: Command, tmp: &Path) -> Result<(), String> {
             status.code().unwrap_or(-1),
             msg.trim()
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ffmpeg_args_loop_audio_before_input_and_shortest() {
+        let media = vec![
+            (PathBuf::from("/t/a.jpg"), "photo"),
+            (PathBuf::from("/t/b.mp4"), "video"),
+        ];
+        let args = ffmpeg_args(&media, Some(Path::new("/t/song.mp3")));
+        let pos = |needle: &str| args.iter().position(|a| a == needle);
+        let audio_i = args.iter().position(|a| a == "/t/song.mp3").unwrap();
+        let loop_pos = args
+            .iter()
+            .position(|a| a == "-stream_loop")
+            .expect("-stream_loop missing");
+        assert_eq!(args[loop_pos + 1], "-1");
+        assert_eq!(args[loop_pos + 2], "-i");
+        assert!(loop_pos < audio_i);
+        // the audio input is the last -i, after the media inputs
+        let last_i = args.iter().rposition(|a| a == "-i").unwrap();
+        assert!(last_i < audio_i);
+        assert!(pos("-shortest").is_some());
+        assert!(
+            args.contains(&"[2:a]aresample=48000".to_string())
+                || args.iter().any(|a| a.contains("[2:a]aresample=48000"))
+        );
+        // no audio: no loop, no shortest
+        let no_audio = ffmpeg_args(&media, None);
+        assert!(!no_audio
+            .iter()
+            .any(|a| a == "-stream_loop" || a == "-shortest"));
+        assert!(no_audio
+            .iter()
+            .any(|a| a.contains("concat=n=2:v=1:a=0[vout]")));
     }
 }

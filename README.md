@@ -63,6 +63,11 @@ to install on the phone, nothing goes through the cloud.
   uploaded audio or `assets/reels-music.json` (downloaded once on the computer
   when picked); MP4 export is an extra when `ffmpeg` is installed. Shared family
   library across all accounts.
+
+  > **Reels music catalogue:** the bundled `assets/reels-music.json` ships with
+  > placeholder tracks whose `url` fields are empty, so nothing is suggested until
+  > the owner fills in verified CC0/public-domain audio URLs (each track has a
+  > `note` telling you what to put there). Uploaded audio works out of the box.
 - **Desktop app** — single-click shell for the computer: start/stop the server,
   pick the storage folder, QR code to open the phone page, import files by
   drag-drop, browse/duplicates/bin, certificate status and renewal.

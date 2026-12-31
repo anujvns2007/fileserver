@@ -2792,7 +2792,12 @@ async fn reels_save_handler(req: &mut Request, depot: &mut Depot, res: &mut Resp
     };
     let body: Value = req.parse_json().await.unwrap_or(json!({}));
     let hash = body.get("hash").and_then(|v| v.as_str()).unwrap_or("");
-    if hash.is_empty() {
+    if hash.is_empty()
+        || hash.len() > 128
+        || !hash
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
         return json_resp(
             res,
             StatusCode::BAD_REQUEST,
@@ -2828,7 +2833,13 @@ async fn reels_item_update(
         let item = match body.get("item") {
             None | Some(Value::Null) => None,
             Some(v) => match serde_json::from_value::<crate::reels::ReelItem>(v.clone()) {
-                Ok(it) => Some(it),
+                Ok(mut it) => {
+                    // identity comes from the request, never from the client payload
+                    it.device = device.to_string();
+                    it.stored_as = stored_as.to_string();
+                    it.added_by = "restored".into();
+                    Some(it)
+                }
                 Err(_) => {
                     return json_resp(
                         res,

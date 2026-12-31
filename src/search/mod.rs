@@ -1550,11 +1550,57 @@ impl SearchEngine {
             }
             _ => text,
         };
-        for tok in text
-            .split(|c: char| !c.is_ascii_alphanumeric())
-            .map(|t| t.to_ascii_lowercase())
-            .filter(|t| t.len() >= 3)
-        {
+        // Camera / screenshot / messaging filenames (IMG_20261231_123456, PXL_..., ...)
+        // and pure numbers are not themes.
+        const CAMERA_TOKENS: &[&str] = &[
+            "img",
+            "image",
+            "photo",
+            "pic",
+            "video",
+            "vid",
+            "mov",
+            "mp4",
+            "dsc",
+            "dscn",
+            "pxl",
+            "screenshot",
+            "screen",
+            "shot",
+            "mmexport",
+            "wx",
+            "wechat",
+            "camera",
+            "whatsapp",
+        ];
+        // Split on separators and alpha<->digit transitions so "mmexport1234" -> "mmexport","1234".
+        let mut tokens: Vec<String> = Vec::new();
+        let mut cur = String::new();
+        let mut cur_digit = false;
+        for c in text.chars() {
+            if !c.is_ascii_alphanumeric() {
+                if !cur.is_empty() {
+                    tokens.push(std::mem::take(&mut cur));
+                }
+                continue;
+            }
+            let digit = c.is_ascii_digit();
+            if !cur.is_empty() && digit != cur_digit {
+                tokens.push(std::mem::take(&mut cur));
+            }
+            cur_digit = digit;
+            cur.push(c.to_ascii_lowercase());
+        }
+        if !cur.is_empty() {
+            tokens.push(cur);
+        }
+        for tok in tokens {
+            if tok.len() < 3
+                || tok.chars().all(|c| c.is_ascii_digit())
+                || CAMERA_TOKENS.contains(&tok.as_str())
+            {
+                continue;
+            }
             if !out.contains(&tok) {
                 out.push(tok);
             }
@@ -2136,7 +2182,7 @@ mod engine_tests {
             idx.append(&mk("h4", "beach_beach_sun.jpg", &[])).unwrap();
             idx.append(&mk("h5", "a b c d e f.jpg", &[])).unwrap();
         }
-        assert_eq!(engine.tags_for_hash("h1"), vec!["beach", "trip", "2026"]);
+        assert_eq!(engine.tags_for_hash("h1"), vec!["beach", "trip"]);
         let t2 = engine.tags_for_hash("h2");
         assert_eq!(
             t2,
@@ -2149,17 +2195,30 @@ mod engine_tests {
         // empty title falls back to the record source
         assert_eq!(engine.tags_for_hash("h3"), vec!["vision"]);
         assert_eq!(engine.tags_for_hash("h4"), vec!["beach", "sun"]);
-        // tokens shorter than 3 chars are dropped
+        // pure numbers, short tokens and camera/screenshot prefix names are dropped
         assert!(engine.tags_for_hash("h5").is_empty());
         {
             let mut idx = engine.index.lock().unwrap();
             idx.append(&mk("h6", "one two three four five six.jpg", &[]))
                 .unwrap();
+            idx.append(&mk("h7", "IMG_20261231_123456.jpg", &[]))
+                .unwrap();
+            idx.append(&mk("h8", "PXL_20261231_123456789.jpg", &[]))
+                .unwrap();
+            idx.append(&mk("h9", "Screenshot_20261231-123456.png", &[]))
+                .unwrap();
+            idx.append(&mk("h10", "mmexport1234567890.jpg", &[]))
+                .unwrap();
+            idx.append(&mk("h11", "beach_sunset.jpg", &[])).unwrap();
         }
         assert_eq!(
             engine.tags_for_hash("h6"),
             vec!["one", "two", "three", "four"]
         );
+        for h in ["h7", "h8", "h9", "h10"] {
+            assert!(engine.tags_for_hash(h).is_empty(), "{h}");
+        }
+        assert_eq!(engine.tags_for_hash("h11"), vec!["beach", "sunset"]);
         assert!(engine.tags_for_hash("missing").is_empty());
     }
 }
