@@ -251,6 +251,7 @@ Example monthly cron:
   Without models, search matches file names only. Models are never bundled —
   download them in Settings → Search & AI, or copy a models folder and point
   `--models-dir` at it.
+- **Location**: photo/video geo metadata (EXIF GPS, XMP, QuickTime `©xyz` / ISO 6709 atoms — including Samsung Motion Photos) is reverse-geocoded offline to a city/country from a bundled gazetteer (GeoNames CC BY 4.0 + Natural Earth). Place names join semantic search, reels ("Georgia memories") and a Places filter; HEIC geo and videos without location atoms are not scanned.
 - **Faces**: the buffalo_l face model (~190 MB) carries the InsightFace
   non-commercial research license and is optional; without it photos show no
   face boxes. Face backfill scans photos in the background after startup;

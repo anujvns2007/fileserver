@@ -8,6 +8,7 @@ pub mod embed_llama;
 pub mod external;
 pub mod extract;
 pub mod faces;
+pub mod geo;
 pub mod index;
 pub mod models;
 pub mod rank;
@@ -270,6 +271,15 @@ pub fn chunks_to_record_with_model(
     }
 }
 
+/// Lowercase alphanumeric tokens of a place name ("United Arab Emirates" ->
+/// ["united","arab","emirates"], "Tbilisi" -> ["tbilisi"]). Drops 1-2 char words.
+fn place_tokens(name: &str) -> Vec<String> {
+    name.split(|c: char| !c.is_alphanumeric())
+        .map(|w| w.to_lowercase())
+        .filter(|w| w.len() >= 3)
+        .collect()
+}
+
 /// Image extensions eligible for face detection.
 pub fn is_image_name(name: &str) -> bool {
     let e = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
@@ -386,6 +396,8 @@ pub struct SearchEngine {
     faces: Mutex<ModelSlot<faces::FaceEngine>>,
     /// Per-image face detections + named people (faces.jsonl / people.json).
     face_store: Mutex<faces::FaceStore>,
+    /// Per-file coordinates + resolved place names (geo.jsonl).
+    geo_store: Mutex<geo::GeoStore>,
 }
 
 impl SearchEngine {
@@ -419,6 +431,7 @@ impl SearchEngine {
             external_streams: Mutex::new(HashMap::new()),
             faces: Mutex::new(ModelSlot::Unloaded),
             face_store: Mutex::new(faces::FaceStore::open(&cfg_dest_for_faces)),
+            geo_store: Mutex::new(geo::GeoStore::open(&cfg_dest_for_faces)),
         });
         engine.load_settings();
         // Anything indexed for a file that no longer exists (deleted while the
@@ -463,6 +476,7 @@ impl SearchEngine {
             .expect("spawn search worker");
         engine.backfill();
         engine.backfill_faces();
+        engine.backfill_geo();
         engine
     }
 
@@ -923,6 +937,42 @@ impl SearchEngine {
 
         // Record carries the active backend's model id so switching backends re-embeds.
         rec.model = active_model.clone();
+        // Location metadata: store the resolved place for every photo/video (also
+        // for skipped records so the backfill does not rescan it), and fold the
+        // place into the image chunk text so semantic search ("photos from
+        // Georgia") and reel themes can use it.
+        if geo::is_photo_or_video(&job.name) {
+            let place = self.index_geo_for(&job.hash, &job.path);
+            if let Some(p) = &place {
+                for c in rec.chunks.iter_mut() {
+                    if c.kind == "image" && !c.text.to_lowercase().contains(&p.label.to_lowercase())
+                    {
+                        c.text = format!("{} — {} ({:.3}, {:.3})", c.text, p.label, p.lat, p.lon);
+                    }
+                }
+                // A text chunk for the place so the image is also matched by text
+                // embeddings (the vision vector only sees pixels): "photos taken in
+                // Georgia" finds the Georgian photos.
+                if !rec.chunks.iter().any(|c| c.kind == "place") {
+                    let city = p.city.as_deref().unwrap_or("");
+                    let country = p.country.as_deref().unwrap_or("");
+                    let text = if city.is_empty() {
+                        format!("Photo taken in {} ({:.3}, {:.3})", country, p.lat, p.lon)
+                    } else {
+                        format!(
+                            "Photo taken in {}, {} ({:.3}, {:.3})",
+                            city, country, p.lat, p.lon
+                        )
+                    };
+                    rec.chunks.push(Chunk {
+                        kind: "place".into(),
+                        text,
+                        ts: None,
+                        vec: None,
+                    });
+                }
+            }
+        }
         // Embed chunks if the embed model is ready and the record has work.
         if rec.status == "indexed" {
             if let Some(emb) = self.ensure_embed() {
@@ -1008,6 +1058,102 @@ impl SearchEngine {
         }
     }
 
+    /// Extract coordinates + resolve the place for one photo/video hash and store
+    /// it in geo.jsonl (idempotent: an existing record is reused, not rescanned).
+    pub fn index_geo_for(&self, hash: &str, path: &std::path::Path) -> Option<geo::GeoPlace> {
+        {
+            let gs = self.geo_store.lock().unwrap();
+            if gs.has(hash) {
+                return gs.place(hash).cloned();
+            }
+        }
+        let place = geo::extract_coords(path).and_then(|(lat, lon)| geo::place_for(lat, lon));
+        if let Err(e) = self.geo_store.lock().unwrap().set(hash, place.clone()) {
+            tracing::warn!("search: geo save failed for {hash}: {e}");
+        }
+        place
+    }
+
+    /// Scan visible photos/videos that have no geo record yet (background thread).
+    /// Records a `place: null` entry for files without usable coordinates so the
+    /// scan is not repeated on the next start.
+    pub fn backfill_geo(self: &Arc<Self>) {
+        let engine = Arc::clone(self);
+        std::thread::Builder::new()
+            .name("geo-backfill".into())
+            .spawn(move || {
+                let mut listed = HashSet::new();
+                let mut todo: Vec<(String, PathBuf)> = Vec::new();
+                for rec in engine.store.devices_snapshot() {
+                    for e in engine.store.list(&rec.slug) {
+                        if !listed.insert(e.hash.clone())
+                            || !geo::is_photo_or_video(&e.name)
+                            || engine.geo_store.lock().unwrap().has(&e.hash)
+                        {
+                            continue;
+                        }
+                        todo.push((
+                            e.hash.clone(),
+                            engine.store.files_dir(&rec.slug).join(&e.stored_as),
+                        ));
+                    }
+                }
+                for (hash, path) in todo {
+                    if !engine.store_has_hash(&hash) {
+                        continue;
+                    }
+                    if engine.index_geo_for(&hash, &path).is_some() {
+                        engine.attach_place_to_record(&hash);
+                    }
+                }
+            })
+            .ok();
+    }
+
+    /// Fold the resolved place into an already-indexed record (records embedded
+    /// before geo existed): add the place text chunk, embed it, append the record.
+    /// No-op when the record is missing, skipped, or already has a place chunk.
+    pub fn attach_place_to_record(&self, hash: &str) {
+        let Some(place) = self.geo_place_for(hash) else {
+            return;
+        };
+        let existing = self.index.lock().unwrap().last_by_hash().get(hash).cloned();
+        let Some(mut rec) = existing else {
+            return;
+        };
+        if rec.status != "indexed" || rec.chunks.iter().any(|c| c.kind == "place") {
+            return;
+        }
+        let city = place.city.as_deref().unwrap_or("");
+        let country = place.country.as_deref().unwrap_or("");
+        let text = if city.is_empty() {
+            format!(
+                "Photo taken in {} ({:.3}, {:.3})",
+                country, place.lat, place.lon
+            )
+        } else {
+            format!(
+                "Photo taken in {}, {} ({:.3}, {:.3})",
+                city, country, place.lat, place.lon
+            )
+        };
+        let mut chunk = Chunk {
+            kind: "place".into(),
+            text,
+            ts: None,
+            vec: None,
+        };
+        if let Some(emb) = self.ensure_embed() {
+            if let Ok(v) = emb.embed_text(&embed::doc_prefix(&rec.title, &chunk.text), false) {
+                chunk.vec = Some(v);
+                rec.vectors = true;
+            }
+        }
+        rec.chunks.push(chunk);
+        let mut idx = self.index.lock().unwrap();
+        let _ = idx.append(&rec);
+    }
+
     /// Queue face detection for every visible image that has no faces yet
     /// (runs on a background thread so callers such as startup/settings never block).
     pub fn backfill_faces(self: &Arc<Self>) {
@@ -1084,6 +1230,159 @@ impl SearchEngine {
             })
             .unwrap_or_default();
         serde_json::json!({"ok": true, "hash": hash, "faces": list, "model_ready": self.faces_ready()})
+    }
+
+    /// Geo info for one hash (coordinates + resolved place, or null).
+    pub fn geo_json(&self, hash: &str) -> serde_json::Value {
+        let gs = self.geo_store.lock().unwrap();
+        match gs.place(hash) {
+            Some(p) => serde_json::json!({"ok": true, "hash": hash, "place": p}),
+            None => serde_json::json!({"ok": true, "hash": hash, "place": null}),
+        }
+    }
+
+    /// Places present in the visible library, grouped by place key: each entry has
+    /// `key`, `label`, `city`, `country`, `cc`, `lat`, `lon` (mean of its points),
+    /// `count` and the photo hashes.
+    pub fn geo_places(&self, filters: &rank::Filters) -> Vec<serde_json::Value> {
+        let gs = self.geo_store.lock().unwrap();
+        let mut groups: HashMap<String, (geo::GeoPlace, Vec<String>, f64, f64)> = HashMap::new();
+        for rec in gs.records() {
+            let Some(p) = &rec.place else {
+                continue;
+            };
+            if !filters.visible.contains_key(&rec.hash) {
+                continue;
+            }
+            if !filters.devices.is_empty()
+                && !filters
+                    .devices
+                    .iter()
+                    .any(|d| filters.visible.get(&rec.hash) == Some(d))
+            {
+                continue;
+            }
+            let e = groups
+                .entry(p.key.clone())
+                .or_insert_with(|| (p.clone(), Vec::new(), 0.0, 0.0));
+            e.1.push(rec.hash.clone());
+            e.2 += p.lat;
+            e.3 += p.lon;
+        }
+        let mut out: Vec<serde_json::Value> = groups
+            .into_iter()
+            .map(|(key, (p, hashes, slat, slon))| {
+                let n = hashes.len() as f64;
+                serde_json::json!({
+                    "key": key, "label": p.label, "city": p.city, "country": p.country,
+                    "cc": p.cc, "lat": slat / n, "lon": slon / n,
+                    "count": hashes.len(), "hashes": hashes,
+                })
+            })
+            .collect();
+        out.sort_by(|a, b| {
+            b["count"]
+                .as_u64()
+                .cmp(&a["count"].as_u64())
+                .then_with(|| a["label"].as_str().cmp(&b["label"].as_str()))
+        });
+        out
+    }
+
+    /// Hashes with coordinates within `radius_km` of (lat, lon), visible to filter.
+    pub fn geo_near(
+        &self,
+        lat: f64,
+        lon: f64,
+        radius_km: f64,
+        filters: &rank::Filters,
+    ) -> Vec<String> {
+        let gs = self.geo_store.lock().unwrap();
+        let mut out = Vec::new();
+        for rec in gs.records() {
+            let Some(p) = &rec.place else {
+                continue;
+            };
+            if !filters.visible.contains_key(&rec.hash) {
+                continue;
+            }
+            if !filters.devices.is_empty()
+                && !filters
+                    .devices
+                    .iter()
+                    .any(|d| filters.visible.get(&rec.hash) == Some(d))
+            {
+                continue;
+            }
+            if geo::haversine_km(lat, lon, p.lat, p.lon) <= radius_km {
+                out.push(rec.hash.clone());
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// Place label for one hash (used for badges / reel tags).
+    pub fn geo_place_for(&self, hash: &str) -> Option<geo::GeoPlace> {
+        self.geo_store.lock().unwrap().place(hash).cloned()
+    }
+
+    /// `(key, label)` of the hash's place for library listings, or None.
+    pub fn geo_key_label(&self, hash: &str) -> Option<(String, String)> {
+        self.geo_store
+            .lock()
+            .unwrap()
+            .place(hash)
+            .map(|p| (p.key.clone(), p.label.clone()))
+    }
+
+    /// Tokens that come from the hash's place (key/country/city) — used to keep
+    /// daily reel themes free of place names (those belong to place reels).
+    pub fn place_tag_tokens(&self, hash: &str) -> HashSet<String> {
+        let mut out = HashSet::new();
+        if let Some(p) = self.geo_place_for(hash) {
+            out.insert(p.key.to_lowercase());
+            for t in [p.country.as_deref(), p.city.as_deref()]
+                .into_iter()
+                .flatten()
+            {
+                for tok in place_tokens(t) {
+                    out.insert(tok);
+                }
+            }
+        }
+        out
+    }
+
+    /// Record a geo place for a hash directly (tests, imports).
+    pub fn set_geo_place(&self, hash: &str, place: Option<geo::GeoPlace>) -> std::io::Result<()> {
+        self.geo_store.lock().unwrap().set(hash, place)
+    }
+
+    /// Hashes whose place key (or country/city label, case-insensitive) is in
+    /// `filters.places` — any-match.
+    fn geo_hashes_for_places(&self, filters: &rank::Filters) -> HashSet<String> {
+        let wants: Vec<String> = filters.places.iter().map(|p| p.to_lowercase()).collect();
+        let gs = self.geo_store.lock().unwrap();
+        let mut out = HashSet::new();
+        for rec in gs.records() {
+            let Some(p) = &rec.place else {
+                continue;
+            };
+            let city = p.city.as_deref().unwrap_or("").to_lowercase();
+            let country = p.country.as_deref().unwrap_or("").to_lowercase();
+            let label = p.label.to_lowercase();
+            if wants.iter().any(|w| {
+                *w == p.key.to_lowercase()
+                    || *w == city
+                    || *w == country
+                    || *w == label
+                    || p.key.to_lowercase().starts_with(&format!("{w}-"))
+            }) {
+                out.insert(rec.hash.clone());
+            }
+        }
+        out
     }
 
     /// JPEG crop of face `idx` in `hash` (for face chips in the UI).
@@ -1238,10 +1537,22 @@ impl SearchEngine {
             {
                 continue;
             }
+            if !filters.places.is_empty() && !filters.geo_hashes.contains(&hash) {
+                continue;
+            }
+            let mut badges: Vec<String> = vec![if recognized {
+                "face match"
+            } else {
+                "tagged face"
+            }
+            .to_string()];
+            if let Some(p) = self.geo_place_for(&hash) {
+                badges.push(format!("place: {}", p.label));
+            }
             out.push(serde_json::json!({
                 "name": name_f, "stored_as": stored_as, "device": device, "category": category,
                 "mime": mime, "size": size, "received": received, "score": score as f64 + 1.0,
-                "snippet": format!("Face: {label}"), "badges": [if recognized { "face match" } else { "tagged face" }],
+                "snippet": format!("Face: {label}"), "badges": badges,
                 "chunk_ts": null, "hash": hash,
             }));
         }
@@ -1249,10 +1560,18 @@ impl SearchEngine {
     }
 
     /// Sync search (called via spawn_blocking from the HTTP handler).
-    pub fn search(&self, query: &str, filters: rank::Filters, limit: usize) -> serde_json::Value {
+    pub fn search(
+        &self,
+        query: &str,
+        mut filters: rank::Filters,
+        limit: usize,
+    ) -> serde_json::Value {
         let limit = limit.clamp(1, 50);
         let q = query.trim();
         let missing = self.models_missing();
+        if !filters.places.is_empty() && filters.geo_hashes.is_empty() {
+            filters.geo_hashes = self.geo_hashes_for_places(&filters);
+        }
         if q.is_empty() {
             return serde_json::json!({"ok": true, "mode": "empty", "results": [], "models_missing": missing, "query": q});
         }
@@ -1336,6 +1655,9 @@ impl SearchEngine {
             let mut badges = r.badges.clone();
             if let Some(faces) = self.face_labels_phrase(&r.hash) {
                 badges.push(faces.clone());
+            }
+            if let Some(p) = self.geo_place_for(&r.hash) {
+                badges.push(format!("place: {}", p.label));
             }
             results.push(serde_json::json!({
                 "name": name, "stored_as": stored_as, "device": device, "category": category, "mime": mime,
@@ -1786,6 +2108,7 @@ impl SearchEngine {
         }
         self.backfill();
         self.backfill_faces();
+        self.backfill_geo();
     }
 
     /// Snapshot of settings for the Settings UI.
@@ -1853,7 +2176,13 @@ impl SearchEngine {
                 tracing::warn!("search: faces remove failed for {hash}: {e}");
                 false
             });
-        removed || faces
+        let geo = self
+            .geo_store
+            .lock()
+            .unwrap()
+            .remove_many(&[hash.to_string()])
+            > 0;
+        removed || faces || geo
     }
 
     /// Forget several hashes at once (bin purge / expiry); one index rewrite.
@@ -1870,6 +2199,8 @@ impl SearchEngine {
                 Err(e) => tracing::warn!("search: faces remove failed for {h}: {e}"),
             }
         }
+        drop(fs);
+        self.geo_store.lock().unwrap().remove_many(hashes);
         n
     }
 
@@ -1901,6 +2232,14 @@ impl SearchEngine {
             .map(|r| r.hash.clone())
             .filter(|h| !live.contains(h))
             .collect();
+        let orphan_geo: Vec<String> = self
+            .geo_store
+            .lock()
+            .unwrap()
+            .records()
+            .map(|r| r.hash.clone())
+            .filter(|h| !live.contains(h))
+            .collect();
         let n = self.index.lock().unwrap().remove_many(&orphan_idx);
         {
             let mut fs = self.face_store.lock().unwrap();
@@ -1909,6 +2248,9 @@ impl SearchEngine {
                     tracing::warn!("search: faces remove failed for {h}: {e}");
                 }
             }
+        }
+        if !orphan_geo.is_empty() {
+            self.geo_store.lock().unwrap().remove_many(&orphan_geo);
         }
         n
     }
@@ -1983,10 +2325,21 @@ impl SearchEngine {
     /// when the hash is not indexed yet.
     pub fn tags_for_hash(&self, hash: &str) -> Vec<String> {
         let idx = self.index.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(rec) = idx.last_by_hash().get(hash) else {
+        let rec_opt = idx.last_by_hash().get(hash);
+        let place = self.geo_place_for(hash);
+        if rec_opt.is_none() && place.is_none() {
             return Vec::new();
-        };
+        }
         let mut out = Vec::new();
+        if let Some(rec) = rec_opt {
+            self.title_tags(rec, &mut out);
+        }
+        self.place_tags(&place, &mut out);
+        out
+    }
+
+    fn title_tags(&self, rec: &IndexRecord, out: &mut Vec<String>) {
+        let _ = out;
         let text = if rec.title.trim().is_empty() {
             &rec.source
         } else {
@@ -2064,7 +2417,29 @@ impl SearchEngine {
         if rec.chunks.iter().any(|c| c.kind == "spoken") && !out.iter().any(|t| t == "spoken") {
             out.push("spoken".to_string());
         }
-        out
+    }
+
+    /// Place tags from geo metadata become reel themes ("georgia", "tbilisi").
+    fn place_tags(&self, place: &Option<geo::GeoPlace>, out: &mut Vec<String>) {
+        let Some(p) = place else {
+            return;
+        };
+        if !out.contains(&p.key) && !p.key.is_empty() {
+            out.push(p.key.clone());
+        }
+        for tag in [p.country.as_deref(), p.city.as_deref()] {
+            let Some(t) = tag else { continue };
+            for tok in place_tokens(t) {
+                if !out.contains(&tok) {
+                    out.push(tok);
+                }
+            }
+        }
+    }
+
+    /// All place records resolved for visible photos: (hash, place).
+    pub fn geo_for_hash(&self, hash: &str) -> Option<geo::GeoPlace> {
+        self.geo_place_for(hash)
     }
 
     pub fn models_list(&self) -> Vec<serde_json::Value> {
@@ -2266,6 +2641,125 @@ mod engine_tests {
             vectors,
             chunks: vec![],
         }
+    }
+
+    #[test]
+    fn place_filter_and_place_badge_on_search_results() {
+        let d = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::store::Store::open(d.path().join("dest")).unwrap());
+        let cfg = SearchConfig {
+            dest: d.path().join("dest"),
+            models_dir: d.path().join("models"),
+            owned_models_dir: false,
+        };
+        let engine = SearchEngine::new(cfg, Arc::clone(&store));
+        let login = store.register("geo1", "pass").unwrap();
+        let mut hashes = Vec::new();
+        for (i, (name, _place)) in [("trip_to_georgia.jpg", true), ("holiday_beach.jpg", false)]
+            .iter()
+            .enumerate()
+        {
+            let tmp = store.temp_path();
+            let body = format!("geofile-{i}");
+            std::fs::write(&tmp, body.as_bytes()).unwrap();
+            let h = crate::store::sha256_hex(body.as_bytes());
+            store
+                .record(
+                    &login.slug,
+                    &tmp,
+                    h.clone(),
+                    name,
+                    "photo",
+                    "x",
+                    body.len() as i64,
+                    "image/jpeg",
+                )
+                .unwrap();
+            hashes.push(h);
+        }
+        // Index records with a place in the chunk text for both; only the first
+        // image has a geo record.
+        let mk = |hash: &str, title: &str, text: &str| IndexRecord {
+            v: 1,
+            hash: hash.into(),
+            model: embed::EMBED_MODEL_ID.into(),
+            title: title.into(),
+            source: "vision".into(),
+            status: "indexed".into(),
+            reason: None,
+            vectors: false,
+            chunks: vec![Chunk {
+                kind: "image".into(),
+                text: text.into(),
+                ts: None,
+                vec: None,
+            }],
+        };
+        {
+            let mut idx = engine.index.lock().unwrap();
+            idx.append(&mk(
+                &hashes[0],
+                "trip_to_georgia.jpg",
+                "trip_to_georgia.jpg — Tbilisi, Georgia (41.714, 44.840)",
+            ))
+            .unwrap();
+            idx.append(&mk(&hashes[1], "holiday_beach.jpg", "holiday_beach.jpg"))
+                .unwrap();
+        }
+        let place = geo::GeoPlace {
+            lat: 41.7141,
+            lon: 44.8403,
+            city: Some("Tbilisi".into()),
+            country: Some("Georgia".into()),
+            cc: Some("GE".into()),
+            label: "Tbilisi, Georgia".into(),
+            key: "georgia".into(),
+        };
+        engine
+            .geo_store
+            .lock()
+            .unwrap()
+            .set(&hashes[0], Some(place))
+            .unwrap();
+        engine
+            .geo_store
+            .lock()
+            .unwrap()
+            .set(&hashes[1], None)
+            .unwrap();
+        let f = rank::Filters {
+            visible: visible_hashes(&store),
+            ..Default::default()
+        };
+        // No place filter: both match "trip" / "holiday" via lexical chunk text, and
+        // the Georgian photo carries a place badge.
+        let res = engine.search("tbilisi", f.clone(), 10);
+        let rows = res["results"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "{res}");
+        assert!(rows[0]["badges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b == "place: Tbilisi, Georgia"));
+        // Place filter restricts to the place's hashes.
+        let mut g = f.clone();
+        g.places = vec!["georgia".into()];
+        let res = engine.search("holiday", g, 10);
+        assert!(res["results"].as_array().unwrap().is_empty(), "{res}");
+        let mut g2 = f.clone();
+        g2.places = vec!["georgia".into()];
+        let res = engine.search("tbilisi", g2, 10);
+        assert_eq!(res["results"].as_array().unwrap().len(), 1, "{res}");
+        // geo_places groups by key; geo_near finds the point.
+        let places = engine.geo_places(&f);
+        assert_eq!(places.len(), 1);
+        assert_eq!(places[0]["key"], "georgia");
+        assert_eq!(places[0]["count"], 1);
+        assert_eq!(
+            engine.geo_near(41.70, 44.80, 10.0, &f),
+            vec![hashes[0].clone()]
+        );
+        assert!(engine.geo_near(0.0, 0.0, 10.0, &f).is_empty());
     }
 
     #[test]

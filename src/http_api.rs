@@ -368,6 +368,9 @@ pub fn router(state: AppState) -> Router {
                 .push(Router::with_path("api/faces/crop").get(face_crop_handler))
                 .push(Router::with_path("api/faces/people").get(people_list_handler))
                 .push(Router::with_path("api/faces/people/{id}").delete(people_delete_handler))
+                .push(Router::with_path("api/geo").get(geo_get_handler))
+                .push(Router::with_path("api/geo/places").get(geo_places_handler))
+                .push(Router::with_path("api/geo/near").get(geo_near_handler))
                 .push(Router::with_path("api/search/reindex").post(search_reindex_handler))
                 .push(
                     Router::with_path("api/admin/quota")
@@ -982,11 +985,17 @@ async fn files_handler(req: &mut Request, depot: &mut Depot, res: &mut Response)
         let mut items: Vec<Value> = Vec::new();
         for rec in st.store().devices_snapshot() {
             for e in st.store().list(&rec.slug) {
-                items.push(json!({
+                let mut item = json!({
                     "name": e.name, "hash": e.hash, "category": e.category, "source": e.source,
                     "size": e.size, "mime": e.mime, "received": e.received, "stored_as": e.stored_as,
                     "device": rec.slug,
-                }));
+                });
+                if let Some(se) = &st.search {
+                    if let Some((key, label)) = se.geo_key_label(&e.hash) {
+                        item["place"] = json!({"key": key, "label": label});
+                    }
+                }
+                items.push(item);
             }
         }
         items.sort_by(|a, b| b["received"].as_str().cmp(&a["received"].as_str()));
@@ -1008,12 +1017,19 @@ async fn files_handler(req: &mut Request, depot: &mut Depot, res: &mut Response)
         Ok((slug, store)) => {
             let (offset, limit) = page_params(req);
             let (entries, count, total) = store.list_page(&slug, offset, limit);
+            let search = state(depot).search.clone();
             let items: Vec<Value> = entries.into_iter().map(|e| {
-                json!({
+                let mut item = json!({
                     "name": e.name, "hash": e.hash, "category": e.category, "source": e.source,
                     "size": e.size, "mime": e.mime, "received": e.received, "stored_as": e.stored_as,
                     "device": slug,
-                })
+                });
+                if let Some(se) = &search {
+                    if let Some((key, label)) = se.geo_key_label(&e.hash) {
+                        item["place"] = json!({"key": key, "label": label});
+                    }
+                }
+                item
             }).collect();
             json_resp(
                 res,
@@ -1413,11 +1429,17 @@ async fn admin_files_handler(req: &mut Request, depot: &mut Depot, res: &mut Res
         let devices = st.store().devices_snapshot();
         for rec in devices {
             for e in st.store().list(&rec.slug) {
-                items.push(json!({
+                let mut item = json!({
                     "device": rec.slug, "name": e.name, "hash": e.hash, "category": e.category,
                     "source": e.source, "size": e.size, "mime": e.mime, "received": e.received,
                     "stored_as": e.stored_as,
-                }));
+                });
+                if let Some(se) = &st.search {
+                    if let Some((key, label)) = se.geo_key_label(&e.hash) {
+                        item["place"] = json!({"key": key, "label": label});
+                    }
+                }
+                items.push(item);
             }
         }
     }
@@ -2284,9 +2306,20 @@ fn search_filters(
                 .collect()
         })
         .unwrap_or_default();
+    let places: Vec<String> = q
+        .get("place")
+        .map(|s| {
+            s.split(',')
+                .map(|p| p.trim().to_lowercase())
+                .filter(|p| !p.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
     let mut f = crate::search::rank::Filters {
         devices: Vec::new(),
         kinds,
+        places,
+        geo_hashes: std::collections::HashSet::new(),
         visible: crate::search::visible_hashes(st.store()),
     };
     let logged_in = auth_slug(req, depot).is_some();
@@ -2331,10 +2364,19 @@ async fn search_handler(req: &mut Request, depot: &mut Depot, res: &mut Response
             .and_then(|v| v.parse::<usize>().ok())
             .unwrap_or(30)
             .clamp(1, 50);
-        let filters = match search_filters(req, depot, st) {
+        let mut filters = match search_filters(req, depot, st) {
             Ok(f) => f,
             Err((code, msg)) => return json_resp(res, code, json!({"ok": false, "error": msg})),
         };
+        if !filters.places.is_empty() {
+            // No search engine: resolve the place filter from the store-level geo index.
+            filters.geo_hashes = crate::search::geo::places_hashes(
+                st.store().dest(),
+                &filters.places,
+                &filters.visible,
+                &filters.devices,
+            );
+        }
         let visible = crate::search::visible_hashes(st.store());
         let titles = crate::search::visible_titles(st.store());
         let hits =
@@ -3074,6 +3116,199 @@ async fn face_crop_handler(req: &mut Request, depot: &mut Depot, res: &mut Respo
     }
 }
 
+// ---------- geo ----------
+
+/// GET /api/geo?hash=<hash> — coordinates + resolved place for one photo/video.
+#[handler]
+async fn geo_get_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    if auth_slug(req, depot).is_none() && !is_loopback(req) {
+        return auth_err(res, (StatusCode::UNAUTHORIZED, "login required"));
+    }
+    let hash = q_or_header(req, "hash", "x-hash");
+    if hash.is_empty() {
+        return json_resp(
+            res,
+            StatusCode::BAD_REQUEST,
+            json!({"ok": false, "error": "hash required"}),
+        );
+    }
+    let st = state(depot);
+    let Some(e) = &st.search else {
+        return json_resp(
+            res,
+            StatusCode::OK,
+            json!({"ok": true, "hash": hash, "place": null}),
+        );
+    };
+    let engine = Arc::clone(e);
+    let h = hash.clone();
+    match tokio::task::spawn_blocking(move || engine.geo_json(&h)).await {
+        Ok(v) => json_resp(res, StatusCode::OK, v),
+        Err(err) => json_resp(
+            res,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({"ok": false, "error": err.to_string()}),
+        ),
+    }
+}
+
+/// GET /api/geo/places — places in the visible library with counts (for a
+/// "places" picker / location filter): [{key,label,city,country,cc,lat,lon,count,hashes}].
+#[handler]
+async fn geo_places_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    if auth_slug(req, depot).is_none() && !is_loopback(req) {
+        return auth_err(res, (StatusCode::UNAUTHORIZED, "login required"));
+    }
+    let st = state(depot);
+    let Some(e) = &st.search else {
+        return json_resp(res, StatusCode::OK, json!({"ok": true, "places": []}));
+    };
+    // Same scope rules as /api/search (logged-in family or loopback).
+    let q = req
+        .uri()
+        .query()
+        .map(urllib::parse_query)
+        .unwrap_or_default();
+    let device = q.get("device").cloned().unwrap_or_default();
+    let mut filters = crate::search::rank::Filters {
+        visible: crate::search::visible_hashes(st.store()),
+        ..Default::default()
+    };
+    if !device.trim().is_empty() {
+        for part in device.split(',') {
+            let name = part.trim();
+            if name.is_empty() {
+                continue;
+            }
+            match st.store().slug_for_device(name) {
+                Some(slug) => {
+                    if !filters.devices.contains(&slug) {
+                        filters.devices.push(slug);
+                    }
+                }
+                None => {
+                    return json_resp(
+                        res,
+                        StatusCode::BAD_REQUEST,
+                        json!({"ok": false, "error": "unknown device"}),
+                    )
+                }
+            }
+        }
+    }
+    let engine = Arc::clone(e);
+    match tokio::task::spawn_blocking(move || engine.geo_places(&filters)).await {
+        Ok(places) => json_resp(res, StatusCode::OK, json!({"ok": true, "places": places})),
+        Err(err) => json_resp(
+            res,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({"ok": false, "error": err.to_string()}),
+        ),
+    }
+}
+
+/// GET /api/geo/near?lat=&lon=&radius_km= — visible files within the radius.
+#[handler]
+async fn geo_near_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    if auth_slug(req, depot).is_none() && !is_loopback(req) {
+        return auth_err(res, (StatusCode::UNAUTHORIZED, "login required"));
+    }
+    let st = state(depot);
+    let q = req
+        .uri()
+        .query()
+        .map(urllib::parse_query)
+        .unwrap_or_default();
+    let lat = q.get("lat").and_then(|v| v.parse::<f64>().ok());
+    let lon = q.get("lon").and_then(|v| v.parse::<f64>().ok());
+    let radius = q
+        .get("radius_km")
+        .and_then(|v| v.parse::<f64>().ok())
+        .unwrap_or(50.0)
+        .clamp(0.5, 20000.0);
+    let (Some(lat), Some(lon)) = (lat, lon) else {
+        return json_resp(
+            res,
+            StatusCode::BAD_REQUEST,
+            json!({"ok": false, "error": "lat and lon required"}),
+        );
+    };
+    let Some(e) = &st.search else {
+        return json_resp(
+            res,
+            StatusCode::OK,
+            json!({"ok": true, "hashes": [], "items": []}),
+        );
+    };
+    let mut filters = crate::search::rank::Filters {
+        visible: crate::search::visible_hashes(st.store()),
+        ..Default::default()
+    };
+    let device = q.get("device").cloned().unwrap_or_default();
+    if !device.trim().is_empty() {
+        for part in device.split(',') {
+            let name = part.trim();
+            if name.is_empty() {
+                continue;
+            }
+            match st.store().slug_for_device(name) {
+                Some(slug) => {
+                    if !filters.devices.contains(&slug) {
+                        filters.devices.push(slug);
+                    }
+                }
+                None => {
+                    return json_resp(
+                        res,
+                        StatusCode::BAD_REQUEST,
+                        json!({"ok": false, "error": "unknown device"}),
+                    )
+                }
+            }
+        }
+    }
+    let engine = Arc::clone(e);
+    let hashes = match tokio::task::spawn_blocking(move || {
+        engine.geo_near(lat, lon, radius, &filters)
+    })
+    .await
+    {
+        Ok(h) => h,
+        Err(err) => {
+            return json_resp(
+                res,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({"ok": false, "error": err.to_string()}),
+            )
+        }
+    };
+    // Attach library metadata for each hash (first visible copy).
+    let mut items: Vec<Value> = Vec::new();
+    let live = live_media(st.store());
+    for rec in st.store().devices_snapshot() {
+        for en in st.store().list(&rec.slug) {
+            if hashes.contains(&en.hash) && live.contains(&(rec.slug.clone(), en.stored_as.clone()))
+            {
+                let mut v = json!({
+                    "name": en.name, "hash": en.hash, "stored_as": en.stored_as, "device": rec.slug,
+                    "category": en.category, "mime": en.mime, "size": en.size, "received": en.received,
+                });
+                if let Some(e) = &st.search {
+                    if let Some(p) = e.geo_place_for(&en.hash) {
+                        v["place"] = serde_json::to_value(p).unwrap_or_default();
+                    }
+                }
+                items.push(v);
+            }
+        }
+    }
+    json_resp(
+        res,
+        StatusCode::OK,
+        json!({"ok": true, "hashes": hashes, "items": items}),
+    )
+}
+
 // ---------- reels ----------
 
 use std::collections::HashSet;
@@ -3231,12 +3466,20 @@ async fn reels_list_handler(req: &mut Request, depot: &mut Depot, res: &mut Resp
             }
         }
     };
+    let place = q.get("place").cloned().unwrap_or_default();
     let live = live_media(st.store());
     let today = reels_today(engine);
     let reels: Vec<Value> = engine
         .reels_store()
         .list(None)
         .into_iter()
+        .filter(|r| {
+            place.trim().is_empty()
+                || r.place
+                    .as_deref()
+                    .map(|p| p.eq_ignore_ascii_case(place.trim()))
+                    .unwrap_or(false)
+        })
         .filter_map(|r| filter_reel(r, &live, device.as_deref(), &today))
         .take(limit)
         .collect();

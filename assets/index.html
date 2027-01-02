@@ -395,12 +395,14 @@
   .librow select { background: var(--field); padding: 9px 8px; border: 1.5px solid var(--field-border); border-radius: 10px; font: inherit; font-size: 12px; background: var(--card); color: var(--ink); min-height: 40px; }
   .mfilters { display: flex; gap: 8px; flex-wrap: wrap; padding: 0; }
   .msel { position: relative; flex: 1 1 0; min-width: 0; max-width: 220px; }
+  .msel:last-child:nth-child(3) { flex: 1 1 100%; max-width: none; }
+
   .msel-btn { width: 100%; display: inline-flex; align-items: center; justify-content: space-between; gap: 6px; border: 1.5px solid var(--line); background: var(--field); border-radius: 12px; padding: 0 12px; min-height: 40px; font: inherit; font-size: 13px; font-weight: 650; color: var(--ink); cursor: pointer; }
   .msel-btn.on { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
   .msel-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .msel-btn .msel-lbl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
   .msel-btn .caret { font-size: 11px; opacity: .7; flex: none; }
-  .msel-pop { position: absolute; top: calc(100% + 6px); left: 0; z-index: 40; min-width: 220px; max-width: min(300px, 80vw); background: var(--card); border: 1.5px solid var(--line); border-radius: 14px; box-shadow: var(--shadow-lg); padding: 6px; display: flex; flex-direction: column; gap: 2px; }
+  .msel-pop { position: absolute; top: calc(100% + 6px); left: 0; z-index: 40; min-width: min(220px, calc(100vw - 36px)); max-width: min(300px, calc(100vw - 36px)); background: var(--card); border: 1.5px solid var(--line); border-radius: 14px; box-shadow: var(--shadow-lg); padding: 6px; display: flex; flex-direction: column; gap: 2px; }
   .msel-pop[hidden] { display: none; }
   .msel-opt { display: flex; align-items: center; gap: 10px; width: 100%; border: 0; background: transparent; color: var(--ink); font: inherit; font-size: 13px; font-weight: 600; padding: 0 10px; border-radius: 9px; text-align: left; min-height: 40px; cursor: pointer; }
   .msel-opt:hover { background: var(--accent-soft); }
@@ -723,6 +725,7 @@
     <div class="mfilters" id="mFilters">
       <div class="msel" id="mKindSel"><button class="msel-btn" type="button" aria-haspopup="listbox" aria-expanded="false"><span class="msel-lbl">All types</span><span class="caret" aria-hidden="true">▾</span></button><div class="msel-pop" role="listbox" aria-label="File types" hidden></div></div>
       <div class="msel" id="mUserSel"><button class="msel-btn" type="button" aria-haspopup="listbox" aria-expanded="false"><span class="msel-lbl">All users</span><span class="caret" aria-hidden="true">▾</span></button><div class="msel-pop" role="listbox" aria-label="Users" hidden></div></div>
+      <div class="msel" id="mPlaceSel" hidden><button class="msel-btn" type="button" aria-haspopup="listbox" aria-expanded="false"><span class="msel-lbl">All places</span><span class="caret" aria-hidden="true">▾</span></button><div class="msel-pop" role="listbox" aria-label="Places" hidden></div></div>
     </div>
     <div class="librow" id="libTools">
       <input type="search" id="mSearch" placeholder="Search by meaning or voice…" aria-label="Search files">
@@ -2184,6 +2187,7 @@
   let filesTab = "files";
   const mKinds = new Set();   // empty = all types
   const mUsers = new Set();   // empty = all users
+  const mPlaces = new Set();  // place keys; empty = all places
   let mQuery = "";
   let mSort = "newest";
   let mShown = 100;
@@ -2248,6 +2252,21 @@
       closeMsels();
       pop.hidden = !open;
       btn.setAttribute("aria-expanded", open ? "true" : "false");
+      if (open) {
+        // Keep the menu inside the viewport on narrow screens.
+        pop.style.left = "";
+        pop.style.right = "";
+        const r = pop.getBoundingClientRect();
+        const pad = 8;
+        if (r.right > innerWidth - pad) {
+          pop.style.left = "auto";
+          pop.style.right = "0";
+          const r2 = pop.getBoundingClientRect();
+          if (r2.left < pad) pop.style.left = (pad - r2.left) + "px";
+        } else if (r.left < pad) {
+          pop.style.left = (pad - r.left) + "px";
+        }
+      }
     };
     pop.onclick = (ev) => ev.stopPropagation();
   }
@@ -2259,6 +2278,7 @@
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeMsels(); });
   mselWire($("mKindSel"));
   mselWire($("mUserSel"));
+  mselWire($("mPlaceSel"));
 
   const M_KINDS = [
     { key: "all", label: "All", match: () => true },
@@ -2379,14 +2399,19 @@
   let mSearchTimer = null;
   function semanticsOn() { return mSearchResults !== null; }
   function mSearchKindParam() { return mKinds.size ? [...mKinds].join(",") : "all"; }
-  function mUserFilterRows(rows) { return mUsers.size ? rows.filter((it) => mUsers.has(it.device)) : rows; }
+  function mPlaceParam() { return mPlaces.size ? [...mPlaces].join(",") : ""; }
+  function mUserFilterRows(rows) {
+    // places are filtered server-side (?place=...); users client-side here
+    return mUsers.size ? rows.filter((it) => mUsers.has(it.device)) : rows;
+  }
   async function runSearch(query) {
     const q = (query || "").trim();
     const seq = ++mSearchSeq;
     if (!q) { mSearchResults = null; mSearchMode = ""; mSearchMissing = []; $("mSearchHint").textContent = ""; refreshFiles(); return; }
     $("mSearchHint").textContent = "Searching…";
     try {
-      const r = await fetch(`/api/search?q=${encodeURIComponent(q)}&all=1&kind=${encodeURIComponent(mSearchKindParam())}&limit=50&_=${Date.now()}`, { cache: "no-store", headers: authHeaders() });
+      const placeQ = mPlaceParam() ? `&place=${encodeURIComponent(mPlaceParam())}` : "";
+      const r = await fetch(`/api/search?q=${encodeURIComponent(q)}&all=1&kind=${encodeURIComponent(mSearchKindParam())}${placeQ}&limit=50&_=${Date.now()}`, { cache: "no-store", headers: authHeaders() });
       if (seq !== mSearchSeq) return;
       const j = await r.json();
       if (!j.ok) throw new Error(j.error || "search failed");
@@ -2629,6 +2654,21 @@
     const rerun = () => { mShown = 100; refreshFiles(); };
     mselRender($("mKindSel"), { label: "types", options: kindOpts, selected: mKinds, onChange: rerun });
     mselRender($("mUserSel"), { label: "users", options: users.map((u) => ({ key: u, label: u, count: userCounts[u] || 0 })), selected: mUsers, onChange: rerun });
+    // Places dropdown only appears when the library has located photos.
+    const placeSel = $("mPlaceSel");
+    const placeCounts = {};
+    for (const it of allItems) if (it.place && kindMatch(it)) placeCounts[it.place.key] = (placeCounts[it.place.key] || 0) + 1;
+    const placeKeys = Object.keys(placeCounts).sort((a, b) => placeCounts[b] - placeCounts[a]);
+    if (placeKeys.length) {
+      placeSel.hidden = false;
+    } else {
+      placeSel.hidden = true;
+      mPlaces.clear();
+    }
+    for (const k of [...mPlaces]) if (!placeKeys.includes(k)) mPlaces.delete(k);
+    const labels = {};
+    for (const it of allItems) if (it.place) labels[it.place.key] = it.place.label;
+    mselRender(placeSel, { label: "places", options: placeKeys.map((k) => ({ key: k, label: labels[k] || k, count: placeCounts[k] })), selected: mPlaces, onChange: rerun });
   }
   async function refreshFiles() {
     if (filesTab === "dupes") { return refreshDuplicates(); }
@@ -2654,15 +2694,16 @@
       const kindMatch = (it) => !mKinds.size || [...mKinds].some((k) => { const d = M_KINDS.find((x) => x.key === k); return d ? d.match(it.name) : true; });
       let items = allItems.filter(kindMatch);
       if (mUsers.size) items = items.filter((it) => mUsers.has(it.device));
+      if (mPlaces.size) items = items.filter((it) => it.place && mPlaces.has(it.place.key));
       const q = mQuery.trim().toLowerCase();
       if (q) items = items.filter((it) => (it.name || "").toLowerCase().includes(q) || (it.device || "").toLowerCase().includes(q));
       const rk = (it) => it.received || "";
       items = items.slice().sort((a, b) => mSort === "name" ? (a.name || "").localeCompare(b.name || "") : mSort === "largest" ? (b.size || 0) - (a.size || 0) : mSort === "oldest" ? rk(a).localeCompare(rk(b)) : rk(b).localeCompare(rk(a)));
       if (!items.length) {
-        const filtered = !!(q || mKinds.size || mUsers.size);
+        const filtered = !!(q || mKinds.size || mUsers.size || mPlaces.size);
         box.innerHTML = `<div class="empty">${allItems.length && filtered ? 'No files match. <button class="linkbtn" id="clearFilters">Clear filters</button>' : "Nothing received yet — pick a source above."}</div>`;
         const cf = $("clearFilters");
-        if (cf) cf.onclick = () => { mQuery = ""; $("mSearch").value = ""; mKinds.clear(); mUsers.clear(); exitSelect(); refreshFiles(); };
+        if (cf) cf.onclick = () => { mQuery = ""; $("mSearch").value = ""; mKinds.clear(); mUsers.clear(); mPlaces.clear(); exitSelect(); refreshFiles(); };
         updateBulkBar();
         return;
       }

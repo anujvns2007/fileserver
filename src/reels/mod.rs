@@ -5,7 +5,7 @@ pub mod music;
 pub mod select;
 pub mod store;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -29,6 +29,12 @@ pub struct Reel {
     pub subtitle: String,
     #[serde(default)]
     pub tags: Vec<String>,
+    /// Geo place key for place-based memory reels ("georgia"); None for daily reels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<String>,
+    /// Human place label ("Tbilisi, Georgia" / "Georgia") for place reels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place_label: Option<String>,
     #[serde(default)]
     pub items: Vec<ReelItem>,
     pub audio: Option<ReelAudio>,
@@ -163,6 +169,15 @@ pub fn slugify_tag(s: &str) -> String {
         "day".to_string()
     } else {
         out
+    }
+}
+
+/// Display form of a place label for a reel title ("Georgia" / "Tbilisi, Georgia").
+fn display_place(label: &str) -> String {
+    let mut c = label.chars();
+    match c.next() {
+        Some(f) => format!("{}{}", f.to_uppercase(), c.as_str()),
+        None => String::new(),
     }
 }
 
@@ -323,6 +338,19 @@ impl ReelsEngine {
                 .map(|s| s.tags_for_hash(hash))
                 .unwrap_or_default()
         };
+        // Daily theme splitting ignores place tokens: places get their own rolling
+        // memory reels (generate_place_reels) instead of a same-day duplicate.
+        let daily_tags_for = |hash: &str, name: &str| -> Vec<String> {
+            let place_tokens = self
+                .search
+                .as_ref()
+                .map(|s| s.place_tag_tokens(hash))
+                .unwrap_or_default();
+            tags_for(hash, name)
+                .into_iter()
+                .filter(|t| !place_tokens.contains(&t.to_lowercase()))
+                .collect()
+        };
         let mut published: Vec<String> = Vec::new();
         let mut changed_ids: Vec<String> = Vec::new();
         let existing = self.rstore.list(None);
@@ -352,7 +380,7 @@ impl ReelsEngine {
             let saved = self.rstore.saved_counts();
             let day_existing: Vec<&Reel> = existing.iter().filter(|r| r.date == day).collect();
             let mut day_ids: Vec<String> = Vec::new();
-            for mut d in split_themes(&day, &chosen, &tags_for, cfg.per_day, MAX_ITEMS) {
+            for mut d in split_themes(&day, &chosen, &daily_tags_for, cfg.per_day, MAX_ITEMS) {
                 // R14: saved items move to the front of the reel (highest count first, then
                 // original order); the chosen set is unchanged.
                 d.items.sort_by(|a, b| {
@@ -401,6 +429,8 @@ impl ReelsEngine {
                     title: d.title,
                     subtitle: subtitle_for(n_photos, n_videos),
                     tags: d.tags,
+                    place: None,
+                    place_label: None,
                     items,
                     audio: None,
                     created_at: now_utc_human(),
@@ -413,6 +443,11 @@ impl ReelsEngine {
             // Regeneration replaces the day's set; days that now yield no reel lose theirs.
             self.rstore.retain_day(&day, &day_ids);
         }
+        // Place memory reels ("Georgia memories"): every place with at least
+        // PLACE_MIN_ITEMS media gets one rolling reel (id `place-<key>`), refreshed
+        // from all media in that place regardless of the upload day.
+        let place_ids = self.generate_place_reels(&media, &existing, now);
+        self.rstore.retain_place_reels(&place_ids);
         self.rstore.prune(today);
         *self
             .last_generated
@@ -424,6 +459,116 @@ impl ReelsEngine {
             }
         }
         published.len()
+    }
+
+    /// Rolling place reels ("Georgia memories"): group live media by geo place,
+    /// keep places with at least PLACE_MIN_ITEMS, publish one reel per place with
+    /// id `place-<key>` dated today (so it stays in the 30-day serve window and is
+    /// refreshed daily). Items are picked with the same deterministic selection as
+    /// daily themes, newest first, capped at MAX_ITEMS.
+    fn generate_place_reels(
+        &self,
+        media: &[DayMedia],
+        existing: &[Reel],
+        now: NaiveDateTime,
+    ) -> Vec<String> {
+        const PLACE_MIN_ITEMS: usize = 4;
+        let Some(search) = self.search.as_ref() else {
+            return Vec::new();
+        };
+        let mut by_place: HashMap<String, (String, Vec<DayMedia>)> = HashMap::new();
+        for m in media {
+            let Some(p) = search.geo_place_for(&m.entry.hash) else {
+                continue;
+            };
+            let e = by_place.entry(p.key.clone()).or_insert_with(|| {
+                (
+                    p.country
+                        .clone()
+                        .or(Some(p.label.clone()))
+                        .unwrap_or_default(),
+                    Vec::new(),
+                )
+            });
+            e.1.push(m.clone());
+        }
+        let saved = self.rstore.saved_counts();
+        let today = now.format("%Y-%m-%d").to_string();
+        let mut ids = Vec::new();
+        let mut place_keys: Vec<String> = by_place.keys().cloned().collect();
+        place_keys.sort();
+        for key in place_keys {
+            let (label, items) = &by_place[&key];
+            if items.len() < PLACE_MIN_ITEMS {
+                continue;
+            }
+            let id = format!("place-{}", key);
+            let mut sorted = items.clone();
+            sorted.sort_by(|a, b| {
+                b.entry
+                    .received
+                    .cmp(&a.entry.received)
+                    .then_with(|| a.entry.hash.cmp(&b.entry.hash))
+            });
+            let mut seen = HashSet::new();
+            sorted.retain(|m| seen.insert(m.entry.hash.clone()));
+            let picked = select::select_items(&sorted, &format!("{id}:{today}"), MAX_ITEMS);
+            // Saved items move to the front (highest count first, then original order).
+            let mut picked = picked;
+            picked.sort_by(|a, b| {
+                let count = |m: &DayMedia| saved.get(&m.entry.hash).copied().unwrap_or(0);
+                count(b).cmp(&count(a))
+            });
+            let reel_items: Vec<ReelItem> = picked
+                .iter()
+                .map(|m| ReelItem {
+                    device: m.device.clone(),
+                    stored_as: m.entry.stored_as.clone(),
+                    name: m.entry.name.clone(),
+                    kind: kind_of(&m.entry.name).to_string(),
+                    mime: m.entry.mime.clone(),
+                    size: m.entry.size,
+                    start_sec: None,
+                    caption: search.geo_place_for(&m.entry.hash).map(|p| p.label),
+                    added_by: "auto".into(),
+                })
+                .collect();
+            let n_photos = picked
+                .iter()
+                .filter(|m| kind_of(&m.entry.name) == "photo")
+                .count();
+            let n_videos = picked
+                .iter()
+                .filter(|m| kind_of(&m.entry.name) == "video")
+                .count();
+            let title = format!("{} memories", display_place(label));
+            // Stable per day: identical items already published are left untouched.
+            if existing
+                .iter()
+                .any(|r| r.id == id && r.date == today && store::same_items(&r.items, &reel_items))
+            {
+                ids.push(id);
+                continue;
+            }
+            let hashes: Vec<String> = picked.iter().map(|m| m.entry.hash.clone()).collect();
+            self.rstore.upsert(Reel {
+                id: id.clone(),
+                date: today.clone(),
+                title,
+                subtitle: subtitle_for(n_photos, n_videos),
+                tags: vec![key.clone()],
+                place: Some(key.clone()),
+                place_label: Some(label.clone()),
+                items: reel_items,
+                audio: None,
+                created_at: now_utc_human(),
+                status: "ready".into(),
+                mp4: None,
+            });
+            let _ = hashes;
+            ids.push(id);
+        }
+        ids
     }
 
     pub fn status(&self) -> serde_json::Value {
@@ -681,6 +826,8 @@ mod tests {
             title: "Thursday · 5 memories".into(),
             subtitle: "5 photos".into(),
             tags: vec![],
+            place: None,
+            place_label: None,
             items: vec![],
             audio: None,
             created_at: "2026-12-31 00:00:00".into(),
@@ -1026,7 +1173,7 @@ mod tests {
         Arc<ReelsEngine>,
         Arc<SearchEngine>,
     ) {
-        use crate::search::{SearchConfig, SearchEngine};
+        use crate::search::SearchEngine;
         let td = tempfile::tempdir().unwrap();
         let dest = td.path().join("dest");
         let store = Arc::new(Store::open(dest.clone()).unwrap());
@@ -1049,7 +1196,7 @@ mod tests {
             .collect();
         std::fs::write(dest.join("search").join("index.jsonl"), lines).unwrap();
         let search = SearchEngine::new(
-            SearchConfig {
+            crate::search::SearchConfig {
                 dest: dest.clone(),
                 models_dir: td.path().join("models"),
                 owned_models_dir: false,
@@ -1065,6 +1212,105 @@ mod tests {
         )
         .unwrap();
         (td, store, eng, search)
+    }
+
+    #[test]
+    fn place_metadata_creates_a_georgia_memory_reel() {
+        let td = tempfile::tempdir().unwrap();
+        let dest = td.path().join("dest");
+        let store = Arc::new(Store::open(dest.clone()).unwrap());
+        let login = store.register("Phone", "secret1").unwrap();
+        let search = SearchEngine::new(
+            crate::search::SearchConfig {
+                dest: dest.clone(),
+                models_dir: td.path().join("models"),
+                owned_models_dir: false,
+            },
+            Arc::clone(&store),
+        );
+        let g = crate::search::geo::GeoPlace {
+            lat: 41.7141,
+            lon: 44.8403,
+            city: Some("Tbilisi".into()),
+            country: Some("Georgia".into()),
+            cc: Some("GE".into()),
+            label: "Tbilisi, Georgia".into(),
+            key: "georgia".into(),
+        };
+        let mut ge_hashes = Vec::new();
+        for i in 0..5 {
+            let h = record_bytes(
+                &store,
+                &login.slug,
+                &format!("trip{i}.jpg"),
+                "image/jpeg",
+                format!("georgia-photo-{i}").as_bytes(),
+            );
+            search.set_geo_place(&h, Some(g.clone())).unwrap();
+            ge_hashes.push(h);
+        }
+        // Two photos elsewhere: not enough for a place reel.
+        for i in 0..2 {
+            let h = record_bytes(
+                &store,
+                &login.slug,
+                &format!("other{i}.jpg"),
+                "image/jpeg",
+                format!("other-photo-{i}").as_bytes(),
+            );
+            search.set_geo_place(&h, None).unwrap();
+        }
+        let eng = ReelsEngine::new(
+            &dest.join("reels"),
+            &dest,
+            Arc::clone(&store),
+            Some(Arc::clone(&search)),
+            None,
+        )
+        .unwrap();
+        let today = local_today();
+        eng.generate_once(&today);
+        let reels = eng.reels_store().list(None);
+        let place_reel = reels
+            .iter()
+            .find(|r| r.id == "place-georgia")
+            .expect("place reel generated");
+        assert_eq!(place_reel.title, "Georgia memories");
+        assert_eq!(place_reel.place.as_deref(), Some("georgia"));
+        assert_eq!(place_reel.place_label.as_deref(), Some("Georgia"));
+        assert_eq!(place_reel.tags, vec!["georgia".to_string()]);
+        assert_eq!(place_reel.items.len(), 5);
+        assert!(place_reel
+            .items
+            .iter()
+            .all(|it| it.name.starts_with("trip")));
+        // The place tags also feed the theme splitter for daily reels.
+        assert!(search
+            .tags_for_hash(&ge_hashes[0])
+            .iter()
+            .any(|t| t == "georgia"));
+        // A place with fewer than 4 photos gets no reel.
+        let h = record_bytes(&store, &login.slug, "paris.jpg", "image/jpeg", b"paris-1");
+        search
+            .set_geo_place(
+                &h,
+                Some(crate::search::geo::GeoPlace {
+                    lat: 48.85,
+                    lon: 2.35,
+                    city: Some("Paris".into()),
+                    country: Some("France".into()),
+                    cc: Some("FR".into()),
+                    label: "Paris, France".into(),
+                    key: "france".into(),
+                }),
+            )
+            .unwrap();
+        eng.generate_once(&today);
+        assert!(!eng
+            .reels_store()
+            .list(None)
+            .iter()
+            .any(|r| r.id == "place-france"));
     }
 
     #[test]

@@ -22,6 +22,11 @@ pub struct Filters {
     pub devices: Vec<String>,
     /// Selected kinds (empty = all): photos|videos|documents|audio; any match counts.
     pub kinds: Vec<String>,
+    /// Selected place keys (empty = no place filter); the engine resolves these
+    /// against the geo store and passes allowed hashes in `geo_hashes`.
+    pub places: Vec<String>,
+    /// Hashes allowed by the place filter when `places` is non-empty.
+    pub geo_hashes: std::collections::HashSet<String>,
     /// Hashes visible to the caller (store list minus bin), keyed by hash -> owner slug.
     pub visible: HashMap<String, String>,
 }
@@ -115,6 +120,7 @@ pub fn kind_matches(kind: &str, category: &str, mime: &str, name: &str) -> bool 
 pub fn derive_badges(kind: &str) -> Vec<String> {
     match kind {
         "image" => vec!["in photo".into()],
+        "place" => vec!["location".into()],
         "spoken" => vec!["spoken words".into()],
         "text" => vec!["in document".into()],
         _ => vec![],
@@ -186,6 +192,9 @@ pub fn rank_candidates(
             {
                 continue;
             }
+        }
+        if !filters.places.is_empty() && !filters.geo_hashes.contains(&c.hash) {
+            continue;
         }
         let lex = lexical_score(query, &c.title, &c.chunk_text);
         let cos = match (query_vec, c.vec.as_deref()) {
@@ -262,6 +271,9 @@ pub fn filename_only(
                     .iter()
                     .any(|k| kind_matches(k, category, "", _title))
             {
+                return false;
+            }
+            if !filters.places.is_empty() && !filters.geo_hashes.contains(hash) {
                 return false;
             }
             _title.to_lowercase().contains(&q)

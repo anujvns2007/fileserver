@@ -881,6 +881,7 @@ fn handle_ipc(ctx: &Ctx, body: &str) -> (String, String) {
         "search" => {
             let q = v["q"].as_str().unwrap_or("");
             let kind = v["kind"].as_str().unwrap_or("all");
+            let place = v["place"].as_str().unwrap_or("");
             let enc: String = q
                 .bytes()
                 .map(|b| {
@@ -907,7 +908,25 @@ fn handle_ipc(ctx: &Ctx, body: &str) -> (String, String) {
                     .collect();
                 format!("device={denc}")
             };
-            let path = format!("/api/search?q={}&{}&kind={}&limit=50", enc, scope, kind);
+            let place_q = if place.is_empty() {
+                String::new()
+            } else {
+                let penc: String = place
+                    .bytes()
+                    .map(|b| {
+                        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+                            (b as char).to_string()
+                        } else {
+                            format!("%{:02X}", b)
+                        }
+                    })
+                    .collect();
+                format!("&place={penc}")
+            };
+            let path = format!(
+                "/api/search?q={}&{}&kind={}{}&limit=50",
+                enc, scope, kind, place_q
+            );
             let body = http_get(ctx, &path);
             serde_json::from_str(&body).unwrap_or_else(
                 |_| serde_json::json!({"ok": false, "mode": "error", "results": []}),

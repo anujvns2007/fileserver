@@ -416,6 +416,28 @@ management and reindex are loopback-only (`is_loopback`).
   is statically linked into `fileserver`, shipping binaries that include it carries the GPL distribution obligation; the Settings row shows the real license.
   Document the source/license in Settings model rows.
 
+### 10a. Location (geo) metadata
+
+Photos and videos are scanned for coordinates: JPEG/TIFF EXIF GPS, XMP
+`exif:GPSLatitude/GPSLongitude`, and QuickTime ISO 6709 atoms (`©xyz`,
+`com.apple.quicktime.location.ISO6709`, `GPSCoordinates`) — Samsung Motion
+Photos keep GPS in the MP4 embedded inside the JPEG's `©xyz` atom while zeroing
+the JPEG EXIF GPS, so the whole file is scanned for those markers. Coordinates
+are reverse-geocoded **offline** from a bundled gazetteer (`assets/geo/`:
+GeoNames cities ≥ 15k CC BY 4.0 + Natural Earth 110m country borders): nearest
+city within 100 km, else the containing country, else none. Results go to
+`<dest>/search/geo.jsonl` (last-wins per hash; `place: null` caches "no geo" so
+it is not rescanned).
+
+When the place is known, the image chunk text gets `— City, Country (lat, lon)`
+and a `place` chunk `Photo taken in City, Country (lat, lon)` is embedded as
+text, so semantic search ("photos taken in Georgia") finds the photos; search
+results carry a `place: <label>` badge and `/api/search?place=<key>` filters
+exactly. Reel tags gain the place key/country/city so reels get place themes;
+daily themes ignore place tokens because places get their own rolling
+"Georgia memories" reels (id `place-<key>`, ≥ 4 items, refreshed daily).
+`GET /api/geo?hash=`, `/api/geo/places`, `/api/geo/near` expose the data.
+
 ### 10. Face tagging & recognition
 
 Photos get an extra pass with buffalo_l: SCRFD detects faces (score ≥ 0.5,

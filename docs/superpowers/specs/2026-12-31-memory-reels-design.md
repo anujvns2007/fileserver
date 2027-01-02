@@ -106,8 +106,11 @@ A reel is a **themed context within one calendar day**:
      (`<YYYY-MM-DD>-day`, title "Weekday · N memories"), selected by
      recency/variety. Themes are computed at generation time and stored as
      `tags` on the reel; the theme slug/title never changes after publish.
-3. **People/places** (stretch, deferred): no EXIF/taken-at extraction in v1;
-   "Trip" contexts are out of scope until EXIF is added.
+3. **Places** (implemented): photo/video GPS metadata (EXIF GPS, XMP, and
+   QuickTime `©xyz` atoms inside Samsung Motion Photos) is resolved offline to
+   a city/country; every place with ≥ 4 media gets a rolling place reel
+   (`place-<key>`, e.g. "Georgia memories") independent of upload day. Place
+   tokens are excluded from the daily theme splitter.
 
 ### 4.1 Whose media — shared family reel
 

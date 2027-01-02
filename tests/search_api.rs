@@ -1264,3 +1264,100 @@ async fn thumb_serves_cached_jpeg_and_disappears_with_file() {
         "thumb cache should be empty after delete: {left:?}"
     );
 }
+
+#[tokio::test]
+async fn geo_endpoints_and_place_filter() {
+    let s = start_server().await;
+    let a = register(s.port, "geou").await;
+    let t = a["token"].as_str().unwrap_or("").to_string();
+    let auth = vec![("authorization", format!("Bearer {t}"))];
+    // A JPEG whose only location is a Samsung-style ©xyz atom (EXIF GPS zeroed).
+    let atom_seg = {
+        let payload = b"+41.7141+044.8403/\0";
+        let mut atom = Vec::new();
+        atom.extend_from_slice(&(8 + payload.len() as u32).to_be_bytes());
+        atom.extend_from_slice(b"\xa9xyz");
+        atom.extend_from_slice(payload);
+        atom
+    };
+    let mut jpg = vec![0xFFu8, 0xD8, 0xFF, 0xFE];
+    jpg.extend_from_slice(&((atom_seg.len() + 2) as u16).to_be_bytes());
+    jpg.extend_from_slice(&atom_seg);
+    jpg.extend_from_slice(&[0xFF, 0xD9]);
+    let up = upload(s.port, "geou", "tbilisi.jpg", "image/jpeg", &jpg).await;
+    let hash = up["hash"].as_str().unwrap().to_string();
+    wait_indexed(s.port).await;
+    // Give the geo background pass a moment to store the place.
+    let mut place = serde_json::Value::Null;
+    for _ in 0..50 {
+        let (_, v) = req(
+            s.port,
+            Method::GET,
+            &format!("/api/geo?hash={hash}"),
+            auth.clone(),
+            vec![],
+        )
+        .await;
+        if v["place"].is_object() {
+            place = v["place"].clone();
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(place["key"], "georgia", "{place}");
+    assert_eq!(place["label"], "Tbilisi, Georgia");
+    let (code, v) = req(s.port, Method::GET, "/api/geo/places", auth.clone(), vec![]).await;
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(v["places"][0]["key"], "georgia");
+    assert_eq!(v["places"][0]["count"], 1);
+    let (code, v) = req(
+        s.port,
+        Method::GET,
+        "/api/geo/near?lat=41.7&lon=44.84&radius_km=20",
+        auth.clone(),
+        vec![],
+    )
+    .await;
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(v["items"][0]["name"], "tbilisi.jpg");
+    let (code, _) = req(
+        s.port,
+        Method::GET,
+        "/api/geo/near?lat=x",
+        auth.clone(),
+        vec![],
+    )
+    .await;
+    assert_eq!(code, 400);
+    // Place filter restricts search (degraded filename mode still honours it).
+    let (code, v) = req(
+        s.port,
+        Method::GET,
+        "/api/search?q=tbilisi&all=1&place=georgia",
+        auth.clone(),
+        vec![],
+    )
+    .await;
+    assert_eq!(code, 200, "{v}");
+    let names: Vec<&str> = v["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r["name"].as_str())
+        .collect();
+    assert!(names.contains(&"tbilisi.jpg"), "{v}");
+    // Another place matches nothing.
+    let (_, v) = req(
+        s.port,
+        Method::GET,
+        "/api/search?q=tbilisi&all=1&place=norway",
+        auth.clone(),
+        vec![],
+    )
+    .await;
+    assert!(v["results"].as_array().unwrap().is_empty(), "{v}");
+    // Unauthenticated non-loopback is not tested here (test client is loopback),
+    // but missing hash is rejected.
+    let (code, _) = req(s.port, Method::GET, "/api/geo", auth, vec![]).await;
+    assert_eq!(code, 400);
+}

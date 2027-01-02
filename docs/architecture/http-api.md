@@ -25,7 +25,7 @@ All routes are served by the same Salvo router (TCP + QUIC listeners and the opt
 | `GET` | `/api/duplicates` | grouped duplicate report |
 | `GET` | `/api/accounts` | loopback-only account summary |
 | `GET` | `/api/server/info` | loopback-only server info + accounts |
-| `GET` | `/api/search` | `?q=&device=&all=1&kind=all\|photos\|videos\|documents\|audio&limit=` — semantic + lexical search (`mode`: `hybrid`/`lexical`/`filename`); `device` and `kind` also accept comma-separated multi-select lists (any match) |
+| `GET` | `/api/search` | `?q=&device=&all=1&kind=all\|photos\|videos\|documents\|audio&limit=` — semantic + lexical search (`mode`: `hybrid`/`lexical`/`filename`); `device` and `kind` also accept comma-separated multi-select lists (any match); `place=` filters to one or more place keys (`place=georgia`) |
 | `POST` | `/api/search/voice` | `?device=&all=1&kind=` — `audio/wav` body (≤ 2 MB) → `{transcript, results, mode}` |
 | `GET` | `/api/search/status` | public: model states (`ready`/`missing`/`invalid`/`downloading`) + index counts |
 | `GET` | `/api/search/models` | loopback-only: model manifest, installed state, progress, models folder, owned flag |
@@ -36,12 +36,15 @@ All routes are served by the same Salvo router (TCP + QUIC listeners and the opt
 | `GET` | `/api/faces?hash=` | faces in one photo with label/recognized/tagged + bbox (auth) |
 | `POST` | `/api/faces/tag` | `{hash, index, name}` — tag a face; empty name clears (auth) |
 | `GET` | `/api/faces/crop?hash=&index=` | JPEG face thumbnail (auth) |
+| `GET` | `/api/geo?hash=` | coordinates + resolved place (city, country, label, key) for one photo/video (auth) |
+| `GET` | `/api/geo/places?device=` | places in the visible library with counts and mean coordinates (auth) |
+| `GET` | `/api/geo/near?lat=&lon=&radius_km=&device=` | files within the radius of a point (auth) |
 | `GET` | `/api/faces/people` | named people with tagged/recognized counts (auth) |
 | `DELETE` | `/api/faces/people/{id}` | remove a person and clear its tags (auth) |
 | `POST` | `/api/search/forget` | loopback-only: remove one `hash` from the search index |
 | `DELETE` | `/api/search/models/{id}` | loopback-only: remove a model (default models folder only) |
 | `POST` | `/api/search/reindex` | loopback-only: clear the index and re-enqueue every file |
-| `GET` | `/api/reels` | `?device=&all=1&limit=30` — today's + recent (30-day window) reels over the shared family library; `device=<slug>` narrows items to one account; stale (binned/deleted) items are dropped at serve time; each item carries `url` (`/api/download/<stored_as>?device=<slug>&inline=1`) |
+| `GET` | `/api/reels` | `?device=&all=1&limit=30&place=` — today's + recent (30-day window) reels over the shared family library (`place=` narrows to one place reel); `device=<slug>` narrows items to one account; stale (binned/deleted) items are dropped at serve time; each item carries `url` (`/api/download/<stored_as>?device=<slug>&inline=1`) |
 | `GET` | `/api/reels/{id}` | one reel (`?device=&all=1`): items, `audio_url`, `mp4_url` when exported |
 | `POST` | `/api/reels/{id}/save` | `{device, hash, stored_as}` fire-and-forget save event; saved items are moved to the front of the reel on the next generation (count desc) |
 | `POST` | `/api/reels/{id}/remove` | `{device, stored_as}` — drops the item from this reel and hides it from reels for 90 days; library file untouched |
