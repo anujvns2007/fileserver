@@ -331,7 +331,9 @@ fn write_atomic(dir: &Path, tmp_name: &str, dest: &Path, bytes: &[u8]) -> std::i
     }
 }
 
-pub fn ensure_downloaded(track: &Track, audio_dir: &Path) -> Result<(String, String), String> {
+/// Validate a catalogue track's URL and derive the cached file name.
+/// Returns `(url, file_name)` for an http(s) URL pointing at an allowed audio file.
+pub fn source_target(track: &Track) -> Result<(String, String), String> {
     let url = track.url.trim();
     if !is_remote_url(url) {
         return Err("only http(s) URLs are allowed".into());
@@ -345,6 +347,100 @@ pub fn ensure_downloaded(track: &Track, audio_dir: &Path) -> Result<(String, Str
             "unsupported audio extension '.{ext}' (need mp3/m4a/wav/ogg)"
         ));
     }
+    Ok((url.to_string(), name))
+}
+
+/// Friendly attachment filename for a catalogue track: `<Title> - <Artist>.<ext>`
+/// (the cached `<sha12>_<name>` is an implementation detail).
+pub fn friendly_name(track: &Track, fallback_name: &str) -> String {
+    let clean = |s: &str| -> String {
+        s.trim()
+            .chars()
+            .map(|c| {
+                if c.is_control()
+                    || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+                {
+                    ' '
+                } else {
+                    c
+                }
+            })
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let ext = fallback_name
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .filter(|e| !e.is_empty() && e.chars().all(|c| c.is_ascii_alphanumeric()))
+        .unwrap_or_else(|| "mp3".into());
+    let title = clean(&track.title);
+    let artist = clean(&track.artist);
+    let base = match (title.is_empty(), artist.is_empty()) {
+        (false, false) if !title.eq_ignore_ascii_case(&artist) => format!("{title} - {artist}"),
+        (false, _) => title,
+        (true, false) => artist,
+        (true, true) => return fallback_name.to_string(),
+    };
+    let base: String = base.chars().take(90).collect();
+    format!("{base}.{ext}")
+}
+
+/// Cached `(sha, sha_file)` for a track's URL, only when the file is on disk.
+pub fn cached_for(track: &Track, audio_dir: &Path) -> Option<(String, String)> {
+    let url = track.url.trim();
+    let _guard = AUDIO_JSON_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let index = read_audio_index(audio_dir);
+    for (sha, rec) in &index {
+        if rec.source_url == url
+            && !rec.sha_file.is_empty()
+            && !rec.sha_file.contains('/')
+            && !rec.sha_file.contains('\\')
+            && audio_dir.join(&rec.sha_file).is_file()
+        {
+            return Some((sha.clone(), rec.sha_file.clone()));
+        }
+    }
+    None
+}
+
+/// Record a finished download in `audio.json` (used after streaming a track in).
+pub fn record_downloaded(
+    track: &Track,
+    audio_dir: &Path,
+    sha: &str,
+    sha_file: &str,
+) -> Result<(), String> {
+    let pid = std::process::id();
+    let _guard = AUDIO_JSON_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut index = read_audio_index(audio_dir);
+    index.insert(
+        sha.to_string(),
+        AudioRecord {
+            title: track.title.clone(),
+            artist: track.artist.clone(),
+            source_url: track.url.trim().to_string(),
+            license: track.license.clone(),
+            sha_file: sha_file.to_string(),
+            downloaded_at: Utc::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+        },
+    );
+    let json = serde_json::to_string_pretty(&index).map_err(|e| format!("encode failed: {e}"))?;
+    let json_tmp = format!(".tmp-{pid}-audio");
+    write_atomic(
+        audio_dir,
+        &json_tmp,
+        &audio_json_path(audio_dir),
+        json.as_bytes(),
+    )
+    .map_err(|e| format!("write failed: {e}"))?;
+    Ok(())
+}
+
+pub fn ensure_downloaded(track: &Track, audio_dir: &Path) -> Result<(String, String), String> {
+    let (url, name) = source_target(track)?;
+    let url = url.as_str();
 
     {
         let _guard = AUDIO_JSON_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -407,28 +503,7 @@ pub fn ensure_downloaded(track: &Track, audio_dir: &Path) -> Result<(String, Str
     write_atomic(audio_dir, &body_tmp, &audio_dir.join(&sha_file), &bytes)
         .map_err(|e| format!("write failed: {e}"))?;
 
-    let _guard = AUDIO_JSON_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut index = read_audio_index(audio_dir);
-    index.insert(
-        sha.clone(),
-        AudioRecord {
-            title: track.title.clone(),
-            artist: track.artist.clone(),
-            source_url: url.to_string(),
-            license: track.license.clone(),
-            sha_file: sha_file.clone(),
-            downloaded_at: Utc::now().format("%Y-%m-%d %H:%M:%S").to_string(),
-        },
-    );
-    let json = serde_json::to_string_pretty(&index).map_err(|e| format!("encode failed: {e}"))?;
-    let json_tmp = format!(".tmp-{pid}-audio");
-    write_atomic(
-        audio_dir,
-        &json_tmp,
-        &audio_json_path(audio_dir),
-        json.as_bytes(),
-    )
-    .map_err(|e| format!("write failed: {e}"))?;
+    record_downloaded(track, audio_dir, &sha, &sha_file)?;
     Ok((sha, sha_file))
 }
 
@@ -850,6 +925,25 @@ mod tests {
         // empty catalogue
         assert!(suggest(&[], Some("calm"), "2026-12-31").is_empty());
         assert!(suggest(&[], None, "2026-12-31").is_empty());
+    }
+
+    #[test]
+    fn friendly_name_is_title_and_artist_with_extension() {
+        let mut t = track("x", "https://example.test/a.mp3", &[]);
+        t.title = "Achyutam Keshavam".into();
+        t.artist = "Sublime Bhajans".into();
+        assert_eq!(
+            friendly_name(&t, "3c2e7a40a1be_Achyutam.mp3"),
+            "Achyutam Keshavam - Sublime Bhajans.mp3"
+        );
+        // Same name in title/artist is not repeated; path separators are scrubbed.
+        t.title = "Folk / Song".into();
+        t.artist = "folk / song".into();
+        assert_eq!(friendly_name(&t, "x.ogg"), "Folk Song.ogg");
+        // Missing metadata falls back to the cached name.
+        t.title = "".into();
+        t.artist = "".into();
+        assert_eq!(friendly_name(&t, "abc_song.mp3"), "abc_song.mp3");
     }
 
     #[test]
