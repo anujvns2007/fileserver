@@ -595,10 +595,10 @@ async fn music_page_is_served_with_player_and_thumbnails() {
         html.contains("playlistBar") && html.contains("sortChips"),
         "playlists and sort"
     );
-    // The Back to Photo Sync link is in the top header, not at the bottom.
-    let header_end = html.find("</header>").expect("music page header");
+    // The Back to Photo Sync link is in the top navigation, not at the bottom.
+    let player = html.find("id=\"playerCard\"").expect("music page player");
     let back = html.find("href=\"/\"").expect("back link");
-    assert!(back < header_end, "back link must be in the top header");
+    assert!(back < player, "back link must be in the top navigation");
     assert!(
         !html.contains("← Back to Photo Sync"),
         "old bottom back link should be gone"
