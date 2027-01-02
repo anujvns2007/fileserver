@@ -158,8 +158,20 @@ impl LlamaEmbedder {
         let Some(mm) = guard.as_mut() else {
             return Err(Fail::MissingModel("embed"));
         };
-        let bmp = MtmdBitmap::from_file(mm, path.to_str().unwrap_or_default(), false)
-            .map_err(|e| Fail::Decode(format!("image bitmap: {e}")))?;
+        // HEIC/HEIF are not readable by llama.cpp's stb_image: decode them with the
+        // shared decoder (image crate / macOS ImageIO) and pass RGB pixels.
+        let bmp = if crate::media::is_heic_ext(path.to_str().unwrap_or_default()) {
+            let (rgba, orientation) = crate::media::decode_image(path)
+                .map_err(|e| Fail::Decode(format!("image decode: {e}")))?;
+            let mut img = image::DynamicImage::ImageRgba8(rgba);
+            img.apply_orientation(orientation);
+            let rgb = img.to_rgb8();
+            MtmdBitmap::from_image_data(rgb.width(), rgb.height(), rgb.as_raw())
+                .map_err(|e| Fail::Decode(format!("image bitmap: {e}")))?
+        } else {
+            MtmdBitmap::from_file(mm, path.to_str().unwrap_or_default(), false)
+                .map_err(|e| Fail::Decode(format!("image bitmap: {e}")))?
+        };
         let marker = mtmd_default_marker();
         // Reference processor: image-only input is just the media marker (no newlines).
         let chunks = mm

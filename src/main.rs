@@ -104,6 +104,22 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let store = Arc::new(Store::open(dest.clone())?);
+    // Probe media metadata (EXIF taken_at, video duration) for files uploaded
+    // before this existed: background thread so startup is not delayed.
+    {
+        let bf = store.clone();
+        let _ = std::thread::Builder::new()
+            .name("media-backfill".into())
+            .spawn(move || {
+                for (hash, slug, stored_as) in bf.media_meta_missing() {
+                    let path = bf.files_dir(&slug).join(&stored_as);
+                    let meta = fileserver::media::probe(&path, &stored_as);
+                    // Store even an empty result so files without metadata are not
+                    // rescanned on every start.
+                    let _ = bf.set_media_meta(&hash, meta);
+                }
+            });
+    }
     {
         let (missing, orphans) = store.verify_library();
         if missing > 0 || orphans > 0 {
@@ -236,6 +252,7 @@ async fn main() -> anyhow::Result<()> {
                     for h in &hashes {
                         fileserver::thumbs::remove_for_hash(purge_store.dest(), h);
                     }
+                    purge_store.remove_media_meta(&hashes);
                     if let Some(e) = &purge_search {
                         e.forget_hashes(&hashes);
                     }

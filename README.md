@@ -256,12 +256,13 @@ Example monthly cron:
 ## Known limits
 
 - **Search**: video is searchable by spoken words and file name only (no visual
-  frame embedding); HEIC photos are filename-only; the first backfill after
+  frame embedding); HEIC/HEIF photos are decoded (thumbnails, vision embedding, faces, geo, taken_at) via macOS ImageIO on macOS only — on other platforms they are filename-only; the first backfill after
   installing models runs sequentially and can take minutes on a large library.
   Without models, search matches file names only. Models are never bundled —
   download them in Settings → Search & AI, or copy a models folder and point
   `--models-dir` at it.
 - **Location**: photo/video geo metadata (EXIF GPS, XMP, QuickTime `©xyz` / ISO 6709 atoms — including Samsung Motion Photos) is reverse-geocoded offline to a city/country from a bundled gazetteer (GeoNames CC BY 4.0 + Natural Earth). Place names join semantic search, reels ("Georgia memories") and a Places filter; HEIC geo and videos without location atoms are not scanned.
+- **Media metadata**: EXIF `DateTimeOriginal` and video duration (MP4/MOV `mvhd`, WebM/MKV EBML) are probed at upload (and backfilled in the background for existing files) into `<dest>/media.jsonl`; daily reels bucket by the EXIF taken day when it falls inside the 30-day window, else by upload day. Named people with ≥ 4 photos get a rolling "<Name>'s memories" reel (`person-<slug>`), next to the place reels.
 - **Faces**: the buffalo_l face model (~190 MB) carries the InsightFace
   non-commercial research license and is optional; without it photos show no
   face boxes. Face backfill scans photos in the background after startup;

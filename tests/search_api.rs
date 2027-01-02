@@ -1385,3 +1385,131 @@ async fn geo_endpoints_and_place_filter() {
     let (code, _) = req(s.port, Method::GET, "/api/geo", auth, vec![]).await;
     assert_eq!(code, 400);
 }
+
+#[tokio::test]
+async fn taken_at_duration_and_heic_thumbnail_from_metadata() {
+    let s = start_server().await;
+    let a = register(s.port, "metau").await;
+    let t = a["token"].as_str().unwrap().to_string();
+    let auth = vec![("authorization", format!("Bearer {t}"))];
+
+    // JPEG with an EXIF DateTimeOriginal ("2025:03:04 05:06:07").
+    // Layout: header(8) | IFD0 (18: 1 entry -> Exif IFD + next) | Exif IFD (18:
+    // 1 entry DateTimeOriginal + next) | date string (20 bytes).
+    let tiff = {
+        let mut t: Vec<u8> = Vec::new();
+        let u16v = |v: &mut Vec<u8>, x: u16| v.extend_from_slice(&x.to_le_bytes());
+        let u32v = |v: &mut Vec<u8>, x: u32| v.extend_from_slice(&x.to_le_bytes());
+        t.extend_from_slice(b"II");
+        u16v(&mut t, 42);
+        u32v(&mut t, 8);
+        // IFD0 at 8
+        u16v(&mut t, 1);
+        u16v(&mut t, 0x8769);
+        u16v(&mut t, 4);
+        u32v(&mut t, 1);
+        u32v(&mut t, 26); // Exif IFD
+        u32v(&mut t, 0); // next IFD
+        assert_eq!(t.len(), 26);
+        // Exif IFD at 26
+        u16v(&mut t, 1);
+        u16v(&mut t, 0x9003);
+        u16v(&mut t, 2);
+        u32v(&mut t, 20);
+        u32v(&mut t, 44); // date string
+        u32v(&mut t, 0);
+        assert_eq!(t.len(), 44);
+        let mut d = b"2025:03:04 05:06:07".to_vec();
+        d.resize(20, 0);
+        t.extend_from_slice(&d);
+        t
+    };
+    let mut jpg = vec![0xFFu8, 0xD8, 0xFF, 0xE1];
+    let seg_len = (tiff.len() + 8) as u16;
+    jpg.extend_from_slice(&seg_len.to_be_bytes());
+    jpg.extend_from_slice(b"Exif\x00\x00");
+    jpg.extend_from_slice(&tiff);
+    jpg.extend_from_slice(&[0xFF, 0xD9]);
+    let up = upload_token(s.port, &t, "dated.jpg", "image/jpeg", &jpg).await;
+    assert_eq!(up["ok"], true, "{up}");
+    let (_, v) = req(
+        s.port,
+        Method::GET,
+        "/api/files?all=1",
+        auth.clone(),
+        vec![],
+    )
+    .await;
+    let item = v["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["name"] == "dated.jpg")
+        .unwrap_or_else(|| panic!("dated.jpg missing: {v}"));
+    assert_eq!(item["taken_at"], "2025-03-04 05:06:07", "{item}");
+
+    // MP4 with moov/mvhd: timescale 1000, duration 12340 ms -> 12.34 s.
+    let mut mp4: Vec<u8> = Vec::new();
+    let mut mvhd: Vec<u8> = Vec::new();
+    mvhd.extend_from_slice(&[0u8; 4]);
+    mvhd.extend_from_slice(&[0u8; 8]);
+    mvhd.extend_from_slice(&1000u32.to_be_bytes());
+    mvhd.extend_from_slice(&12340u32.to_be_bytes());
+    mvhd.extend_from_slice(&[0u8; 80]);
+    let mut moov: Vec<u8> = Vec::new();
+    moov.extend_from_slice(&((8 + mvhd.len()) as u32).to_be_bytes());
+    moov.extend_from_slice(b"mvhd");
+    moov.extend_from_slice(&mvhd);
+    mp4.extend_from_slice(&20u32.to_be_bytes());
+    mp4.extend_from_slice(b"ftypisom");
+    mp4.extend_from_slice(&[0u8; 8]);
+    mp4.extend_from_slice(&((8 + moov.len()) as u32).to_be_bytes());
+    mp4.extend_from_slice(b"moov");
+    mp4.extend_from_slice(&moov);
+    let up = upload_token(s.port, &t, "clip.mp4", "video/mp4", &mp4).await;
+    assert_eq!(up["ok"], true, "{up}");
+    let (_, v) = req(
+        s.port,
+        Method::GET,
+        "/api/files?all=1",
+        auth.clone(),
+        vec![],
+    )
+    .await;
+    let item = v["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["name"] == "clip.mp4")
+        .unwrap_or_else(|| panic!("clip.mp4 missing: {v}"));
+    let dur = item["duration_sec"].as_f64().unwrap_or(0.0);
+    assert!((dur - 12.34).abs() < 0.01, "{item}");
+
+    // HEIC from the fixture: thumbnail endpoint returns a JPEG (decodable on macOS).
+    let heic = std::fs::read(
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny.heic"),
+    )
+    .unwrap();
+    let up = upload_token(s.port, &t, "iphone.heic", "image/heic", &heic).await;
+    assert_eq!(up["ok"], true, "{up}");
+    let stored = up["stored_as"].as_str().unwrap().to_string();
+    let url = format!("/api/thumb/{}?device=metau&w=160", stored);
+    let addr: SocketAddr = format!("127.0.0.1:{}", s.port).parse().unwrap();
+    let (code, hdrs, body) =
+        fileserver::transport::http_request(addr, Method::GET, &url, auth.clone(), vec![])
+            .await
+            .unwrap();
+    assert_eq!(code, 200, "heic thumb status");
+    if cfg!(target_os = "macos") {
+        let ct = hdrs
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(
+            ct.starts_with("image/jpeg"),
+            "heic thumb content-type: {ct}"
+        );
+        let thumb = image::load_from_memory(&body).expect("heic thumb decodes as image");
+        assert!(thumb.width() > 0 && thumb.height() > 0);
+    }
+}

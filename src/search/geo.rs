@@ -80,13 +80,13 @@ fn valid_coords(lat: f64, lon: f64) -> bool {
 /// `com.apple.quicktime.location.ISO6709`) — the place Samsung Motion Photos
 /// store GPS while zeroing the JPEG EXIF GPS IFD.
 pub fn extract_coords(path: &Path) -> Option<(f64, f64)> {
-    let mut head = vec![0u8; 512 * 1024];
-    let n = std::fs::File::open(path)
+    // read_to_end appends: start empty, cap the read, take the first 512 KiB.
+    let mut head = Vec::new();
+    std::fs::File::open(path)
         .ok()?
-        .take(head.len() as u64)
+        .take(512 * 1024)
         .read_to_end(&mut head)
         .ok()?;
-    head.truncate(n);
     if let Some(p) = header_coords(&head) {
         return Some(p);
     }
@@ -907,6 +907,19 @@ mod tests {
         // Zeroed GPS IFD (denominators 0) is rejected so the atom scan can run.
         let zero = tiff_gps([0, 0, 0, 1, 0, 1], [0, 0, 0, 1, 0, 1]);
         assert_eq!(jpeg_exif_gps(&jpeg_with_exif(&zero)), None);
+    }
+
+    #[test]
+    fn exif_gps_is_found_from_a_file_path() {
+        // Regression: the head buffer used to be pre-filled with zeros so
+        // read_to_end appended after it and truncate left only zeros.
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("gps.jpg");
+        let t = tiff_gps([41, 1, 1, 1, 42, 100], [44, 1, 1, 1, 50, 100]);
+        std::fs::write(&p, jpeg_with_exif(&t)).unwrap();
+        let got = extract_coords(&p).expect("exif gps from file");
+        assert!((got.0 - 41.016783).abs() < 1e-4, "{got:?}");
+        assert!((got.1 - 44.016806).abs() < 1e-4, "{got:?}");
     }
 
     #[test]

@@ -5,8 +5,6 @@
 //! as `<hash>_<w>.jpg`. Cache entries are dropped when the file is deleted;
 //! anything left behind is swept at startup.
 
-use image::ImageDecoder;
-use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
 pub const MAX_W: u32 = 512;
@@ -23,15 +21,9 @@ pub fn width_of(requested: Option<u32>) -> u32 {
 /// Decode `path`, apply EXIF orientation, scale to `w` wide (keeping aspect),
 /// and encode as JPEG. Long side is capped to `w` so tall images shrink too.
 pub fn render_jpeg(path: &Path, w: u32) -> Result<Vec<u8>, String> {
-    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-    let reader = image::ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
-        .map_err(|e| e.to_string())?;
-    let mut decoder = reader.into_decoder().map_err(|e| e.to_string())?;
-    let orientation = decoder
-        .orientation()
-        .unwrap_or(image::metadata::Orientation::NoTransforms);
-    let mut img = image::DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
+    // Shared decoder: image crate formats + HEIC/HEIF via macOS ImageIO.
+    let (rgba, orientation) = crate::media::decode_image(path)?;
+    let mut img = image::DynamicImage::ImageRgba8(rgba);
     img.apply_orientation(orientation);
     let img = img.resize(w, w, image::imageops::FilterType::Triangle);
     let mut out = Vec::new();
@@ -107,6 +99,7 @@ pub fn sweep_orphans(dest: &Path, live: &std::collections::HashSet<String>) -> u
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Cursor;
 
     fn sample_png(w: u32, h: u32) -> Vec<u8> {
         let mut img = image::RgbImage::new(w, h);

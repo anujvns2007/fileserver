@@ -1,5 +1,6 @@
 pub mod grpc;
 pub mod http_api;
+pub mod media;
 pub mod multipart;
 pub mod quic;
 pub mod reels;

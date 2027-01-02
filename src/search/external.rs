@@ -321,12 +321,28 @@ pub fn ping(base: &str, api_key: &str) -> bool {
 /// OpenAI-compatible multimodal model (text-only endpoints get the title).
 pub fn image_data_url(path: &Path) -> Option<String> {
     use base64::Engine;
-    let bytes = std::fs::read(path).ok()?;
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
         .map(|e| e.to_ascii_lowercase())
         .unwrap_or_default();
+    if matches!(ext.as_str(), "heic" | "heif") {
+        // OpenAI-compatible endpoints do not take HEIC: send a JPEG re-encode.
+        let (rgba, orientation) = crate::media::decode_image(path).ok()?;
+        let mut img = image::DynamicImage::ImageRgba8(rgba);
+        img.apply_orientation(orientation);
+        let mut jpg = Vec::new();
+        img.write_to(
+            &mut std::io::Cursor::new(&mut jpg),
+            image::ImageFormat::Jpeg,
+        )
+        .ok()?;
+        return Some(format!(
+            "data:image/jpeg;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(&jpg)
+        ));
+    }
+    let bytes = std::fs::read(path).ok()?;
     let mime = match ext.as_str() {
         "png" => "image/png",
         "webp" => "image/webp",

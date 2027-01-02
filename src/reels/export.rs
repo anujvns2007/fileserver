@@ -43,20 +43,30 @@ fn normalize(idx: usize) -> String {
     )
 }
 
+/// Video segment length: the probed duration when known (so a 2 s clip is not
+/// padded with a frozen frame), capped at the 8 s highlight cap.
+pub fn video_segment_secs(duration_sec: Option<f32>) -> f32 {
+    match duration_sec {
+        Some(d) if d.is_finite() && d > 0.0 => d.min(VIDEO_SECS),
+        _ => VIDEO_SECS,
+    }
+}
+
 /// ffmpeg arguments (without the final tmp output path): photos as 3 s stills,
-/// videos cut to 8 s, concatenated at 1280x720 (letterboxed) and encoded H.264;
-/// optional audio looped so it covers the whole reel, ending at the video length.
-fn ffmpeg_args(media_paths: &[(PathBuf, &str)], audio: Option<&Path>) -> Vec<String> {
+/// videos cut to `min(duration, 8 s)`, concatenated at 1280x720 (letterboxed)
+/// and encoded H.264; optional audio looped so it covers the whole reel, ending
+/// at the video length.
+fn ffmpeg_args(media_paths: &[(PathBuf, &str, Option<f32>)], audio: Option<&Path>) -> Vec<String> {
     let n_media = media_paths.len();
     let mut args: Vec<String> = Vec::new();
     let push = |args: &mut Vec<String>, s: &str| args.push(s.to_string());
     for s in ["-y", "-hide_banner", "-loglevel", "error"] {
         push(&mut args, s);
     }
-    for (path, kind) in media_paths {
+    for (path, kind, dur) in media_paths {
         if *kind == "video" {
             push(&mut args, "-t");
-            push(&mut args, &format!("{VIDEO_SECS}"));
+            push(&mut args, &format!("{}", video_segment_secs(*dur)));
             push(&mut args, "-i");
             args.push(path.to_string_lossy().to_string());
         } else {
@@ -110,7 +120,7 @@ fn ffmpeg_args(media_paths: &[(PathBuf, &str)], audio: Option<&Path>) -> Vec<Str
 /// 1280x720 (letterboxed) and encoded H.264; optional audio track looped to video.
 pub fn export_mp4(
     reel: &Reel,
-    media_paths: &[(PathBuf, &str)],
+    media_paths: &[(PathBuf, &str, Option<f32>)],
     audio: Option<&Path>,
     out: &Path,
 ) -> Result<(), String> {
@@ -202,8 +212,8 @@ mod tests {
     #[test]
     fn ffmpeg_args_loop_audio_before_input_and_shortest() {
         let media = vec![
-            (PathBuf::from("/t/a.jpg"), "photo"),
-            (PathBuf::from("/t/b.mp4"), "video"),
+            (PathBuf::from("/t/a.jpg"), "photo", None),
+            (PathBuf::from("/t/b.mp4"), "video", None),
         ];
         let args = ffmpeg_args(&media, Some(Path::new("/t/song.mp3")));
         let pos = |needle: &str| args.iter().position(|a| a == needle);
@@ -223,6 +233,15 @@ mod tests {
             args.contains(&"[2:a]aresample=48000".to_string())
                 || args.iter().any(|a| a.contains("[2:a]aresample=48000"))
         );
+        // known short duration caps the video at its real length
+        let short = vec![(PathBuf::from("/t/b.mp4"), "video", Some(2.5f32))];
+        let short_args = ffmpeg_args(&short, None);
+        let t = short_args.iter().position(|a| a == "-t").unwrap();
+        assert_eq!(short_args[t + 1], "2.5");
+        let long = vec![(PathBuf::from("/t/b.mp4"), "video", Some(60.0f32))];
+        let long_args = ffmpeg_args(&long, None);
+        let t = long_args.iter().position(|a| a == "-t").unwrap();
+        assert_eq!(long_args[t + 1], "8");
         // no audio: no loop, no shortest
         let no_audio = ffmpeg_args(&media, None);
         assert!(!no_audio

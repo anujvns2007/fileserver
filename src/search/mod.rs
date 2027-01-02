@@ -285,7 +285,7 @@ pub fn is_image_name(name: &str) -> bool {
     let e = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     matches!(
         e.as_str(),
-        "jpg" | "jpeg" | "png" | "webp" | "bmp" | "tif" | "tiff" | "gif"
+        "jpg" | "jpeg" | "png" | "webp" | "bmp" | "tif" | "tiff" | "gif" | "heic" | "heif"
     )
 }
 
@@ -1327,6 +1327,36 @@ impl SearchEngine {
         self.geo_store.lock().unwrap().place(hash).cloned()
     }
 
+    /// Named people with the hashes of photos where they appear (explicit tag or
+    /// recognized face), sorted by count desc then name. Used for person reels.
+    pub fn people_hashes(&self) -> Vec<(String, Vec<String>)> {
+        let fs = self.face_store.lock().unwrap();
+        let mut by_name: HashMap<String, Vec<String>> = HashMap::new();
+        for rec in fs.faces_for_model(faces::FACE_MODEL_ID) {
+            let mut seen: Vec<String> = Vec::new();
+            for f in &rec.faces {
+                if let Some((label, _rec)) = fs.label_for(f) {
+                    if !seen.iter().any(|n| n.eq_ignore_ascii_case(&label)) {
+                        seen.push(label);
+                    }
+                }
+            }
+            for label in seen {
+                // Keep the canonical display spelling from people.json when it exists.
+                let name = fs
+                    .people()
+                    .iter()
+                    .find(|p| p.name.eq_ignore_ascii_case(&label))
+                    .map(|p| p.name.clone())
+                    .unwrap_or(label);
+                by_name.entry(name).or_default().push(rec.hash.clone());
+            }
+        }
+        let mut out: Vec<(String, Vec<String>)> = by_name.into_iter().collect();
+        out.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(&b.0)));
+        out
+    }
+
     /// `(key, label)` of the hash's place for library listings, or None.
     pub fn geo_key_label(&self, hash: &str) -> Option<(String, String)> {
         self.geo_store
@@ -1357,6 +1387,25 @@ impl SearchEngine {
     /// Record a geo place for a hash directly (tests, imports).
     pub fn set_geo_place(&self, hash: &str, place: Option<geo::GeoPlace>) -> std::io::Result<()> {
         self.geo_store.lock().unwrap().set(hash, place)
+    }
+
+    /// Seed one tagged face for a hash (tests: skips the ONNX face model).
+    #[cfg(test)]
+    pub fn seed_face_for_test(&self, hash: &str, name: &str) {
+        let mut emb = vec![0.0f32; faces::FACE_DIM];
+        emb[0] = 1.0;
+        let mut fs = self.face_store.lock().unwrap();
+        fs.set_faces(
+            hash,
+            faces::FACE_MODEL_ID,
+            vec![faces::RawFace {
+                bbox: [0.0, 0.0, 10.0, 10.0],
+                score: 0.9,
+                emb,
+            }],
+        )
+        .unwrap();
+        fs.tag_face(hash, 0, name).unwrap();
     }
 
     /// Hashes whose place key (or country/city label, case-insensitive) is in
@@ -1402,7 +1451,9 @@ impl SearchEngine {
                     .ok_or_else(|| "file not found".to_string())?,
             )
         };
-        let img = image::open(&file).map_err(|e| e.to_string())?;
+        let (rgba, orientation) = crate::media::decode_image(&file)?;
+        let mut img = image::DynamicImage::ImageRgba8(rgba);
+        img.apply_orientation(orientation);
         let crop = faces::face_crop(&img, bbox, 160);
         let mut out = Vec::new();
         let mut cur = std::io::Cursor::new(&mut out);

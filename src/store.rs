@@ -190,6 +190,15 @@ pub struct Store {
     sessions: Mutex<HashMap<(String, String), UploadSession>>,
     completed: Mutex<HashMap<(String, String), FinishedInfo>>,
     bin: Mutex<Vec<BinRecord>>,
+    /// Per-hash media metadata (EXIF taken_at, video duration) from `<dest>/media.jsonl`.
+    media: Mutex<HashMap<String, crate::media::MediaMeta>>,
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+struct MediaRec {
+    hash: String,
+    #[serde(flatten)]
+    meta: crate::media::MediaMeta,
 }
 
 fn now_human() -> String {
@@ -494,6 +503,14 @@ impl Store {
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default();
+        let mut media: HashMap<String, crate::media::MediaMeta> = HashMap::new();
+        if let Ok(text) = std::fs::read_to_string(dest.join("media.jsonl")) {
+            for line in text.lines() {
+                if let Ok(rec) = serde_json::from_str::<MediaRec>(line) {
+                    media.insert(rec.hash, rec.meta);
+                }
+            }
+        }
         let store = Store {
             dest,
             devices: Mutex::new(devices),
@@ -501,6 +518,7 @@ impl Store {
             sessions: Mutex::new(HashMap::new()),
             completed: Mutex::new(HashMap::new()),
             bin: Mutex::new(bin),
+            media: Mutex::new(media),
         };
         let _ = store.purge_expired();
         if migrated {
@@ -525,6 +543,99 @@ impl Store {
 
     pub fn files_dir(&self, slug: &str) -> PathBuf {
         self.device_dir(slug).join("files")
+    }
+
+    /// Media metadata for a content hash (EXIF taken_at, video duration), if known.
+    pub fn media_meta(&self, hash: &str) -> Option<crate::media::MediaMeta> {
+        self.media.lock().unwrap().get(hash).cloned()
+    }
+
+    /// Store media metadata for a hash (append last-wins to `<dest>/media.jsonl` + fsync).
+    pub fn set_media_meta(&self, hash: &str, meta: crate::media::MediaMeta) -> io::Result<()> {
+        let rec = MediaRec {
+            hash: hash.to_string(),
+            meta: meta.clone(),
+        };
+        let path = self.dest.join("media.jsonl");
+        if let Ok(line) = serde_json::to_string(&rec) {
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+            {
+                let _ = writeln!(f, "{line}");
+                let _ = f.sync_all();
+            }
+        }
+        self.media.lock().unwrap().insert(hash.to_string(), meta);
+        Ok(())
+    }
+
+    /// Media metadata for a stored file addressed by (slug, stored_as) — used where
+    /// only the reel item is at hand (no hash).
+    pub fn media_meta_for_stored(
+        &self,
+        slug: &str,
+        stored_as: &str,
+    ) -> Option<crate::media::MediaMeta> {
+        let idx = self.index.lock().unwrap();
+        let acct = idx.get(slug)?;
+        let hash = acct
+            .entries
+            .iter()
+            .find(|e| e.stored_as == stored_as)
+            .map(|e| e.hash.clone())?;
+        drop(idx);
+        self.media_meta(&hash)
+    }
+
+    /// Hashes of live media files that have no stored metadata yet (startup backfill).
+    pub fn media_meta_missing(&self) -> Vec<(String, String, String)> {
+        let media = self.media.lock().unwrap();
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for rec in self.devices_snapshot() {
+            for e in self.list(&rec.slug) {
+                if !seen.insert(e.hash.clone()) || media.contains_key(&e.hash) {
+                    continue;
+                }
+                if !crate::media::is_media_name(&e.name) {
+                    continue;
+                }
+                out.push((e.hash, rec.slug.clone(), e.stored_as));
+            }
+        }
+        out
+    }
+
+    /// Drop media metadata for hashes whose files were purged/forgotten.
+    pub fn remove_media_meta(&self, hashes: &[String]) -> usize {
+        let mut media = self.media.lock().unwrap();
+        let mut n = 0;
+        for h in hashes {
+            if media.remove(h).is_some() {
+                n += 1;
+            }
+        }
+        if n > 0 {
+            let path = self.dest.join("media.jsonl");
+            let mut out = String::new();
+            for (h, meta) in media.iter() {
+                if let Ok(line) = serde_json::to_string(&MediaRec {
+                    hash: h.clone(),
+                    meta: meta.clone(),
+                }) {
+                    out.push_str(&line);
+                    out.push('\n');
+                }
+            }
+            let tmp = self.dest.join("media.jsonl.tmp");
+            if std::fs::write(&tmp, out).is_ok() {
+                let _ = std::fs::rename(&tmp, &path);
+            }
+        }
+        n
     }
 
     pub fn index_path(&self, slug: &str) -> PathBuf {
@@ -767,6 +878,7 @@ impl Store {
             });
         }
 
+        let meta = crate::media::probe(tmp_path, &name);
         let stored_as = self.pick_final_name(slug, &name, &sha);
         let final_path = files_dir.join(&stored_as);
         if !final_path.exists() {
@@ -811,6 +923,9 @@ impl Store {
             .entry(slug.to_string())
             .or_default()
             .insert_live(entry);
+        if !meta.is_empty() {
+            let _ = self.set_media_meta(&sha, meta);
+        }
         Ok(RecordResult {
             duplicate: false,
             stored_as,
@@ -2127,5 +2242,82 @@ mod tests {
         assert!(s.delete_file(&l.slug, &first).is_some());
         assert_eq!(s.list(&l.slug).len(), 4);
         assert!(s.account_bytes(&l.slug) < sum);
+    }
+
+    #[test]
+    fn record_probes_exif_taken_at_from_uploaded_bytes() {
+        let d = tmpdir("record-taken");
+        let s = Store::open(d.clone()).unwrap();
+        let l = s.register("Phone", "secret1").unwrap();
+        let mut t: Vec<u8> = Vec::new();
+        let u16v = |v: &mut Vec<u8>, x: u16| v.extend_from_slice(&x.to_le_bytes());
+        let u32v = |v: &mut Vec<u8>, x: u32| v.extend_from_slice(&x.to_le_bytes());
+        t.extend_from_slice(b"II");
+        u16v(&mut t, 42);
+        u32v(&mut t, 8);
+        u16v(&mut t, 1);
+        u16v(&mut t, 0x8769);
+        u16v(&mut t, 4);
+        u32v(&mut t, 1);
+        u32v(&mut t, 26);
+        u32v(&mut t, 0);
+        u16v(&mut t, 1);
+        u16v(&mut t, 0x9003);
+        u16v(&mut t, 2);
+        u32v(&mut t, 20);
+        u32v(&mut t, 44);
+        u32v(&mut t, 0);
+        let mut dd = b"2025:03:04 05:06:07".to_vec();
+        dd.resize(20, 0);
+        t.extend_from_slice(&dd);
+        let mut jpg = vec![0xFFu8, 0xD8, 0xFF, 0xE1];
+        jpg.extend_from_slice(&((t.len() + 8) as u16).to_be_bytes());
+        jpg.extend_from_slice(b"Exif\x00\x00");
+        jpg.extend_from_slice(&t);
+        jpg.extend_from_slice(&[0xFF, 0xD9]);
+        let tmp = s.temp_path();
+        std::fs::write(&tmp, &jpg).unwrap();
+        let h = sha256_hex(&jpg);
+        let rr = s
+            .record(
+                &l.slug,
+                &tmp,
+                h.clone(),
+                "dated.jpg",
+                "photo",
+                "x",
+                jpg.len() as i64,
+                "image/jpeg",
+            )
+            .unwrap();
+        let m = s.media_meta(&rr.hash).expect("media meta recorded");
+        assert_eq!(m.taken_at.as_deref(), Some("2025-03-04 05:06:07"));
+    }
+
+    #[test]
+    fn media_meta_persists_last_wins_and_removes() {
+        let d = tmpdir("media-meta");
+        let s = Store::open(d.clone()).unwrap();
+        let meta = crate::media::MediaMeta {
+            taken_at: Some("2026-12-23 11:14:51".into()),
+            duration_sec: None,
+        };
+        s.set_media_meta("h1", meta.clone()).unwrap();
+        assert_eq!(s.media_meta("h1"), Some(meta.clone()));
+        assert_eq!(s.media_meta("missing"), None);
+        // empty meta is stored as a tombstone (so backfill does not rescan)
+        s.set_media_meta("h2", crate::media::MediaMeta::default())
+            .unwrap();
+        assert!(s.media_meta("h2").is_some());
+        // reopen: persisted
+        drop(s);
+        let s2 = Store::open(d).unwrap();
+        assert_eq!(s2.media_meta("h1"), Some(meta));
+        assert!(s2.media_meta("h2").is_some());
+        assert!(s2.media_meta_missing().is_empty());
+        // remove drops the entry and rewrites the file
+        assert_eq!(s2.remove_media_meta(&["h1".to_string()]), 1);
+        assert_eq!(s2.media_meta("h1"), None);
+        assert!(s2.media_meta("h2").is_some());
     }
 }

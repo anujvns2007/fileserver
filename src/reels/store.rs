@@ -272,6 +272,27 @@ impl ReelStore {
 
     /// Drop reels dated `day` whose id is not in `keep_ids`; other days untouched.
     /// Lock order: index, then memory (same as `upsert`).
+    /// Drop rolling reels (`place-*`, `person-*`) whose id is not in `keep_ids`.
+    pub fn retain_rolling_reels(&self, keep_ids: &[String]) {
+        let mut idx = lock(&self.index);
+        let _mem = lock(&self.memory);
+        let mut dropped: Vec<String> = Vec::new();
+        idx.retain(|r| {
+            let rolling = r.id.starts_with("place-") || r.id.starts_with("person-");
+            let keep = !rolling || keep_ids.iter().any(|k| k == &r.id);
+            if !keep {
+                dropped.push(r.id.clone());
+            }
+            keep
+        });
+        if !dropped.is_empty() {
+            self.save_index(&idx);
+            for id in dropped {
+                self.remove_reel_dir(&id);
+            }
+        }
+    }
+
     /// Drop place reels (`id` starting with `place-`) whose id is not in `keep_ids`.
     pub fn retain_place_reels(&self, keep_ids: &[String]) {
         let mut idx = lock(&self.index);
@@ -425,6 +446,7 @@ mod tests {
             mime: "image/jpeg".into(),
             size: 10,
             start_sec: None,
+            duration_sec: None,
             caption: None,
             added_by: "auto".into(),
         }
@@ -439,6 +461,7 @@ mod tests {
             tags: vec![],
             place: None,
             place_label: None,
+            person: None,
             items,
             audio: None,
             created_at: "2026-12-31 00:00:00".into(),

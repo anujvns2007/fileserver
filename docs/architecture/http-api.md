@@ -13,7 +13,7 @@ All routes are served by the same Salvo router (TCP + QUIC listeners and the opt
 | `POST` | `/api/login` | `{username, password}` → `{ok, slug, token, folder}` (+ `HttpOnly` cookie) |
 | `POST` | `/api/logout` | revoke the caller's session token / cookie |
 | `GET` | `/api/me` | current session account `{ok, slug, username, folder}` |
-| `GET` | `/api/files` | own account; `?all=1` (any logged-in user or loopback) returns every account's files with `device` |
+| `GET` | `/api/files` | own account; `?all=1` (any logged-in user or loopback) returns every account's files with `device`; items include `taken_at` (EXIF DateTimeOriginal, UTC) and `duration_sec` (video) when probed |
 | `GET` | `/api/download/{stored_as}?device=&inline=1` | Range/206 streaming, correct MIME, inline or attachment |
 | `POST` | `/api/upload` | multipart fallback (Bearer token or loopback `X-Device`; fields `category`, `source`, `hash`; max 2 GB) |
 | `DELETE` | `/api/files/{stored_as}` | soft-delete to Bin (account must match the token; loopback may name any) |
@@ -44,7 +44,7 @@ All routes are served by the same Salvo router (TCP + QUIC listeners and the opt
 | `POST` | `/api/search/forget` | loopback-only: remove one `hash` from the search index |
 | `DELETE` | `/api/search/models/{id}` | loopback-only: remove a model (default models folder only) |
 | `POST` | `/api/search/reindex` | loopback-only: clear the index and re-enqueue every file |
-| `GET` | `/api/reels` | `?device=&all=1&limit=30&place=` — today's + recent (30-day window) reels over the shared family library (`place=` narrows to one place reel); `device=<slug>` narrows items to one account; stale (binned/deleted) items are dropped at serve time; each item carries `url` (`/api/download/<stored_as>?device=<slug>&inline=1`) |
+| `GET` | `/api/reels` | `?device=&all=1&limit=30&place=` — today's + recent (30-day window) reels over the shared family library (`place=` narrows to a place reel, `person=` to a person reel); `device=<slug>` narrows items to one account; stale (binned/deleted) items are dropped at serve time; each item carries `url` (`/api/download/<stored_as>?device=<slug>&inline=1`) |
 | `GET` | `/api/reels/{id}` | one reel (`?device=&all=1`): items, `audio_url`, `mp4_url` when exported |
 | `POST` | `/api/reels/{id}/save` | `{device, hash, stored_as}` fire-and-forget save event; saved items are moved to the front of the reel on the next generation (count desc) |
 | `POST` | `/api/reels/{id}/remove` | `{device, stored_as}` — drops the item from this reel and hides it from reels for 90 days; library file untouched |

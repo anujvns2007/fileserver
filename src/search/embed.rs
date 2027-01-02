@@ -256,7 +256,10 @@ impl OnnxEmbedder {
 
     /// Gemma4 image preprocessing: resize, rescale, patchify, positions.
     fn preprocess_image(&self, path: &Path) -> Result<(Vec<f32>, Vec<i64>, usize, usize), Fail> {
-        let img = image::open(path).map_err(|e| Fail::Decode(format!("image open: {e}")))?;
+        let (rgba, orientation) = crate::media::decode_image(path)
+            .map_err(|e| Fail::Decode(format!("image open: {e}")))?;
+        let mut img = image::DynamicImage::ImageRgba8(rgba);
+        img.apply_orientation(orientation);
         let (w0, h0) = (img.width(), img.height());
         let (th, tw) = target_size(h0, w0);
         let rgb = if (th, tw) != (h0, w0) {

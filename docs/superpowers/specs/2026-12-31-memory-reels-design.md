@@ -106,7 +106,9 @@ A reel is a **themed context within one calendar day**:
      (`<YYYY-MM-DD>-day`, title "Weekday · N memories"), selected by
      recency/variety. Themes are computed at generation time and stored as
      `tags` on the reel; the theme slug/title never changes after publish.
-3. **Places** (implemented): photo/video GPS metadata (EXIF GPS, XMP, and
+3. **People** (implemented): every named person (explicit tags + recognized faces) with ≥ 4 photos gets a rolling reel (`person-<slug>`, title "<Name>'s memories") dated today, refreshed daily; `GET /api/reels?person=<name>` filters to it.
+4. **Taken-at** (implemented): daily buckets use EXIF `DateTimeOriginal` when the taken day is inside the 30-day retention window, else the upload day; server-probed video `duration_sec` shortens highlights below the 8 s cap in the phone player and MP4 export.
+5. **Places** (implemented): photo/video GPS metadata (EXIF GPS, XMP, and
    QuickTime `©xyz` atoms inside Samsung Motion Photos) is resolved offline to
    a city/country; every place with ≥ 4 media gets a rolling place reel
    (`place-<key>`, e.g. "Georgia memories") independent of upload day. Place

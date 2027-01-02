@@ -997,6 +997,18 @@ fn page_params(req: &Request) -> (usize, usize) {
     (get("offset").unwrap_or(0), get("limit").unwrap_or(0))
 }
 
+/// Attach `taken_at` / `duration_sec` (probed EXIF / video duration) to a file item.
+fn attach_media_meta(store: &Store, item: &mut Value, hash: &str) {
+    if let Some(m) = store.media_meta(hash) {
+        if let Some(t) = &m.taken_at {
+            item["taken_at"] = json!(t);
+        }
+        if let Some(d) = m.duration_sec {
+            item["duration_sec"] = json!(d);
+        }
+    }
+}
+
 #[handler]
 async fn files_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     // ?all=1 lists every account's files (for the "all users" view in the phone UI).
@@ -1020,6 +1032,7 @@ async fn files_handler(req: &mut Request, depot: &mut Depot, res: &mut Response)
                     "size": e.size, "mime": e.mime, "received": e.received, "stored_as": e.stored_as,
                     "device": rec.slug,
                 });
+                attach_media_meta(st.store(), &mut item, &e.hash);
                 if let Some(se) = &st.search {
                     if let Some((key, label)) = se.geo_key_label(&e.hash) {
                         item["place"] = json!({"key": key, "label": label});
@@ -1054,6 +1067,7 @@ async fn files_handler(req: &mut Request, depot: &mut Depot, res: &mut Response)
                     "size": e.size, "mime": e.mime, "received": e.received, "stored_as": e.stored_as,
                     "device": slug,
                 });
+                attach_media_meta(store, &mut item, &e.hash);
                 if let Some(se) = &search {
                     if let Some((key, label)) = se.geo_key_label(&e.hash) {
                         item["place"] = json!({"key": key, "label": label});
@@ -1188,10 +1202,10 @@ async fn thumb_handler(req: &mut Request, depot: &mut Depot, res: &mut Response)
         .unwrap_or_default();
     let w = crate::thumbs::width_of(q.get("w").and_then(|v| v.parse::<u32>().ok()));
     // Only images get thumbnails; other kinds are 404 (the UI falls back to an icon).
-    let entry = store
-        .list(&slug)
-        .into_iter()
-        .find(|e| e.stored_as == safe && e.mime.starts_with("image/"));
+    let entry = store.list(&slug).into_iter().find(|e| {
+        e.stored_as == safe
+            && (e.mime.starts_with("image/") || crate::media::is_image_ext_name(&e.name))
+    });
     let Some(entry) = entry else {
         return json_resp(
             res,
@@ -1464,6 +1478,7 @@ async fn admin_files_handler(req: &mut Request, depot: &mut Depot, res: &mut Res
                     "source": e.source, "size": e.size, "mime": e.mime, "received": e.received,
                     "stored_as": e.stored_as,
                 });
+                attach_media_meta(st.store(), &mut item, &e.hash);
                 if let Some(se) = &st.search {
                     if let Some((key, label)) = se.geo_key_label(&e.hash) {
                         item["place"] = json!({"key": key, "label": label});
@@ -1736,6 +1751,7 @@ async fn bin_purge_handler(req: &mut Request, depot: &mut Depot, res: &mut Respo
     match st.store().purge_bin(&id) {
         Some(hash) => {
             crate::thumbs::remove_for_hash(st.store().dest(), &hash);
+            st.store().remove_media_meta(std::slice::from_ref(&hash));
             if let Some(e) = &st.search {
                 e.forget(&hash);
             }
@@ -2415,10 +2431,14 @@ async fn search_handler(req: &mut Request, depot: &mut Depot, res: &mut Response
             std::collections::HashMap::new();
         for rec in st.store().devices_snapshot() {
             for e in st.store().list(&rec.slug) {
-                by_hash.entry(e.hash.clone()).or_insert_with(|| json!({
-                    "name": e.name, "stored_as": e.stored_as, "device": rec.slug, "category": e.category,
-                    "mime": e.mime, "size": e.size, "received": e.received,
-                }));
+                by_hash.entry(e.hash.clone()).or_insert_with(|| {
+                    let mut item = json!({
+                        "name": e.name, "stored_as": e.stored_as, "device": rec.slug, "category": e.category,
+                        "mime": e.mime, "size": e.size, "received": e.received,
+                    });
+                    attach_media_meta(st.store(), &mut item, &e.hash);
+                    item
+                });
             }
         }
         let results: Vec<Value> = hits
@@ -3323,6 +3343,7 @@ async fn geo_near_handler(req: &mut Request, depot: &mut Depot, res: &mut Respon
                     "name": en.name, "hash": en.hash, "stored_as": en.stored_as, "device": rec.slug,
                     "category": en.category, "mime": en.mime, "size": en.size, "received": en.received,
                 });
+                attach_media_meta(st.store(), &mut v, &en.hash);
                 if let Some(e) = &st.search {
                     if let Some(p) = e.geo_place_for(&en.hash) {
                         v["place"] = serde_json::to_value(p).unwrap_or_default();
@@ -3497,6 +3518,7 @@ async fn reels_list_handler(req: &mut Request, depot: &mut Depot, res: &mut Resp
         }
     };
     let place = q.get("place").cloned().unwrap_or_default();
+    let person = q.get("person").cloned().unwrap_or_default();
     let live = live_media(st.store());
     let today = reels_today(engine);
     let reels: Vec<Value> = engine
@@ -3508,6 +3530,13 @@ async fn reels_list_handler(req: &mut Request, depot: &mut Depot, res: &mut Resp
                 || r.place
                     .as_deref()
                     .map(|p| p.eq_ignore_ascii_case(place.trim()))
+                    .unwrap_or(false)
+        })
+        .filter(|r| {
+            person.trim().is_empty()
+                || r.person
+                    .as_deref()
+                    .map(|p| p.eq_ignore_ascii_case(person.trim()))
                     .unwrap_or(false)
         })
         .filter_map(|r| filter_reel(r, &live, device.as_deref(), &today))

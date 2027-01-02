@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use crate::search::SearchEngine;
 use crate::store::Store;
 
-use select::{bucket_by_day, split_themes, subtitle_for, DayMedia};
+use select::{bucket_by_day_in, split_themes, subtitle_for, DayMedia};
 use store::ReelStore;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -35,6 +35,9 @@ pub struct Reel {
     /// Human place label ("Tbilisi, Georgia" / "Georgia") for place reels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub place_label: Option<String>,
+    /// Person name (display) for person memory reels ("Anuj's memories").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person: Option<String>,
     #[serde(default)]
     pub items: Vec<ReelItem>,
     pub audio: Option<ReelAudio>,
@@ -53,6 +56,9 @@ pub struct ReelItem {
     pub size: i64,
     #[serde(default)]
     pub start_sec: Option<f32>,
+    /// Server-probed media duration in seconds (videos), when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_sec: Option<f32>,
     #[serde(default)]
     pub caption: Option<String>,
     pub added_by: String,
@@ -323,15 +329,18 @@ impl ReelsEngine {
                 if entry.duplicate_of.is_some() || kind_of(&entry.name) == "other" {
                     continue;
                 }
+                let taken_at = self.store.media_meta(&entry.hash).and_then(|m| m.taken_at);
                 media.push(DayMedia {
                     device: dev.slug.clone(),
                     entry,
+                    taken_at,
                 });
             }
         }
         let cfg = self.config();
         let now = Local::now().naive_local();
-        let bucket = bucket_by_day(&media, cfg.tz_offset_hours);
+        // EXIF taken day when inside the retention window, else the upload day.
+        let bucket = bucket_by_day_in(&media, cfg.tz_offset_hours, Some(today), KEEP_DAYS);
         let tags_for = |hash: &str, _name: &str| -> Vec<String> {
             self.search
                 .as_ref()
@@ -398,6 +407,10 @@ impl ReelsEngine {
                         mime: m.entry.mime.clone(),
                         size: m.entry.size,
                         start_sec: None,
+                        duration_sec: self
+                            .store
+                            .media_meta(&m.entry.hash)
+                            .and_then(|x| x.duration_sec),
                         caption: tags_for(&m.entry.hash, &m.entry.name).first().cloned(),
                         added_by: "auto".into(),
                     })
@@ -431,6 +444,7 @@ impl ReelsEngine {
                     tags: d.tags,
                     place: None,
                     place_label: None,
+                    person: None,
                     items,
                     audio: None,
                     created_at: now_utc_human(),
@@ -447,7 +461,10 @@ impl ReelsEngine {
         // PLACE_MIN_ITEMS media gets one rolling reel (id `place-<key>`), refreshed
         // from all media in that place regardless of the upload day.
         let place_ids = self.generate_place_reels(&media, &existing, now);
-        self.rstore.retain_place_reels(&place_ids);
+        let person_ids = self.generate_person_reels(&media, &existing, now);
+        let mut rolling_ids = place_ids;
+        rolling_ids.extend(person_ids);
+        self.rstore.retain_rolling_reels(&rolling_ids);
         self.rstore.prune(today);
         *self
             .last_generated
@@ -505,9 +522,8 @@ impl ReelsEngine {
             let id = format!("place-{}", key);
             let mut sorted = items.clone();
             sorted.sort_by(|a, b| {
-                b.entry
-                    .received
-                    .cmp(&a.entry.received)
+                select::media_time(b)
+                    .cmp(select::media_time(a))
                     .then_with(|| a.entry.hash.cmp(&b.entry.hash))
             });
             let mut seen = HashSet::new();
@@ -529,6 +545,10 @@ impl ReelsEngine {
                     mime: m.entry.mime.clone(),
                     size: m.entry.size,
                     start_sec: None,
+                    duration_sec: self
+                        .store
+                        .media_meta(&m.entry.hash)
+                        .and_then(|x| x.duration_sec),
                     caption: search.geo_place_for(&m.entry.hash).map(|p| p.label),
                     added_by: "auto".into(),
                 })
@@ -559,6 +579,7 @@ impl ReelsEngine {
                 tags: vec![key.clone()],
                 place: Some(key.clone()),
                 place_label: Some(label.clone()),
+                person: None,
                 items: reel_items,
                 audio: None,
                 created_at: now_utc_human(),
@@ -566,6 +587,103 @@ impl ReelsEngine {
                 mp4: None,
             });
             let _ = hashes;
+            ids.push(id);
+        }
+        ids
+    }
+
+    /// Rolling person reels ("Anuj's memories"): group live media by named face
+    /// (explicit tag or recognized person), keep people with at least
+    /// PERSON_MIN_ITEMS photos, publish id `person-<slug>` dated today. Only
+    /// photos/videos where the person appears are included.
+    fn generate_person_reels(
+        &self,
+        media: &[DayMedia],
+        existing: &[Reel],
+        now: NaiveDateTime,
+    ) -> Vec<String> {
+        const PERSON_MIN_ITEMS: usize = 4;
+        let Some(search) = self.search.as_ref() else {
+            return Vec::new();
+        };
+        let by_hash: HashMap<&str, &DayMedia> =
+            media.iter().map(|m| (m.entry.hash.as_str(), m)).collect();
+        let saved = self.rstore.saved_counts();
+        let today = now.format("%Y-%m-%d").to_string();
+        let mut ids = Vec::new();
+        for (name, hashes) in search.people_hashes() {
+            // Dedupe by hash, keep media that is live in this family library.
+            let mut seen = HashSet::new();
+            let mut items: Vec<DayMedia> = hashes
+                .iter()
+                .filter(|h| seen.insert((*h).clone()))
+                .filter_map(|h| by_hash.get(h.as_str()).map(|m| (*m).clone()))
+                .collect();
+            if items.len() < PERSON_MIN_ITEMS {
+                continue;
+            }
+            let slug = slugify_tag(&name);
+            let id = format!("person-{}", slug);
+            items.sort_by(|a, b| {
+                select::media_time(b)
+                    .cmp(select::media_time(a))
+                    .then_with(|| a.entry.hash.cmp(&b.entry.hash))
+            });
+            let mut picked = select::select_items(&items, &format!("{id}:{today}"), MAX_ITEMS);
+            picked.sort_by(|a, b| {
+                let count = |m: &DayMedia| saved.get(&m.entry.hash).copied().unwrap_or(0);
+                count(b).cmp(&count(a))
+            });
+            let reel_items: Vec<ReelItem> = picked
+                .iter()
+                .map(|m| ReelItem {
+                    device: m.device.clone(),
+                    stored_as: m.entry.stored_as.clone(),
+                    name: m.entry.name.clone(),
+                    kind: kind_of(&m.entry.name).to_string(),
+                    mime: m.entry.mime.clone(),
+                    size: m.entry.size,
+                    start_sec: None,
+                    duration_sec: self
+                        .store
+                        .media_meta(&m.entry.hash)
+                        .and_then(|x| x.duration_sec),
+                    caption: Some(name.clone()),
+                    added_by: "auto".into(),
+                })
+                .collect();
+            let n_photos = picked
+                .iter()
+                .filter(|m| kind_of(&m.entry.name) == "photo")
+                .count();
+            let n_videos = picked
+                .iter()
+                .filter(|m| kind_of(&m.entry.name) == "video")
+                .count();
+            let title = format!("{}'s memories", name);
+            // Stable per day: identical items already published are left untouched.
+            if existing
+                .iter()
+                .any(|r| r.id == id && r.date == today && store::same_items(&r.items, &reel_items))
+            {
+                ids.push(id);
+                continue;
+            }
+            self.rstore.upsert(Reel {
+                id: id.clone(),
+                date: today.clone(),
+                title,
+                subtitle: subtitle_for(n_photos, n_videos),
+                tags: vec![slug],
+                place: None,
+                place_label: None,
+                person: Some(name.clone()),
+                items: reel_items,
+                audio: None,
+                created_at: now_utc_human(),
+                status: "ready".into(),
+                mp4: None,
+            });
             ids.push(id);
         }
         ids
@@ -624,14 +742,19 @@ impl ReelsEngine {
         if !export::ffmpeg_available() {
             return Err("ffmpeg not installed".into());
         }
-        let media: Vec<(PathBuf, &str)> = reel
+        let media: Vec<(PathBuf, &str, Option<f32>)> = reel
             .items
             .iter()
             .filter_map(|it| {
                 let p = self.store.files_dir(&it.device).join(&it.stored_as);
                 p.is_file().then(|| {
                     let kind = if it.kind == "video" { "video" } else { "photo" };
-                    (p, kind)
+                    let duration = it.duration_sec.or_else(|| {
+                        self.store
+                            .media_meta_for_stored(&it.device, &it.stored_as)
+                            .and_then(|m| m.duration_sec)
+                    });
+                    (p, kind, duration)
                 })
             })
             .collect();
@@ -828,6 +951,7 @@ mod tests {
             tags: vec![],
             place: None,
             place_label: None,
+            person: None,
             items: vec![],
             audio: None,
             created_at: "2026-12-31 00:00:00".into(),
@@ -1311,6 +1435,73 @@ mod tests {
             .list(None)
             .iter()
             .any(|r| r.id == "place-france"));
+    }
+
+    #[test]
+    fn person_faces_create_a_named_memory_reel() {
+        let td = tempfile::tempdir().unwrap();
+        let dest = td.path().join("dest");
+        let store = Arc::new(Store::open(dest.clone()).unwrap());
+        let login = store.register("Phone", "secret1").unwrap();
+        let search = SearchEngine::new(
+            crate::search::SearchConfig {
+                dest: dest.clone(),
+                models_dir: td.path().join("models"),
+                owned_models_dir: false,
+            },
+            Arc::clone(&store),
+        );
+        let mut anuj_hashes = Vec::new();
+        for i in 0..5 {
+            let h = record_bytes(
+                &store,
+                &login.slug,
+                &format!("with_anuj_{i}.jpg"),
+                "image/jpeg",
+                format!("anuj-photo-{i}").as_bytes(),
+            );
+            search.seed_face_for_test(&h, "Anuj");
+            anuj_hashes.push(h);
+        }
+        // One photo of someone else: not enough for a reel.
+        let other = record_bytes(&store, &login.slug, "priya.jpg", "image/jpeg", b"priya-1");
+        search.seed_face_for_test(&other, "Priya");
+        let eng = ReelsEngine::new(
+            &dest.join("reels"),
+            &dest,
+            Arc::clone(&store),
+            Some(Arc::clone(&search)),
+            None,
+        )
+        .unwrap();
+        let today = local_today();
+        eng.generate_once(&today);
+        let reels = eng.reels_store().list(None);
+        let person_reel = reels
+            .iter()
+            .find(|r| r.id == "person-anuj")
+            .expect("person reel generated");
+        assert_eq!(person_reel.title, "Anuj's memories");
+        assert_eq!(person_reel.person.as_deref(), Some("Anuj"));
+        assert_eq!(person_reel.items.len(), 5);
+        assert!(person_reel
+            .items
+            .iter()
+            .all(|it| it.name.starts_with("with_anuj")));
+        assert!(!reels.iter().any(|r| r.id == "person-priya"));
+        // people_hashes lists both people, Anuj first (more photos).
+        let ph = search.people_hashes();
+        assert_eq!(ph[0].0, "Anuj");
+        assert_eq!(ph[0].1.len(), 5);
+        // Removing the person reel's only face tag drops the person reel on regen.
+        search.delete_person("Anuj").unwrap();
+        let _ = anuj_hashes;
+        eng.generate_once(&today);
+        assert!(!eng
+            .reels_store()
+            .list(None)
+            .iter()
+            .any(|r| r.id == "person-anuj"));
     }
 
     #[test]

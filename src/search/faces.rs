@@ -139,7 +139,10 @@ impl FaceEngine {
 
     /// Detect and embed faces in `path`. Returns an empty list for images with no faces.
     pub fn detect_and_embed(&self, path: &Path) -> Result<Vec<RawFace>, Fail> {
-        let img = image::open(path).map_err(|e| Fail::Decode(format!("image open: {e}")))?;
+        let (rgba, orientation) = crate::media::decode_image(path)
+            .map_err(|e| Fail::Decode(format!("image open: {e}")))?;
+        let mut img = image::DynamicImage::ImageRgba8(rgba);
+        img.apply_orientation(orientation);
         self.detect_and_embed_img(&img)
     }
 

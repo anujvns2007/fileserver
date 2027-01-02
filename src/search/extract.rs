@@ -341,12 +341,9 @@ fn is_media(ext: &str) -> bool {
 pub fn extract(path: &Path, name: &str, mime: &str, _category: &str) -> Result<Extracted, Fail> {
     let ext = lower_ext(name);
     if is_image_ext(&ext) || mime.starts_with("image/") {
-        if matches!(ext.as_str(), "heic" | "heif") {
-            return Ok(Extracted {
-                chunks: vec![],
-                source: "filename",
-            });
-        }
+        // HEIC/HEIF get a vision chunk too (decoded via macOS ImageIO when
+        // embedding); an undecodable file simply yields no vector but stays
+        // searchable by name.
         return Ok(Extracted {
             chunks: vec![RawChunk {
                 kind: "image",
@@ -473,7 +470,7 @@ mod tests {
         let img = d.path().join("photo.heic");
         std::fs::write(&img, b"xx").unwrap();
         let e = extract(&img, "photo.heic", "image/heic", "camera").unwrap();
-        assert_eq!(e.source, "filename");
+        assert_eq!(e.source, "vision");
     }
 
     #[test]

@@ -473,6 +473,8 @@
           <select id="fileSort" aria-label="Sort files">
             <option value="newest">Newest</option>
             <option value="oldest">Oldest</option>
+            <option value="taken">Newest taken</option>
+            <option value="taken_old">Oldest taken</option>
             <option value="name">Name A–Z</option>
             <option value="largest">Largest</option>
           </select>
@@ -990,7 +992,8 @@
     let rows = kindFiles.filter(userMatch).filter(placeMatch)
       .filter((f) => !q || f.name.toLowerCase().includes(q) || (f.device || "").toLowerCase().includes(q));
     const key = (f) => f.received || "";
-    rows.sort((a, b) => sort === "name" ? a.name.localeCompare(b.name) : sort === "largest" ? (b.size || 0) - (a.size || 0) : sort === "oldest" ? key(a).localeCompare(key(b)) : key(b).localeCompare(key(a)));
+    const tk = (f) => f.taken_at || f.received || "";
+    rows.sort((a, b) => sort === "name" ? a.name.localeCompare(b.name) : sort === "largest" ? (b.size || 0) - (a.size || 0) : sort === "oldest" ? key(a).localeCompare(key(b)) : sort === "taken" ? tk(b).localeCompare(tk(a)) : sort === "taken_old" ? tk(a).localeCompare(tk(b)) : key(b).localeCompare(key(a)));
     // Drop selections that no longer exist in the current list.
     const visibleKeys = new Set(rows.map(fileKeyOf));
     for (const k of [...fileSel]) if (!visibleKeys.has(k)) fileSel.delete(k);
