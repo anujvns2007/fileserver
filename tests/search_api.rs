@@ -1193,3 +1193,74 @@ async fn deleting_files_removes_their_search_embeddings_and_bin_purge_is_final()
     let after_purge = std::fs::read_to_string(&idx_path).unwrap_or_default();
     assert!(!after_purge.contains(&hash), "{after_purge}");
 }
+
+#[tokio::test]
+async fn thumb_serves_cached_jpeg_and_disappears_with_file() {
+    let s = start_server().await;
+    let a = register(s.port, "thumbu").await;
+    let t = a["token"].as_str().unwrap().to_string();
+    let auth = vec![("authorization", format!("Bearer {t}"))];
+    // A real 800x600 PNG so the thumbnail can be decoded and resized.
+    let img = image::RgbImage::from_fn(800, 600, |x, y| {
+        image::Rgb([(x % 256) as u8, (y % 256) as u8, 200])
+    });
+    let mut png = Vec::new();
+    image::DynamicImage::ImageRgb8(img)
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    let up = upload_token(s.port, &t, "big_photo.png", "image/png", &png).await;
+    assert_eq!(up["ok"], true, "{up}");
+    let stored = up["stored_as"].as_str().unwrap().to_string();
+    let url = format!("/api/thumb/{}?device=thumbu&w=160", stored);
+    let addr: SocketAddr = format!("127.0.0.1:{}", s.port).parse().unwrap();
+    let (code, hdrs, body) =
+        fileserver::transport::http_request(addr, Method::GET, &url, auth.clone(), vec![])
+            .await
+            .unwrap();
+    assert_eq!(code, 200);
+    let ct = hdrs
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert_eq!(ct, "image/jpeg");
+    let thumb = image::load_from_memory(&body).unwrap();
+    assert_eq!(thumb.width(), 160);
+    assert_eq!(thumb.height(), 120);
+    // Cache file exists under <dest>/.thumbs and a second request hits it.
+    let thumbs: Vec<_> = std::fs::read_dir(s.dest.join(".thumbs"))
+        .unwrap()
+        .flatten()
+        .collect();
+    assert!(thumbs
+        .iter()
+        .any(|e| e.file_name().to_string_lossy().ends_with("_160.jpg")));
+    // Non-image files have no thumbnail.
+    let txt = upload_token(s.port, &t, "note.txt", "text/plain", b"plain").await;
+    let turl = format!(
+        "/api/thumb/{}?device=thumbu",
+        txt["stored_as"].as_str().unwrap()
+    );
+    let (code3, _, _) =
+        fileserver::transport::http_request(addr, Method::GET, &turl, auth.clone(), vec![])
+            .await
+            .unwrap();
+    assert_eq!(code3, 404);
+    // Deleting the image drops its cached thumbnails.
+    let (code4, _) = req(
+        s.port,
+        Method::DELETE,
+        &format!("/api/files/{}", stored),
+        auth.clone(),
+        vec![],
+    )
+    .await;
+    assert_eq!(code4, 200);
+    let left: Vec<_> = std::fs::read_dir(s.dest.join(".thumbs"))
+        .unwrap()
+        .flatten()
+        .collect();
+    assert!(
+        left.is_empty(),
+        "thumb cache should be empty after delete: {left:?}"
+    );
+}

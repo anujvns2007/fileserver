@@ -329,6 +329,7 @@ pub fn router(state: AppState) -> Router {
                 .push(Router::with_path("api/files").get(files_handler))
                 .push(Router::with_path("api/received").get(received_handler))
                 .push(Router::with_path("api/download/{name}").get(download_handler))
+                .push(Router::with_path("api/thumb/{name}").get(thumb_handler))
                 .push(Router::with_path("api/duplicates").get(duplicates_handler))
                 .push(Router::with_path("api/accounts").get(accounts_handler))
                 .push(Router::with_path("api/server/info").get(server_info_handler))
@@ -1118,6 +1119,91 @@ async fn download_handler(req: &mut Request, depot: &mut Depot, res: &mut Respon
     nf.send(req.headers(), res).await;
 }
 
+/// GET /api/thumb/{name}?device=<slug>&w=<160|320|512> — cached JPEG thumbnail
+/// (max `w` on the long side) of an image in the library.
+#[handler]
+async fn thumb_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let name = req.param::<String>("name").unwrap_or_default();
+    let Some(safe) = crate::store::safe_filename(&name) else {
+        return json_resp(
+            res,
+            StatusCode::BAD_REQUEST,
+            json!({"ok": false, "error": "bad name"}),
+        );
+    };
+    let (slug, store) = match readable_account(req, depot) {
+        Ok(x) => x,
+        Err(e) => return auth_err(res, e),
+    };
+    let q = req
+        .uri()
+        .query()
+        .map(urllib::parse_query)
+        .unwrap_or_default();
+    let w = crate::thumbs::width_of(q.get("w").and_then(|v| v.parse::<u32>().ok()));
+    // Only images get thumbnails; other kinds are 404 (the UI falls back to an icon).
+    let entry = store
+        .list(&slug)
+        .into_iter()
+        .find(|e| e.stored_as == safe && e.mime.starts_with("image/"));
+    let Some(entry) = entry else {
+        return json_resp(
+            res,
+            StatusCode::NOT_FOUND,
+            json!({"ok": false, "error": "not found"}),
+        );
+    };
+    let original = store.files_dir(&slug).join(&safe);
+    let original_for_render = original.clone();
+    let dest = store.dest().to_path_buf();
+    let hash = entry.hash.clone();
+    let mime = entry.mime.clone();
+    let rendered = tokio::task::spawn_blocking(move || {
+        crate::thumbs::cached(&dest, &hash, w, &original_for_render)
+    })
+    .await;
+    match rendered {
+        Ok(Ok((path, _fresh))) => match tokio::fs::read(&path).await {
+            Ok(bytes) => {
+                cors(res);
+                res.headers_mut()
+                    .insert("content-type", HeaderValue::from_static("image/jpeg"));
+                res.headers_mut().insert(
+                    "cache-control",
+                    HeaderValue::from_static("private, max-age=86400"),
+                );
+                res.render(Bytes::from(bytes));
+            }
+            Err(_) => json_resp(
+                res,
+                StatusCode::NOT_FOUND,
+                json!({"ok": false, "error": "no thumbnail"}),
+            ),
+        },
+        // Not decodable by the image crate (HEIC etc.): let the browser try the
+        // original inline instead of showing a broken card.
+        Ok(Err(_)) | Err(_) => {
+            let mut nf = match salvo::fs::NamedFile::builder(&original).build().await {
+                Ok(n) => n,
+                Err(_) => {
+                    return json_resp(
+                        res,
+                        StatusCode::NOT_FOUND,
+                        json!({"ok": false, "error": "not found"}),
+                    )
+                }
+            };
+            if let Ok(ct) = mime.parse::<salvo::http::mime::Mime>() {
+                nf.set_content_type(ct);
+            }
+            if let Ok(d) = HeaderValue::from_str("inline; filename=\"thumb\"") {
+                nf.set_content_disposition(d);
+            }
+            nf.send(req.headers(), res).await;
+        }
+    }
+}
+
 fn mime_for_name(name: &str) -> &'static str {
     let e = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     match e.as_str() {
@@ -1597,6 +1683,7 @@ async fn bin_purge_handler(req: &mut Request, depot: &mut Depot, res: &mut Respo
     let st = state(depot);
     match st.store().purge_bin(&id) {
         Some(hash) => {
+            crate::thumbs::remove_for_hash(st.store().dest(), &hash);
             if let Some(e) = &st.search {
                 e.forget(&hash);
             }
@@ -1636,6 +1723,7 @@ async fn bin_bulk_delete_handler(req: &mut Request, depot: &mut Depot, res: &mut
     let mut failed = Vec::new();
     for n in names {
         if let Some(hash) = st.store().delete_file(&slug, &n) {
+            crate::thumbs::remove_for_hash(st.store().dest(), &hash);
             if let Some(e) = &st.search {
                 e.forget(&hash);
             }
@@ -1662,6 +1750,7 @@ async fn delete_file_handler(req: &mut Request, depot: &mut Depot, res: &mut Res
     let st = state(depot);
     match st.store().delete_file(&slug, &name) {
         Some(hash) => {
+            crate::thumbs::remove_for_hash(st.store().dest(), &hash);
             if let Some(e) = &st.search {
                 e.forget(&hash);
             }

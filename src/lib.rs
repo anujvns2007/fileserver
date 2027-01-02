@@ -5,6 +5,7 @@ pub mod quic;
 pub mod reels;
 pub mod search;
 pub mod store;
+pub mod thumbs;
 pub mod transport;
 
 /// Generated protobuf messages from `proto/fileserver.proto`.
