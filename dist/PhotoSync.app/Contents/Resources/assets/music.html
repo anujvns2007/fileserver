@@ -194,7 +194,13 @@
   .mpmeta .mpname { font-size: 16px; font-weight: 750; letter-spacing: -0.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .mpmeta .mpattr { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }
   .mpmeta .mpstatus { font-size: 12px; font-weight: 650; color: var(--accent); margin-top: 4px; min-height: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .mpctl { display: flex; align-items: center; justify-content: center; gap: 18px; margin-top: 12px; }
+  .mpctl { display: flex; align-items: center; justify-content: center; gap: 10px; margin-top: 12px; flex-wrap: nowrap; }
+  @media (max-width: 420px) {
+    .mpctl { gap: 5px; }
+    .mpctl .roundbtn { width: 40px; height: 40px; font-size: 14px; }
+    .mpctl .roundbtn.primary { width: 52px; height: 52px; font-size: 20px; }
+    .mpctl .roundbtn.sm { width: 34px; height: 34px; font-size: 12px; }
+  }
   .roundbtn { width: 46px; height: 46px; border-radius: 50%; border: 1.5px solid var(--line); background: var(--field); color: var(--ink); font-size: 16px; display: inline-grid; place-items: center; flex: none; }
   .roundbtn.primary { width: 58px; height: 58px; border: 0; background: var(--accent); color: var(--on-accent, #fff); font-size: 22px; box-shadow: 0 4px 14px rgba(0,0,0,.18); }
   .mpseek { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
@@ -234,6 +240,23 @@
   .mperror a { color: inherit; font-weight: 750; }
   .toast { position: fixed; left: 50%; bottom: max(18px, env(safe-area-inset-bottom)); transform: translate(-50%, 20px); background: var(--toast-bg); color: var(--toast-ink); border-radius: 999px; padding: 10px 16px; font-size: 13px; font-weight: 650; box-shadow: var(--shadow-lg); opacity: 0; pointer-events: none; transition: opacity .18s ease, transform .18s ease; z-index: 9; max-width: calc(100vw - 32px); text-align: center; }
   .toast.show { opacity: 1; transform: translate(-50%, 0); }
+  .backlink { font-size: 13px; font-weight: 700; color: var(--accent); text-decoration: none; padding: 8px 10px; min-height: 38px; display: inline-flex; align-items: center; border: 1.5px solid var(--line); background: var(--card); border-radius: 999px; white-space: nowrap; }
+  .mpsorts { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
+  .mpsorts .lbl { font-size: 11px; font-weight: 750; text-transform: uppercase; letter-spacing: .07em; color: var(--muted); margin-right: 2px; }
+  .mpsorts button { border: 1.5px solid var(--line); background: var(--field); color: var(--muted); border-radius: 999px; padding: 5px 11px; font-size: 12px; font-weight: 650; min-height: 32px; }
+  .mpsorts button.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+  .mpplaylists { display: flex; gap: 8px; overflow-x: auto; padding: 2px 2px 6px; margin-bottom: 10px; scrollbar-width: thin; -webkit-overflow-scrolling: touch; }
+  .mpplaylists button { flex: none; border: 1.5px solid var(--line); background: var(--card); color: var(--ink); border-radius: 14px; padding: 8px 12px; font-size: 13px; font-weight: 650; min-height: 42px; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+  .mpplaylists button.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+  .mpplaylists button.new { border-style: dashed; color: var(--accent); }
+  .mpplaylists .cnt { font-size: 11px; color: var(--muted); font-weight: 600; }
+  .plhead { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 4px 0 10px; }
+  .plhead h2 { flex: 1 1 100%; font-size: 18px; margin: 0 0 2px; letter-spacing: -0.01em; }
+  .btn-soft.sm { padding: 5px 10px; font-size: 11.5px; min-height: 32px; }
+  .btn-soft.danger { border-color: var(--danger-border); background: var(--bad-soft); color: var(--bad); }
+  .mtplays { font-size: 10.5px; font-weight: 700; color: var(--muted); background: var(--track); border-radius: 999px; padding: 1px 6px; margin-left: 4px; white-space: nowrap; }
+  .roundbtn.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+  .roundbtn.sm { width: 40px; height: 40px; font-size: 14px; }
   @media (max-width: 420px) {
     .mtrow { gap: 8px; padding: 7px; }
     .mtthumb { width: 46px; height: 46px; }
@@ -249,15 +272,18 @@
     <span class="brandmark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V4"/><path d="M8 7.5 12 3.5l4 4"/><path d="M4.5 14v3.5A2.5 2.5 0 0 0 7 20h10a2.5 2.5 0 0 0 2.5-2.5V14"/><circle cx="18.5" cy="5" r="1.4" fill="currentColor" stroke="none"/></svg></span>
     <h1>Music</h1>
   </div>
-  <span class="themeswitch-inner">
-    <label for="themeSelect" style="font-weight:650">Theme</label>
-    <select id="themeSelect" aria-label="Choose theme">
-      <option value="indigo">Paper</option>
-      <option value="midnight">Midnight</option>
-      <option value="ocean">Ocean</option>
-      <option value="forest">Forest</option>
-      <option value="sunset">Sunset</option>
-    </select>
+  <span style="display:flex;align-items:center;gap:8px">
+    <a class="backlink" href="/" aria-label="Back to Photo Sync">← Photos</a>
+    <span class="themeswitch-inner">
+      <label for="themeSelect" style="font-weight:650">Theme</label>
+      <select id="themeSelect" aria-label="Choose theme">
+        <option value="indigo">Paper</option>
+        <option value="midnight">Midnight</option>
+        <option value="ocean">Ocean</option>
+        <option value="forest">Forest</option>
+        <option value="sunset">Sunset</option>
+      </select>
+    </span>
   </span>
 </header>
 
@@ -278,25 +304,39 @@
     <span id="npDur">0:00</span>
   </div>
   <div class="mpctl">
+    <button class="roundbtn sm" id="npShuffle" type="button" aria-label="Shuffle" aria-pressed="false" title="Shuffle">🔀</button>
     <button class="roundbtn" id="npPrev" type="button" aria-label="Previous track">⏮</button>
     <button class="roundbtn primary" id="npPlay" type="button" aria-label="Play">▶</button>
     <button class="roundbtn" id="npNext" type="button" aria-label="Next track">⏭</button>
-    <button class="roundbtn" id="npDownload" type="button" aria-label="Download this track">⬇</button>
+    <button class="roundbtn sm" id="npRepeat" type="button" aria-label="Repeat: off" aria-pressed="false" title="Repeat">🔁</button>
+    <button class="roundbtn sm" id="npDownload" type="button" aria-label="Download this track">⬇</button>
   </div>
 </section>
 
 <div class="mpsec">
   <h2 id="catHead">High-quality music</h2>
-  <button class="btn-soft" id="dlAllBtn" type="button">⬇ Download shown as ZIP</button>
+  <span style="display:flex;gap:6px;flex-wrap:wrap">
+    <button class="btn-soft" id="savePlBtn" type="button">＋ Save shown as playlist</button>
+    <button class="btn-soft" id="dlAllBtn" type="button">⬇ Download shown as ZIP</button>
+  </span>
 </div>
-<div class="mpsearch"><input type="search" id="mpSearch" placeholder="Search songs, artists, films…" aria-label="Search music" autocomplete="off" spellcheck="false"></div>
-<div class="mpchips" id="langChips" role="group" aria-label="Music language"></div>
+<div class="mpplaylists" id="playlistBar" aria-label="Playlists"></div>
+<div class="plhead" id="plHead" hidden></div>
+<div id="catalogueView">
+  <div class="mpsearch"><input type="search" id="mpSearch" placeholder="Search songs, artists, films…" aria-label="Search music" autocomplete="off" spellcheck="false"></div>
+  <div class="mpchips" id="langChips" role="group" aria-label="Music language"></div>
+  <div class="mpsorts" id="sortChips" role="group" aria-label="Sort music">
+    <span class="lbl">Sort</span>
+    <button type="button" data-msort="popular">Popular</button>
+    <button type="button" data-msort="title">A–Z</button>
+    <button type="button" data-msort="default">Default</button>
+  </div>
+</div>
 <div class="mtlist" id="onlineList"><div class="mpempty">Loading…</div></div>
 <button class="mpmore" id="mpMore" type="button" hidden>Load more</button>
 
 <div class="mpsec" style="margin-top:22px">
   <h2>Uploaded tracks</h2>
-  <a href="/" style="font-size:13px;font-weight:700;text-decoration:none;padding:8px 4px">← Back to Photo Sync</a>
 </div>
 <div class="mtlist" id="uploadedList"><div class="mpempty">Loading…</div></div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
@@ -321,10 +361,17 @@
   $("themeSelect").addEventListener("change", () => applyTheme($("themeSelect").value));
 
   const PAGE = 50;
-  const state = { device: "", token: "", online: [], uploaded: [], lang: "all", q: "", total: 0, loading: false, list: [] };
+  const state = { device: "", token: "", online: [], uploaded: [], lang: "all", q: "", sort: "popular", total: 0, loading: false, list: [],
+    curated: [], userPlaylists: [], playlistId: "", playlistTracks: [], updatedAt: "" };
 
   function escapeHtml(s) {
     return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  }
+  function fmtPlays(n) {
+    n = Number(n) || 0;
+    if (n >= 1000000) return (n / 1000000).toFixed(1) + "M";
+    if (n >= 1000) return Math.round(n / 1000) + "k";
+    return String(n);
   }
   function fmtTime(sec) {
     if (!isFinite(sec) || sec < 0) sec = 0;
@@ -388,20 +435,38 @@
   }
 
   // ---------- audio element + player state ----------
-  const player = { el: null, key: "", playing: false, loading: false, loadedOnce: false, seeking: false, errorFor: "" };
+  const player = { el: null, key: "", playing: false, loading: false, loadedOnce: false, seeking: false, errorFor: "",
+    shuffle: false, repeat: "off", counted: "" };
   function audioEl() {
     if (!player.el) {
       const a = document.createElement("audio");
       a.preload = "metadata";
       a.addEventListener("play", () => { player.playing = true; contact(); renderPlayer(); });
-      a.addEventListener("playing", () => { player.playing = true; player.loading = false; player.loadedOnce = true; player.errorFor = ""; contact(); renderPlayer(); });
+      a.addEventListener("playing", () => {
+        player.playing = true; player.loading = false; player.loadedOnce = true; player.errorFor = "";
+        // Count each selected track once, after it actually starts playing.
+        if (player.key !== player.counted) {
+          player.counted = player.key;
+          const r = currentRow();
+          if (r && r.kind === "online") recordPlay(r.t.id);
+        }
+        contact(); renderPlayer();
+      });
       a.addEventListener("loadeddata", () => { player.loadedOnce = true; });
       a.addEventListener("pause", () => { player.playing = false; player.loading = false; contact(); renderPlayer(); });
       a.addEventListener("waiting", () => { if (!player.loadedOnce) { player.loading = true; renderPlayer(); } });
       a.addEventListener("canplay", () => { player.loading = false; renderPlayer(); });
       a.addEventListener("loadedmetadata", () => { renderPlayer(); });
       a.addEventListener("timeupdate", () => { if (!player.seeking) renderSeek(); });
-      a.addEventListener("ended", () => { player.playing = false; contact(); playNext(1); });
+      a.addEventListener("ended", () => {
+        if (player.repeat === "one") { try { a.currentTime = 0; a.play().catch(() => {}); } catch (e) {} return; }
+        player.playing = false;
+        contact();
+        const n = state.list.length;
+        const cur = state.list.findIndex((r) => trackKey(r.kind, r.t) === player.key);
+        if (player.repeat === "off" && !player.shuffle && cur >= n - 1) { renderPlayer(); return; }
+        playNext(1);
+      });
       a.addEventListener("error", () => {
         player.loading = false; player.playing = false;
         player.errorFor = player.key;
@@ -472,9 +537,33 @@
     const n = state.list.length;
     if (!n) return;
     let i = state.list.findIndex((r) => trackKey(r.kind, r.t) === player.key);
-    i = i < 0 ? 0 : (i + dir + n) % n;
+    if (player.shuffle && n > 1) {
+      let j = i;
+      while (j === i) j = Math.floor(Math.random() * n);
+      i = j;
+    } else {
+      i = i < 0 ? 0 : (i + dir + n) % n;
+    }
     const r = state.list[i];
     selectRow(r.kind, r.t, true);
+  }
+  // Lightweight: a play is counted when the track starts, failure is ignored.
+  function recordPlay(trackId) {
+    if (!trackId) return;
+    fetch("/api/reels/music/play", {
+      method: "POST", headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ track_id: trackId, device: state.device || undefined }),
+    }).catch(() => {});
+  }
+  function renderModes() {
+    const sh = $("npShuffle"), rp = $("npRepeat");
+    sh.classList.toggle("on", player.shuffle);
+    sh.setAttribute("aria-pressed", String(player.shuffle));
+    rp.classList.toggle("on", player.repeat !== "off");
+    rp.setAttribute("aria-pressed", String(player.repeat !== "off"));
+    rp.textContent = player.repeat === "one" ? "🔂" : "🔁";
+    rp.setAttribute("aria-label", "Repeat: " + (player.repeat === "one" ? "one track" : player.repeat === "all" ? "all" : "off"));
+    rp.title = "Repeat " + (player.repeat === "one" ? "one" : player.repeat === "all" ? "all" : "off");
   }
   function renderSeek() {
     const a = player.el;
@@ -535,7 +624,7 @@
     const name = trackName(r.kind, t);
     return `<div class="mtrow${cur ? " on" : ""}" data-mkey="${escapeHtml(key)}">` +
       `<button class="mtthumb btnlike" type="button" data-mplay aria-label="Play ${escapeHtml(name)}">${coverSvg(r.kind, t)}</button>` +
-      `<span class="mtbody"><span class="mtname">${escapeHtml(name)}</span><span class="mtattr">${escapeHtml(trackAttr(r.kind, t))}${r.kind === "online" && t.duration ? " · " + fmtTime(t.duration) : ""}</span></span>` +
+      `<span class="mtbody"><span class="mtname">${escapeHtml(name)}${r.kind === "online" && (t.popularity || 0) > 0 ? `<span class="mtplays" title="Popularity">★ ${fmtPlays(t.popularity)}</span>` : ""}</span><span class="mtattr">${escapeHtml(trackAttr(r.kind, t))}${r.kind === "online" && t.duration ? " · " + fmtTime(t.duration) : ""}</span></span>` +
       `<span class="mtbtns">` +
       `<button class="iconbtn play" type="button" data-mplay aria-label="${playing ? "Pause" : "Play"} ${escapeHtml(name)}">${playing ? "⏸" : (cur && player.loading ? "…" : "▶")}</button>` +
       `<button class="iconbtn" type="button" data-mdl aria-label="Download ${escapeHtml(name)}">⬇</button>` +
@@ -545,11 +634,17 @@
   function filteredOnline() {
     return state.online;
   }
+  function playlistMode() { return !!state.playlistId; }
+  function activeOnline() { return playlistMode() ? state.playlistTracks : state.online; }
   function rebuildList() {
-    state.list = [
-      ...state.online.map((t) => ({ kind: "online", t })),
-      ...state.uploaded.map((t) => ({ kind: "uploaded", t })),
-    ];
+    if (playlistMode()) {
+      state.list = state.playlistTracks.map((t) => ({ kind: "online", t }));
+    } else {
+      state.list = [
+        ...state.online.map((t) => ({ kind: "online", t })),
+        ...state.uploaded.map((t) => ({ kind: "uploaded", t })),
+      ];
+    }
     if (player.key && !currentRow()) {
       const a = player.el;
       if (a) { try { a.pause(); a.removeAttribute("src"); a.load(); } catch (e) {} }
@@ -572,9 +667,33 @@
     });
   }
   function renderLists() {
-    const online = state.online;
+    renderPlaylistBar();
+    const pm = playlistMode();
+    $("catalogueView").hidden = pm;
+    $("plHead").hidden = !pm;
+    $("mpMore").hidden = pm || !(state.online.length < state.total);
+    const online = activeOnline();
     const ol = $("onlineList");
-    if (state.loading && !online.length) {
+    if (pm) {
+      const pl = findPlaylist(state.playlistId);
+      const isUser = pl && !pl.curated;
+      $("plHead").innerHTML =
+        `<h2>${escapeHtml(pl ? pl.name : "Playlist")} <span class="cnt" style="font-size:12px;font-weight:650;color:var(--muted)">· ${online.length} song${online.length === 1 ? "" : "s"}</span></h2>` +
+        `<button class="btn-soft sm" type="button" data-plplay>▶ Play all</button>` +
+        `<button class="btn-soft sm" type="button" data-plshuffle>🔀 Shuffle</button>` +
+        `<button class="btn-soft sm" type="button" data-plzip>⬇ ZIP</button>` +
+        (isUser ? `<button class="btn-soft sm danger" type="button" data-pldel>Delete</button>` : "") +
+        `<button class="btn-soft sm" type="button" data-plclose>✕ Close</button>`;
+      $("plHead").querySelector("[data-plplay]").onclick = () => { const f = online[0]; if (f) { player.shuffle = false; renderModes(); selectRow("online", f, true); } };
+      $("plHead").querySelector("[data-plshuffle]").onclick = () => { const f = online[Math.floor(Math.random() * online.length)]; if (f) { player.shuffle = true; renderModes(); selectRow("online", f, true); } };
+      $("plHead").querySelector("[data-plzip]").onclick = () => downloadZip(online);
+      const del = $("plHead").querySelector("[data-pldel]");
+      if (del) del.onclick = () => deletePlaylist(state.playlistId);
+      $("plHead").querySelector("[data-plclose]").onclick = () => closePlaylist();
+      ol.innerHTML = online.length ? online.map((t) => rowHtml({ kind: "online", t })).join("")
+        : `<div class="mpempty">This playlist is empty. Search below and tap ＋ Save shown as playlist, or add songs from any list.</div>`;
+      if (online.length) bindRows(ol);
+    } else if (state.loading && !online.length) {
       ol.innerHTML = `<div class="mpempty">Loading…</div>`;
     } else if (!online.length) {
       ol.innerHTML = state.q.trim()
@@ -584,18 +703,111 @@
       ol.innerHTML = online.map((t) => rowHtml({ kind: "online", t })).join("");
       bindRows(ol);
     }
+    const upSec = $("uploadedList").previousElementSibling;
+    if (upSec && upSec.classList.contains("mpsec")) upSec.style.display = pm ? "none" : "";
+    $("uploadedList").style.display = pm ? "none" : "";
     const ul = $("uploadedList");
-    ul.innerHTML = state.uploaded.length ? state.uploaded.map((t) => rowHtml({ kind: "uploaded", t })).join("")
-      : `<div class="mpempty">No uploaded audio in the library yet — send an MP3 from the phone page to play it here.</div>`;
-    bindRows(ul);
+    if (!pm) {
+      ul.innerHTML = state.uploaded.length ? state.uploaded.map((t) => rowHtml({ kind: "uploaded", t })).join("")
+        : `<div class="mpempty">No uploaded audio in the library yet — send an MP3 from the phone page to play it here.</div>`;
+      if (state.uploaded.length) bindRows(ul);
+    }
     const shown = online.length;
     $("dlAllBtn").disabled = !shown;
-    $("mpMore").hidden = !(shown < state.total);
+    $("savePlBtn").disabled = !shown;
     $("mpMore").disabled = state.loading;
-    $("mpMore").textContent = state.loading ? "Loading…" : `Load more (${shown} of ${state.total})`;
-    $("catHead").textContent = state.q.trim() || state.lang !== "all"
-      ? `High-quality music · ${state.total} match${state.total === 1 ? "" : "es"}`
-      : `High-quality music · ${state.total} songs`;
+    $("mpMore").textContent = state.loading ? "Loading…" : `Load more (${state.online.length} of ${state.total})`;
+    if (!pm) {
+      const when = state.updatedAt ? " · updated " + state.updatedAt.slice(0, 10) : "";
+      $("catHead").textContent = (state.q.trim() || state.lang !== "all"
+        ? `High-quality music · ${state.total} match${state.total === 1 ? "" : "es"}`
+        : `High-quality music · ${state.total} songs`) + when;
+    }
+  }
+  function findPlaylist(id) {
+    return state.curated.find((p) => p.id === id) || state.userPlaylists.find((p) => p.id === id) || null;
+  }
+  function renderPlaylistBar() {
+    const bar = $("playlistBar");
+    const items = [];
+    for (const p of state.curated) items.push({ id: p.id, name: p.name, count: p.count, curated: true });
+    for (const p of state.userPlaylists) items.push({ id: p.id, name: p.name, count: p.count, curated: false });
+    bar.innerHTML = `<button type="button" class="new" data-plnew>＋ New</button>` +
+      items.map((p) => {
+        const on = state.playlistId === p.id;
+        return `<button type="button" class="${on ? "on" : ""}" data-plid="${escapeHtml(p.id)}" data-curated="${p.curated ? "1" : "0"}" aria-pressed="${on}">${p.curated ? "🎵 " : "👤 "}${escapeHtml(p.name)} <span class="cnt">${p.count}</span></button>`;
+      }).join("");
+    bar.querySelector("[data-plnew]").onclick = () => createPlaylist();
+    bar.querySelectorAll("[data-plid]").forEach((b) => {
+      b.onclick = () => openPlaylist(b.dataset.plid, b.dataset.curated === "1");
+    });
+  }
+  function openPlaylist(id, curated) {
+    if (state.playlistId === id) return closePlaylist();
+    const pl = findPlaylist(id);
+    if (!pl) return;
+    state.playlistId = id;
+    state.playlistTracks = curated ? (pl.tracks || []) : (pl.tracks || []);
+    rebuildList();
+    renderAll();
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+  function closePlaylist() {
+    state.playlistId = "";
+    state.playlistTracks = [];
+    rebuildList();
+    renderAll();
+  }
+  async function refreshPlaylists() {
+    try {
+      const r = await fetch("/api/reels/music/playlists" + (state.device ? "?device=" + encodeURIComponent(state.device) : ""), { cache: "no-store", headers: authHeaders() });
+      const j = await r.json().catch(() => ({}));
+      if (r.ok && j.ok) state.userPlaylists = Array.isArray(j.playlists) ? j.playlists : [];
+    } catch (e) {}
+    renderPlaylistBar();
+  }
+  async function createPlaylist() {
+    const name = (window.prompt("Playlist name", "") || "").trim();
+    if (!name) return;
+    try {
+      const r = await fetch("/api/reels/music/playlists", {
+        method: "POST", headers: authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ name, track_ids: [] }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.ok) throw new Error(j.error || "failed");
+      await refreshPlaylists();
+      openPlaylist(j.playlist.id, false);
+      toast("Playlist created: " + name, 2200);
+    } catch (e) { toast("Could not create playlist: " + e.message, 4000); }
+  }
+  async function saveShownAsPlaylist() {
+    const shown = playlistMode() ? state.playlistTracks : state.online;
+    if (!shown.length) return;
+    const name = (window.prompt("Save " + Math.min(shown.length, 200) + " song(s) as playlist — name:", "") || "").trim();
+    if (!name) return;
+    try {
+      const r = await fetch("/api/reels/music/playlists", {
+        method: "POST", headers: authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ name, track_ids: shown.slice(0, 500).map((t) => t.id) }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.ok) throw new Error(j.error || "failed");
+      await refreshPlaylists();
+      toast(`Saved “${name}” (${Math.min(shown.length, 500)} songs)`, 2600);
+    } catch (e) { toast("Could not save playlist: " + e.message, 4000); }
+  }
+  async function deletePlaylist(id) {
+    if (!window.confirm("Delete this playlist? Songs stay in the catalogue.")) return;
+    try {
+      const r = await fetch("/api/reels/music/playlists?id=" + encodeURIComponent(id), { method: "DELETE", headers: authHeaders() });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.ok) throw new Error(j.error || "failed");
+      state.playlistId = ""; state.playlistTracks = [];
+      await refreshPlaylists();
+      rebuildList(); renderAll();
+      toast("Playlist deleted", 2200);
+    } catch (e) { toast("Could not delete: " + e.message, 4000); }
   }
   function renderAll() { renderLists(); renderPlayer(); }
 
@@ -673,25 +885,31 @@
     dlg.showModal();
   }
 
-  // ---------- download all as ZIP ----------
-  $("dlAllBtn").onclick = () => {
-    const btn = $("dlAllBtn");
-    if (btn.disabled) return;
-    const ids = state.online.slice(0, 100).map((t) => t.id).join(",");
+  // ---------- download shown as ZIP ----------
+  function downloadZip(tracks) {
+    const ids = tracks.slice(0, 100).map((t) => t.id).join(",");
     if (!ids) return;
-    const n = Math.min(state.online.length, 100);
+    const n = Math.min(tracks.length, 100);
     toast("Preparing ZIP of " + n + " track" + (n === 1 ? "" : "s") + " — the server fetches each one once…", 3500);
     const a = document.createElement("a");
     a.href = "/api/reels/music/all.zip?ids=" + encodeURIComponent(ids);
     a.download = "photosync-music.zip"; a.rel = "noopener"; a.style.display = "none";
     document.body.appendChild(a); a.click(); a.remove();
+  }
+  $("dlAllBtn").onclick = () => {
+    if ($("dlAllBtn").disabled) return;
+    downloadZip(activeOnline());
   };
+  $("savePlBtn").onclick = () => saveShownAsPlaylist();
 
   // ---------- player controls ----------
   $("npPlay").onclick = () => togglePlay();
   $("npPrev").onclick = () => playNext(-1);
   $("npNext").onclick = () => playNext(1);
   $("npDownload").onclick = () => { const r = currentRow(); if (r) downloadTrack(r.kind, r.t); };
+  $("npShuffle").onclick = () => { player.shuffle = !player.shuffle; renderModes(); };
+  $("npRepeat").onclick = () => { player.repeat = player.repeat === "off" ? "all" : player.repeat === "all" ? "one" : "off"; renderModes(); };
+  renderModes();
   const seek = $("npSeek");
   seek.addEventListener("input", () => { player.seeking = true; const a = player.el; if (a && isFinite(a.duration)) $("npCur").textContent = fmtTime((seek.value / 1000) * a.duration); });
   seek.addEventListener("change", () => { player.seeking = false; const a = audioEl(); if (a && isFinite(a.duration)) a.currentTime = (seek.value / 1000) * a.duration; });
@@ -704,6 +922,16 @@
   updateMediaHandlers();
 
   // ---------- load ----------
+  function renderSort() {
+    $("sortChips").querySelectorAll("[data-msort]").forEach((b) => {
+      const on = state.sort === b.dataset.msort;
+      b.classList.toggle("on", on);
+      b.setAttribute("aria-pressed", String(on));
+    });
+  }
+  $("sortChips").querySelectorAll("[data-msort]").forEach((b) => {
+    b.onclick = () => { state.sort = b.dataset.msort; renderSort(); loadCatalog(true); };
+  });
   function renderChips() {
     const langs = [["all", "All"], ["hindi", "Hindi"], ["bhojpuri", "Bhojpuri"], ["english", "English"]];
     $("langChips").innerHTML = langs.map(([k, l]) => `<button type="button" data-mlang="${k}" class="${state.lang === k ? "on" : ""}" aria-pressed="${state.lang === k}">${l}</button>`).join("");
@@ -719,6 +947,7 @@
     const params = new URLSearchParams({ offset: String(reset ? 0 : state.online.length), limit: String(PAGE) });
     if (state.lang !== "all") params.set("lang", state.lang);
     if (state.q.trim()) params.set("q", state.q.trim());
+    if (state.sort && state.sort !== "default") params.set("sort", state.sort);
     if (state.device) params.set("device", state.device);
     try {
       const r = await fetch("/api/reels/music?" + params.toString() + "&_=" + Date.now(), { cache: "no-store", headers: authHeaders() });
@@ -726,6 +955,8 @@
       if (r.status === 401) { $("loginNotice").hidden = false; state.loading = false; return; }
       if (!r.ok || !j.ok) throw new Error(j.error || ("HTTP " + r.status));
       state.uploaded = Array.isArray(j.uploaded) ? j.uploaded : state.uploaded;
+      if (reset && Array.isArray(j.curated)) state.curated = j.curated;
+      if (reset && typeof j.updated_at === "string") state.updatedAt = j.updated_at;
       const page = Array.isArray(j.all) ? j.all : [];
       if (state.q.trim() || state.lang !== "all" || state.online.length) {
         state.online = reset ? page : state.online.concat(page);
@@ -753,8 +984,18 @@
       else if (!state.token) { $("loginNotice").hidden = false; }
     } catch (e) {}
     renderChips();
-    await loadCatalog(true);
+    renderSort();
+    await Promise.all([loadCatalog(true), refreshPlaylists()]);
+    renderPlaylists();
     loadReels();
+  }
+  function renderPlaylists() {
+    // catalogue bar refreshes once both curated + user playlists are loaded
+    renderPlaylistBar();
+    if (state.playlistId) {
+      const pl = findPlaylist(state.playlistId);
+      if (pl && !pl.curated) { state.playlistTracks = pl.tracks || []; rebuildList(); renderAll(); }
+    }
   }
   let searchTimer = 0;
   $("mpSearch").addEventListener("input", () => {
