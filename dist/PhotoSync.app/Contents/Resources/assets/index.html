@@ -1824,6 +1824,11 @@
     const d = dev || it.device || state.device;
     return "/api/download/" + encodeURIComponent(it.stored_as) + "?device=" + encodeURIComponent(d) + (inline ? "&inline=1" : "");
   }
+  // Small cached JPEG for list/search/reel cards (full image stays for viewers).
+  function thumbUrl(it, dev) {
+    const d = dev || it.device || state.device;
+    return "/api/thumb/" + encodeURIComponent(it.stored_as) + "?device=" + encodeURIComponent(d) + "&w=320";
+  }
   // Accounts can be addressed by login name or slug; the server accepts both.
   function viewUrl(it, inline = true) {
     return fileUrl(it, it.device || state.device, inline);
@@ -2354,7 +2359,7 @@
         const first = g.first || {};
         const isImgName = isViewImg(first.name || "");
         const thumbHtml = isImgName
-          ? `<img src="/api/download/${encodeURIComponent(first.stored_as)}?device=${encodeURIComponent(first.device)}&inline=1" alt="" loading="lazy">`
+          ? `<img src="${thumbUrl(first)}" alt="" loading="lazy">`
           : ico(first.name || "");
         const copies = (g.copies || []).map((c) => `<div>also uploaded as <b>${escapeHtml(c.name)}</b> from <b>${escapeHtml(c.device)}</b>${c.source ? " · " + escapeHtml(c.source) : ""} · ${escapeHtml(c.received || "")}</div>`).join("");
         el.innerHTML = `<div class="dghead"><div class="thumb">${thumbHtml}</div><div class="grow"><div class="nm">${escapeHtml(first.name || "")}</div><div class="meta">first from <b>${escapeHtml(first.device || "")}</b> · ${fmtSize(g.size || 0)} · ${escapeHtml(first.received || "")}</div></div><span class="badge-n warn">×${g.count}</span></div><div class="copies">${copies}</div>`;
@@ -2416,7 +2421,7 @@
       th.className = "thumb";
       if (isViewImg(it.name)) {
         const im = document.createElement("img");
-        im.src = fileUrl(it, dev); im.alt = ""; im.loading = "lazy";
+        im.src = thumbUrl(it, dev); im.alt = ""; im.loading = "lazy";
         th.appendChild(im);
       } else {
         th.innerHTML = ico(it.name);
@@ -2677,7 +2682,7 @@
         th.className = "thumb";
         if (isViewImg(it.name)) {
           const im = document.createElement("img");
-          im.src = fileUrl(it, dev); im.alt = ""; im.loading = "lazy";
+          im.src = thumbUrl(it, dev); im.alt = ""; im.loading = "lazy";
           th.appendChild(im);
         } else {
           th.innerHTML = ico(it.name);
@@ -2877,7 +2882,7 @@
   function reelCardHtml(r) {
     const n = (r.items || []).length;
     const cover = r.cover
-      ? `<img src="/api/download/${encodeURIComponent(r.cover.stored_as)}?device=${encodeURIComponent(r.cover.device)}&inline=1" alt="" loading="lazy">`
+      ? `<img src="${thumbUrl(r.cover)}" alt="" loading="lazy">`
       : `<span class="reelplay" aria-hidden="true">▶</span>`;
     const audio = r.audio ? `<span class="reelsub" aria-hidden="true">♪</span>` : "";
     return `<button class="reelcard" type="button" data-reel="${escapeHtml(r.id)}" aria-label="${escapeHtml((r.title || "Reel") + " — " + n + " items")}"><span class="reelthumb">${cover}</span><span class="grow reelinfo"><span class="reeltitle">${escapeHtml(r.title || "Reel")}</span><span class="reelsub">${escapeHtml(r.subtitle || "")}</span><span class="reeln">${n} item${n === 1 ? "" : "s"}</span>${audio}</span></button>`;
