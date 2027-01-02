@@ -255,8 +255,11 @@ Example monthly cron:
 
 ## Known limits
 
-- **Search**: video is searchable by spoken words and file name only (no visual
-  frame embedding); HEIC/HEIF photos are decoded (thumbnails, vision embedding, faces, geo, taken_at) via macOS ImageIO on macOS only — on other platforms they are filename-only; the first backfill after
+- **Search**: videos get visual search from one representative frame (extracted
+  with macOS AVFoundation, or `ffmpeg` when installed on other platforms; vision
+  embedding + `in video` badge + frame thumbnail + faces on that frame) alongside
+  spoken words and file name; only the one frame is indexed, not every scene.
+  HEIC/HEIF photos are decoded (thumbnails, vision embedding, faces, geo, taken_at) via macOS ImageIO on macOS only — on other platforms they are filename-only; the first backfill after
   installing models runs sequentially and can take minutes on a large library.
   Without models, search matches file names only. Models are never bundled —
   download them in Settings → Search & AI, or copy a models folder and point
@@ -265,8 +268,8 @@ Example monthly cron:
 - **Media metadata**: EXIF `DateTimeOriginal` and video duration (MP4/MOV `mvhd`, WebM/MKV EBML) are probed at upload (and backfilled in the background for existing files) into `<dest>/media.jsonl`; daily reels bucket by the EXIF taken day when it falls inside the 30-day window, else by upload day. Named people with ≥ 4 photos get a rolling "<Name>'s memories" reel (`person-<slug>`), next to the place reels.
 - **Faces**: the buffalo_l face model (~190 MB) carries the InsightFace
   non-commercial research license and is optional; without it photos show no
-  face boxes. Face backfill scans photos in the background after startup;
-  video frames and HEIC photos are not scanned.
+  face boxes. Face backfill scans photos and the representative frame of videos
+  in the background after startup; other video frames are not scanned.
 - **Voice search**: English only (TinyASR English pack). Desktop microphone
   capture inside the macOS webview should be checked by hand after a launch; the
   phone browser is the primary voice surface.

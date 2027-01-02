@@ -1513,3 +1513,63 @@ async fn taken_at_duration_and_heic_thumbnail_from_metadata() {
         assert!(thumb.width() > 0 && thumb.height() > 0);
     }
 }
+
+#[tokio::test]
+async fn video_frame_chunk_search_and_thumbnail() {
+    let s = start_server().await;
+    let a = register(s.port, "vidu").await;
+    let t = a["token"].as_str().unwrap().to_string();
+    let auth = vec![("authorization", format!("Bearer {t}"))];
+    let mp4 = std::fs::read(
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny.mp4"),
+    )
+    .unwrap();
+    let up = upload_token(s.port, &t, "holiday_clip.mp4", "video/mp4", &mp4).await;
+    assert_eq!(up["ok"], true, "{up}");
+    let stored = up["stored_as"].as_str().unwrap().to_string();
+    wait_idle(s.port).await;
+    // The video gets a frame chunk (vision search) — searchable with "in video" badge.
+    let (code, v) = req(
+        s.port,
+        Method::GET,
+        "/api/search?q=holiday&device=vidu",
+        auth.clone(),
+        vec![],
+    )
+    .await;
+    assert_eq!(code, 200, "{v}");
+    let hit = v["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "holiday_clip.mp4")
+        .unwrap_or_else(|| panic!("video missing from search: {v}"));
+    assert!(
+        hit["badges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b == "in video"),
+        "frame chunk badge missing: {hit}"
+    );
+    // Thumbnail endpoint renders a JPEG frame for the video.
+    let url = format!("/api/thumb/{}?device=vidu&w=160", stored);
+    let addr: SocketAddr = format!("127.0.0.1:{}", s.port).parse().unwrap();
+    let (code, hdrs, body) =
+        fileserver::transport::http_request(addr, Method::GET, &url, auth.clone(), vec![])
+            .await
+            .unwrap();
+    assert_eq!(code, 200, "video thumb status");
+    if cfg!(target_os = "macos") {
+        let ct = hdrs
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(
+            ct.starts_with("image/jpeg"),
+            "video thumb content-type: {ct}"
+        );
+        let img = image::load_from_memory(&body).expect("video thumb decodes");
+        assert!(img.width() > 0 && img.height() > 0);
+    }
+}

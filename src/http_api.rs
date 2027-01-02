@@ -1201,10 +1201,14 @@ async fn thumb_handler(req: &mut Request, depot: &mut Depot, res: &mut Response)
         .map(urllib::parse_query)
         .unwrap_or_default();
     let w = crate::thumbs::width_of(q.get("w").and_then(|v| v.parse::<u32>().ok()));
-    // Only images get thumbnails; other kinds are 404 (the UI falls back to an icon).
+    // Images and videos get thumbnails (videos: a frame); other kinds are 404
+    // (the UI falls back to an icon).
     let entry = store.list(&slug).into_iter().find(|e| {
         e.stored_as == safe
-            && (e.mime.starts_with("image/") || crate::media::is_image_ext_name(&e.name))
+            && (e.mime.starts_with("image/")
+                || e.mime.starts_with("video/")
+                || crate::media::is_image_ext_name(&e.name)
+                || crate::media::is_video_ext(&e.name))
     });
     let Some(entry) = entry else {
         return json_resp(

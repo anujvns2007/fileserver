@@ -875,9 +875,201 @@ fn decode_heic_bytes_macos(bytes: &[u8]) -> Result<(RgbaImage, bool), String> {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Video frame extraction (macOS AVFoundation; ffmpeg hook for other platforms)
+// ---------------------------------------------------------------------------
+
+/// Representative frame time for a video of `duration` seconds (10% in, at most
+/// 1.5 s, at least 0.2 s) so the frame is not the black first frame.
+pub fn frame_time(duration: Option<f32>) -> f64 {
+    match duration {
+        Some(d) if d.is_finite() && d > 0.0 => ((d as f64) * 0.1).clamp(0.2, 1.5),
+        _ => 0.5,
+    }
+}
+
+/// Extract one video frame as RGBA8 (long side capped at `max_side`), with
+/// orientation from the track transform. On macOS AVFoundation is used; when
+/// `ffmpeg` is installed it is tried first? No: AVFoundation first on macOS,
+/// ffmpeg only when AVFoundation is unavailable (other platforms or failure).
+pub fn video_frame(path: &Path, at_secs: f64, max_side: u32) -> Result<RgbaImage, String> {
+    #[cfg(target_os = "macos")]
+    {
+        match video_frame_macos(path, at_secs, max_side) {
+            Ok(img) => Ok(img),
+            // AVFoundation unavailable (e.g. sandboxed): try ffmpeg when installed.
+            Err(e) => video_frame_ffmpeg(path, at_secs, max_side)
+                .map_err(|fe| format!("AVFoundation: {e}; ffmpeg: {fe}")),
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        video_frame_ffmpeg(path, at_secs, max_side)
+    }
+}
+
+/// Extract a video frame with an external `ffmpeg` binary (any platform), scaled
+/// to fit `max_side`, as PNG on stdout.
+pub fn video_frame_ffmpeg(path: &Path, at_secs: f64, max_side: u32) -> Result<RgbaImage, String> {
+    use std::process::{Command, Stdio};
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args([
+        "-v",
+        "error",
+        "-ss",
+        &format!("{:.3}", at_secs.max(0.0)),
+        "-i",
+    ])
+    .arg(path)
+    .args([
+        "-frames:v",
+        "1",
+        "-vf",
+        &format!(
+            "scale='min({m},iw)':'min({m},ih)':force_original_aspect_ratio=decrease",
+            m = max_side
+        ),
+        "-f",
+        "image2pipe",
+        "-vcodec",
+        "png",
+        "-",
+    ])
+    .stdin(Stdio::null())
+    .stderr(Stdio::piped())
+    .stdout(Stdio::piped());
+    let out = cmd.output().map_err(|e| format!("ffmpeg spawn: {e}"))?;
+    if !out.status.success() || out.stdout.is_empty() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("ffmpeg frame failed: {}", err.trim()));
+    }
+    let img = image::load_from_memory(&out.stdout).map_err(|e| format!("frame decode: {e}"))?;
+    Ok(img.to_rgba8())
+}
+
+#[cfg(target_os = "macos")]
+fn video_frame_macos(path: &Path, at_secs: f64, max_side: u32) -> Result<RgbaImage, String> {
+    use objc2::rc::autoreleasepool;
+    use objc2_av_foundation::{AVAssetImageGenerator, AVURLAsset};
+    use objc2_core_foundation::CGSize;
+    use objc2_core_media::CMTime;
+    use objc2_foundation::{NSString, NSURL};
+
+    let p = path.to_str().ok_or_else(|| "non-utf8 path".to_string())?;
+    let size = max_side.max(16) as f64;
+    autoreleasepool(|_| -> Result<RgbaImage, String> {
+        unsafe {
+            let ns_path = NSString::from_str(p);
+            let url = NSURL::fileURLWithPath(&ns_path);
+            let asset = AVURLAsset::URLAssetWithURL_options(&url, None);
+            let gen = AVAssetImageGenerator::assetImageGeneratorWithAsset(&asset);
+            gen.setAppliesPreferredTrackTransform(true);
+            gen.setMaximumSize(CGSize {
+                width: size,
+                height: size,
+            });
+            // Seek a little past the start (some codecs have no frame at t=0 exactly).
+            let dur = video_duration(path).unwrap_or(0.0) as f64;
+            let mut t = at_secs.max(0.0);
+            if dur > 0.0 && t > dur - 0.05 {
+                t = (dur * 0.5).max(0.0);
+            }
+            let cm = CMTime::new((t * 600.0).round() as i64, 600);
+            let cg = gen
+                .copyCGImageAtTime_actualTime_error(cm, std::ptr::null_mut())
+                .map_err(|e| format!("frame: {e}"))?;
+            cgimage_to_rgba(&cg)
+        }
+    })
+}
+
+/// Copy a CGImage into RGBA8 (un-premultiplied).
+#[cfg(target_os = "macos")]
+pub(crate) fn cgimage_to_rgba(cg: &objc2_core_graphics::CGImage) -> Result<RgbaImage, String> {
+    use objc2_core_foundation::CFRetained;
+    use objc2_core_graphics::{CGBitmapInfo, CGColorSpace, CGContext, CGImage, CGImageAlphaInfo};
+    let w = CGImage::width(Some(cg));
+    let h = CGImage::height(Some(cg));
+    if w == 0 || h == 0 {
+        return Err("empty video frame".into());
+    }
+    let cs = CGColorSpace::new_device_rgb().ok_or_else(|| "no colorspace".to_string())?;
+    let info = CGBitmapInfo(CGImageAlphaInfo::PremultipliedLast.0);
+    let ctx_ptr = unsafe {
+        cgbitmap_context_create(
+            w,
+            h,
+            w * 4,
+            CFRetained::as_ptr(&cs).as_ptr() as *const std::ffi::c_void,
+            info.0,
+        )
+    }
+    .ok_or_else(|| "no bitmap context".to_string())?;
+    let ctx = unsafe {
+        CFRetained::<CGContext>::from_raw(
+            std::ptr::NonNull::new(ctx_ptr as *mut CGContext).unwrap(),
+        )
+    };
+    let rect = objc2_core_foundation::CGRect::new(
+        objc2_core_foundation::CGPoint::new(0.0, 0.0),
+        objc2_core_foundation::CGSize::new(w as f64, h as f64),
+    );
+    unsafe {
+        CGContext::draw_image(Some(&ctx), rect, Some(cg));
+        let data = objc2_core_graphics::CGBitmapContextGetData(Some(&ctx)) as *const u8;
+        if data.is_null() {
+            return Err("no pixel buffer".into());
+        }
+        let slice = std::slice::from_raw_parts(data, w * h * 4);
+        let mut out = slice.to_vec();
+        for px in out.as_chunks_mut::<4>().0.iter_mut() {
+            let a = px[3] as u32;
+            if a > 0 && a < 255 {
+                for c in px.iter_mut().take(3) {
+                    *c = ((*c as u32 * 255) / a).min(255) as u8;
+                }
+            }
+        }
+        RgbaImage::from_raw(w as u32, h as u32, out).ok_or_else(|| "bad frame size".to_string())
+    }
+}
+
+#[cfg(target_os = "macos")]
+unsafe fn cgbitmap_context_create(
+    w: usize,
+    h: usize,
+    stride: usize,
+    space: *const std::ffi::c_void,
+    info: u32,
+) -> Option<*mut std::ffi::c_void> {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGBitmapContextCreate(
+            data: *mut std::ffi::c_void,
+            width: usize,
+            height: usize,
+            bits_per_component: usize,
+            bytes_per_row: usize,
+            space: *const std::ffi::c_void,
+            bitmap_info: u32,
+        ) -> *mut std::ffi::c_void;
+    }
+    let ctx = CGBitmapContextCreate(std::ptr::null_mut(), w, h, 8, stride, space, info);
+    (!ctx.is_null()).then_some(ctx)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frame_time_picks_ten_percent_in_bounds() {
+        assert_eq!(frame_time(None), 0.5);
+        assert_eq!(frame_time(Some(0.0)), 0.5);
+        assert_eq!(frame_time(Some(1.0)), 0.2);
+        assert!((frame_time(Some(20.0)) - 1.5).abs() < 1e-6);
+        assert!((frame_time(Some(8.0)) - 0.8).abs() < 1e-6);
+    }
 
     #[test]
     fn normalize_exif_date_handles_colons_and_rejects_garbage() {
@@ -1100,6 +1292,26 @@ mod tests {
         std::fs::write(&p, &file).unwrap();
         let dur = ebml_duration(&p).unwrap();
         assert!((dur - 4.5).abs() < 0.01, "{dur}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn video_frame_fixture_extracts_on_macos() {
+        let p =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny.mp4");
+        if !p.exists() {
+            return;
+        }
+        let img = video_frame(&p, 0.2, 160).expect("extract frame from tiny.mp4");
+        assert!(
+            img.width() > 0 && img.height() > 0,
+            "{}x{}",
+            img.width(),
+            img.height()
+        );
+        assert!(img.width() <= 160 && img.height() <= 160);
+        // The frame is not all-black/garbage: it has some non-zero pixels.
+        assert!(img.as_raw().iter().any(|b| *b > 0));
     }
 
     #[cfg(target_os = "macos")]

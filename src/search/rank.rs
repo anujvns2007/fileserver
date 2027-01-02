@@ -120,6 +120,7 @@ pub fn kind_matches(kind: &str, category: &str, mime: &str, name: &str) -> bool 
 pub fn derive_badges(kind: &str) -> Vec<String> {
     match kind {
         "image" => vec!["in photo".into()],
+        "frame" => vec!["in video".into()],
         "place" => vec!["location".into()],
         "spoken" => vec!["spoken words".into()],
         "text" => vec!["in document".into()],

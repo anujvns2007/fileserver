@@ -281,6 +281,11 @@ fn place_tokens(name: &str) -> Vec<String> {
 }
 
 /// Image extensions eligible for face detection.
+/// Video extensions eligible for frame extraction (thumbnail + vision chunk + faces).
+pub fn is_video_name(name: &str) -> bool {
+    crate::media::is_video_ext(name)
+}
+
 pub fn is_image_name(name: &str) -> bool {
     let e = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     matches!(
@@ -477,6 +482,7 @@ impl SearchEngine {
         engine.backfill();
         engine.backfill_faces();
         engine.backfill_geo();
+        engine.backfill_video_frames();
         engine
     }
 
@@ -786,9 +792,19 @@ impl SearchEngine {
                     rec.model = active_model.clone();
                     rec.vectors = false;
                     let mut ok = true;
+                    let two_stage_frame = if rec.chunks.iter().any(|c| c.kind == "frame") {
+                        self.media_frame_path(&job.hash, &job.path, &job.name)
+                    } else {
+                        None
+                    };
                     for c in rec.chunks.iter_mut() {
                         let res = if c.kind == "image" {
                             emb.embed_image(&job.path, &c.text)
+                        } else if c.kind == "frame" {
+                            match two_stage_frame.as_deref() {
+                                Some(fp) => emb.embed_image(fp, &c.text),
+                                None => continue,
+                            }
                         } else {
                             emb.embed_text(&embed::doc_prefix(&job.name, &c.text), false)
                         };
@@ -973,15 +989,61 @@ impl SearchEngine {
                 }
             }
         }
+        // Video frame: one representative frame is embedded with the vision model
+        // and searched by its pixels, like a photo ("visual search" for videos).
+        let frame_path = if is_video_name(&job.name) {
+            self.media_frame_path(&job.hash, &job.path, &job.name)
+        } else {
+            None
+        };
+        if frame_path.is_some() && !rec.chunks.iter().any(|c| c.kind == "frame") {
+            // Videos with no spoken chunks and a skipped status become indexed via
+            // the frame; an `unavailable_model` (ASR missing) record keeps its
+            // status so installing ASR later re-processes it, but still gets the
+            // frame chunk.
+            if rec.status == "skipped" {
+                rec.status = "indexed".into();
+                rec.reason = None;
+                rec.source = "vision".into();
+            }
+            if rec.status == "indexed" || rec.status == "unavailable_model" {
+                let mut text = job.name.clone();
+                if let Some(p) = self.geo_place_for(&job.hash) {
+                    text = format!("{} — {} ({:.3}, {:.3})", text, p.label, p.lat, p.lon);
+                }
+                rec.chunks.insert(
+                    0,
+                    Chunk {
+                        kind: "frame".into(),
+                        text,
+                        ts: None,
+                        vec: None,
+                    },
+                );
+            }
+        }
+
         // Embed chunks if the embed model is ready and the record has work.
-        if rec.status == "indexed" {
+        if rec.status == "indexed" || rec.status == "unavailable_model" {
             if let Some(emb) = self.ensure_embed() {
                 let mut ok = true;
                 for c in rec.chunks.iter_mut() {
-                    if c.kind == "image" {
-                        match emb.embed_image(&job.path, &c.text) {
+                    let image_src: Option<&std::path::Path> = if c.kind == "image" {
+                        Some(job.path.as_path())
+                    } else if c.kind == "frame" {
+                        frame_path.as_deref()
+                    } else {
+                        None
+                    };
+                    if let Some(src) = image_src {
+                        match emb.embed_image(src, &c.text) {
                             Ok(v) => c.vec = Some(v),
                             Err(_) => {
+                                // A frame/vision failure must not block the spoken
+                                // chunks: keep embedding the rest.
+                                if c.kind == "frame" {
+                                    continue;
+                                }
                                 ok = false;
                                 break;
                             }
@@ -1011,7 +1073,10 @@ impl SearchEngine {
         }
         // Faces: detect + embed for images once the face model is installed (photos
         // already indexed get them via backfill_faces).
-        if rec.source == "vision" || (rec.source == "filename" && is_image_name(&job.name)) {
+        if rec.source == "vision"
+            || (rec.source == "filename" && is_image_name(&job.name))
+            || (is_video_name(&job.name) && frame_path.is_some())
+        {
             self.index_faces_for(&job.hash, &job.path);
         }
 
@@ -1024,6 +1089,72 @@ impl SearchEngine {
             .devices_snapshot()
             .iter()
             .any(|rec| self.store.list(&rec.slug).iter().any(|e| e.hash == hash))
+    }
+
+    fn frame_cache_path(&self, hash: &str) -> Option<PathBuf> {
+        let key: String = hash
+            .chars()
+            .take(64)
+            .filter(|c| c.is_ascii_alphanumeric())
+            .collect();
+        (!key.is_empty()).then(|| {
+            self.cfg
+                .dest
+                .join("search")
+                .join("frames")
+                .join(format!("{key}.jpg"))
+        })
+    }
+
+    fn remove_frame_cache(&self, hashes: &[String]) {
+        for h in hashes {
+            if let Some(p) = self.frame_cache_path(h) {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+    }
+
+    /// Path of the cached representative frame JPEG for a video hash, extracting
+    /// it from `video` on first use. None if frame extraction fails.
+    fn frame_path_for(&self, hash: &str, video: &std::path::Path) -> Option<PathBuf> {
+        let key: String = hash
+            .chars()
+            .take(64)
+            .filter(|c| c.is_ascii_alphanumeric())
+            .collect();
+        if key.is_empty() {
+            return None;
+        }
+        let dir = self.cfg.dest.join("search").join("frames");
+        let out = dir.join(format!("{key}.jpg"));
+        if out.is_file() {
+            return Some(out);
+        }
+        let dur = crate::media::video_duration(video);
+        let rgb = crate::media::video_frame(video, crate::media::frame_time(dur), 1024).ok()?;
+        let img = image::DynamicImage::ImageRgba8(rgb);
+        let mut jpg = Vec::new();
+        img.write_to(
+            &mut std::io::Cursor::new(&mut jpg),
+            image::ImageFormat::Jpeg,
+        )
+        .ok()?;
+        std::fs::create_dir_all(&dir).ok()?;
+        let tmp = dir.join(format!(".tmp-{}-{}", key, std::process::id()));
+        std::fs::write(&tmp, &jpg).ok()?;
+        if std::fs::rename(&tmp, &out).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            return out.is_file().then_some(out);
+        }
+        Some(out)
+    }
+
+    /// Frame path for a video job, or None for images / extraction failure.
+    fn media_frame_path(&self, hash: &str, path: &std::path::Path, name: &str) -> Option<PathBuf> {
+        if !is_video_name(name) {
+            return None;
+        }
+        self.frame_path_for(hash, path)
     }
 
     /// Detect + store faces for one image hash (no-op without the face model or if
@@ -1043,7 +1174,20 @@ impl SearchEngine {
         let Some(fe) = self.ensure_faces() else {
             return;
         };
-        match fe.detect_and_embed(path) {
+        // Videos: run faces on the extracted representative frame.
+        let frame;
+        let target: &std::path::Path = if is_video_name(path.to_string_lossy().as_ref()) {
+            match self.frame_path_for(hash, path) {
+                Some(p) => {
+                    frame = p;
+                    &frame
+                }
+                None => return,
+            }
+        } else {
+            path
+        };
+        match fe.detect_and_embed(target) {
             Ok(raw) => {
                 if let Err(e) =
                     self.face_store
@@ -1108,6 +1252,87 @@ impl SearchEngine {
                 }
             })
             .ok();
+    }
+
+    /// Add the representative video frame chunk to an already-indexed record
+    /// (indexed before video frames existed): extract the frame if needed, embed
+    /// it with the vision model, append the record. No-op for non-videos, missing
+    /// records, or records that already have a frame chunk.
+    pub fn attach_frame_to_record(&self, hash: &str, path: &std::path::Path, name: &str) {
+        if !is_video_name(name) {
+            return;
+        }
+        let existing = self.index.lock().unwrap().last_by_hash().get(hash).cloned();
+        let Some(mut rec) = existing else {
+            return;
+        };
+        if rec.chunks.iter().any(|c| c.kind == "frame") {
+            return;
+        }
+        if rec.status != "indexed" && rec.status != "unavailable_model" {
+            return;
+        }
+        let Some(frame) = self.frame_path_for(hash, path) else {
+            return;
+        };
+        let mut text = name.to_string();
+        if let Some(p) = self.geo_place_for(hash) {
+            text = format!("{} — {} ({:.3}, {:.3})", text, p.label, p.lat, p.lon);
+        }
+        let mut chunk = Chunk {
+            kind: "frame".into(),
+            text,
+            ts: None,
+            vec: None,
+        };
+        if let Some(emb) = self.ensure_embed() {
+            if let Ok(v) = emb.embed_image(&frame, &chunk.text) {
+                chunk.vec = Some(v);
+            }
+        }
+        rec.chunks.insert(0, chunk);
+        let mut idx = self.index.lock().unwrap();
+        let _ = idx.append(&rec);
+    }
+
+    /// Scan visible videos that have an indexed record without a frame chunk and
+    /// attach their representative frame (background thread, startup).
+    pub fn backfill_video_frames(self: &Arc<Self>) {
+        let engine = Arc::clone(self);
+        let _ = std::thread::Builder::new()
+            .name("video-frames".into())
+            .spawn(move || {
+                let mut listed = HashSet::new();
+                let mut todo: Vec<(String, PathBuf, String)> = Vec::new();
+                {
+                    let idx = engine.index.lock().unwrap();
+                    let recs = idx.last_by_hash();
+                    for rec in engine.store.devices_snapshot() {
+                        for e in engine.store.list(&rec.slug) {
+                            if !listed.insert(e.hash.clone()) || !is_video_name(&e.name) {
+                                continue;
+                            }
+                            let Some(irec) = recs.get(&e.hash) else {
+                                continue;
+                            };
+                            if (irec.status == "indexed" || irec.status == "unavailable_model")
+                                && !irec.chunks.iter().any(|c| c.kind == "frame")
+                            {
+                                todo.push((
+                                    e.hash.clone(),
+                                    engine.store.files_dir(&rec.slug).join(&e.stored_as),
+                                    e.name,
+                                ));
+                            }
+                        }
+                    }
+                }
+                for (hash, path, name) in todo {
+                    if engine.store_has_hash(&hash) {
+                        engine.attach_frame_to_record(&hash, &path, &name);
+                    }
+                }
+            });
     }
 
     /// Fold the resolved place into an already-indexed record (records embedded
@@ -1177,10 +1402,8 @@ impl SearchEngine {
             let mut listed = HashSet::new();
             for rec in engine.store.devices_snapshot() {
                 for e in engine.store.list(&rec.slug) {
-                    if !listed.insert(e.hash.clone())
-                        || !is_image_name(&e.name)
-                        || have.contains(&e.hash)
-                    {
+                    let media = is_image_name(&e.name) || is_video_name(&e.name);
+                    if !listed.insert(e.hash.clone()) || !media || have.contains(&e.hash) {
                         continue;
                     }
                     todo.push((
@@ -2160,6 +2383,7 @@ impl SearchEngine {
         self.backfill();
         self.backfill_faces();
         self.backfill_geo();
+        self.backfill_video_frames();
     }
 
     /// Snapshot of settings for the Settings UI.
@@ -2233,6 +2457,7 @@ impl SearchEngine {
             .unwrap()
             .remove_many(&[hash.to_string()])
             > 0;
+        self.remove_frame_cache(&[hash.to_string()]);
         removed || faces || geo
     }
 
@@ -2252,6 +2477,7 @@ impl SearchEngine {
         }
         drop(fs);
         self.geo_store.lock().unwrap().remove_many(hashes);
+        self.remove_frame_cache(hashes);
         n
     }
 
@@ -2302,6 +2528,16 @@ impl SearchEngine {
         }
         if !orphan_geo.is_empty() {
             self.geo_store.lock().unwrap().remove_many(&orphan_geo);
+        }
+        // Orphaned video frame cache files (not referenced by any live hash).
+        if let Ok(rd) = std::fs::read_dir(self.cfg.dest.join("search").join("frames")) {
+            for e in rd.flatten() {
+                let name = e.file_name().to_string_lossy().to_string();
+                let key = name.trim_end_matches(".jpg");
+                if name.starts_with(".tmp-") || !live.iter().any(|h| h.starts_with(key)) {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
         }
         n
     }

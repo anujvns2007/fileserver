@@ -20,12 +20,31 @@ pub fn width_of(requested: Option<u32>) -> u32 {
 
 /// Decode `path`, apply EXIF orientation, scale to `w` wide (keeping aspect),
 /// and encode as JPEG. Long side is capped to `w` so tall images shrink too.
+/// Videos (mp4/mov/m4v/webm/mkv) get a representative frame instead of pixels.
 pub fn render_jpeg(path: &Path, w: u32) -> Result<Vec<u8>, String> {
+    if crate::media::is_video_ext(&path.to_string_lossy()) {
+        return render_video_jpeg(path, w);
+    }
     // Shared decoder: image crate formats + HEIC/HEIF via macOS ImageIO.
     let (rgba, orientation) = crate::media::decode_image(path)?;
     let mut img = image::DynamicImage::ImageRgba8(rgba);
     img.apply_orientation(orientation);
     let img = img.resize(w, w, image::imageops::FilterType::Triangle);
+    let mut out = Vec::new();
+    let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 80);
+    enc.encode_image(&img).map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+/// Video thumbnail: extract a representative frame (EXIF-free, oriented by the
+/// track transform) scaled to `w` and JPEG-encode it.
+pub fn render_video_jpeg(path: &Path, w: u32) -> Result<Vec<u8>, String> {
+    let dur = crate::media::video_duration(path);
+    // Extract at a higher resolution than the target for a crisp downscale.
+    let src_w = (w * 2).max(320);
+    let rgba = crate::media::video_frame(path, crate::media::frame_time(dur), src_w)?;
+    let img =
+        image::DynamicImage::ImageRgba8(rgba).resize(w, w, image::imageops::FilterType::Triangle);
     let mut out = Vec::new();
     let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 80);
     enc.encode_image(&img).map_err(|e| e.to_string())?;
@@ -111,6 +130,21 @@ mod tests {
             .write_to(&mut Cursor::new(&mut out), image::ImageFormat::Png)
             .unwrap();
         out
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn video_frame_thumbnail_renders_jpeg() {
+        let p =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny.mp4");
+        if !p.exists() {
+            return;
+        }
+        let jpg = render_jpeg(&p, 160).expect("video thumbnail");
+        assert!(jpg.starts_with(&[0xFF, 0xD8]), "not a JPEG");
+        let img = image::load_from_memory(&jpg).expect("decode jpeg");
+        assert!(img.width() <= 160 && img.height() <= 160);
+        assert!(img.width() > 0 && img.height() > 0);
     }
 
     #[test]

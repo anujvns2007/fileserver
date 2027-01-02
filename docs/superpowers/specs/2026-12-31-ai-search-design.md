@@ -244,7 +244,7 @@ Extraction by `FileEntry.category` / MIME / extension:
 | PDF | `pdf-extract` text; encrypted/scanned → `status: skipped, reason: no_text` (still filename-searchable) | same splitting, ≤ 64 chunks |
 | DOCX / ODT | read `word/document.xml` / `content.xml` with the `zip` crate (0.2/2.x, deflate feature), strip tags | same |
 | Audio (mp3/m4a/aac/wav/flac/ogg/opus/aiff) | Symphonia → 16 kHz mono, TinyASR full-context transcription with timestamps | transcript segments grouped to ~800 chars with `[start,end]`; each embedded as text; plus excerpt in `snippet` |
-| Video (mp4/m4v/mov/webm/mkv) | decode audio track only with Symphonia → TinyASR transcript (same as audio); no audio track → `skipped, no_audio_track` | same as audio |
+| Video (mp4/m4v/mov/webm/mkv) | audio track with Symphonia → TinyASR transcript (same as audio; no audio track → `skipped, no_audio_track`) plus one representative frame → vision chunk (`frame`, `in video`) and video-frame faces | audio as speech + frame as vision; also the source of `/api/thumb` for videos |
 | Anything else | filename only | lexical only |
 
 Symphonia HE-AAC is unsupported (known); such files are `skipped,
@@ -406,7 +406,10 @@ management and reindex are loopback-only (`is_loopback`).
 - **First-embed latency**: q4 text encoder on CPU is tens to a few hundred ms per
   chunk; the worker is sequential, so a large first backfill takes minutes (status
   shows progress).
-- **Video search** is by spoken words + filename, not visual content.
+- **Video search**: one representative frame per video (10% in, ≤1.5 s; macOS
+  AVFoundation or `ffmpeg`) is embedded with the vision model as a `frame`
+  chunk (`in video` badge) and used for the video thumbnail and face detection;
+  full per-scene video search is not done.
 - **HEIC** photos: filename-only (skipped) — note in UI status ("2 skipped").
 - **Desktop microphone in WKWebView** is unverified; phone voice is primary.
 - **Brute-force vector scan** in RAM is fine to ~100k chunks (shortcut comment in

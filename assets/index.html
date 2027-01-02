@@ -1839,6 +1839,24 @@
     const d = dev || it.device || state.device;
     return "/api/thumb/" + encodeURIComponent(it.stored_as) + "?device=" + encodeURIComponent(d) + "&w=320";
   }
+  // The server renders thumbnails for images and for videos (a frame), but not
+  // for every video container — fall back to the type icon if the request fails.
+  function hasThumb(name) {
+    const e = extOf(name);
+    return IMG.includes(e) || ["mp4", "mov", "m4v", "webm", "mkv"].includes(e);
+  }
+  function fillThumb(th, it, dev) {
+    if (hasThumb(it.name)) {
+      const im = document.createElement("img");
+      im.alt = ""; im.loading = "lazy";
+      im.onerror = () => { th.innerHTML = ico(it.name); th.style.color = "var(--accent)"; };
+      im.src = thumbUrl(it, dev);
+      th.appendChild(im);
+    } else {
+      th.innerHTML = ico(it.name);
+      th.style.color = "var(--accent)";
+    }
+  }
   // Accounts can be addressed by login name or slug; the server accepts both.
   function viewUrl(it, inline = true) {
     return fileUrl(it, it.device || state.device, inline);
@@ -2384,12 +2402,14 @@
         const el = document.createElement("div");
         el.className = "dgroup";
         const first = g.first || {};
-        const isImgName = isViewImg(first.name || "");
-        const thumbHtml = isImgName
+        const thumbHtml = hasThumb(first.name || "")
           ? `<img src="${thumbUrl(first)}" alt="" loading="lazy">`
           : ico(first.name || "");
         const copies = (g.copies || []).map((c) => `<div>also uploaded as <b>${escapeHtml(c.name)}</b> from <b>${escapeHtml(c.device)}</b>${c.source ? " · " + escapeHtml(c.source) : ""} · ${escapeHtml(c.received || "")}</div>`).join("");
         el.innerHTML = `<div class="dghead"><div class="thumb">${thumbHtml}</div><div class="grow"><div class="nm">${escapeHtml(first.name || "")}</div><div class="meta">first from <b>${escapeHtml(first.device || "")}</b> · ${fmtSize(g.size || 0)} · ${escapeHtml(first.received || "")}</div></div><span class="badge-n warn">×${g.count}</span></div><div class="copies">${copies}</div>`;
+        const dth = el.querySelector(".dghead .thumb");
+        const dim = dth && dth.querySelector("img");
+        if (dim) dim.onerror = () => { dth.innerHTML = ico(first.name || ""); dth.style.color = "var(--accent)"; };
         el.querySelector(".dghead").onclick = () => openFileViewer({ name: first.name, stored_as: first.stored_as, device: first.device, size: g.size, category: "", received: first.received });
         box.appendChild(el);
       }
@@ -2451,14 +2471,7 @@
       row.className = "filehead";
       const th = document.createElement("div");
       th.className = "thumb";
-      if (isViewImg(it.name)) {
-        const im = document.createElement("img");
-        im.src = thumbUrl(it, dev); im.alt = ""; im.loading = "lazy";
-        th.appendChild(im);
-      } else {
-        th.innerHTML = ico(it.name);
-        th.style.color = "var(--accent)";
-      }
+      fillThumb(th, it, dev);
       const mid = document.createElement("div");
       mid.className = "grow";
       const nm = document.createElement("div");
@@ -2730,14 +2743,7 @@
         row.className = "filehead";
         const th = document.createElement("div");
         th.className = "thumb";
-        if (isViewImg(it.name)) {
-          const im = document.createElement("img");
-          im.src = thumbUrl(it, dev); im.alt = ""; im.loading = "lazy";
-          th.appendChild(im);
-        } else {
-          th.innerHTML = ico(it.name);
-          th.style.color = "var(--accent)";
-        }
+        fillThumb(th, it, dev);
         const mid = document.createElement("div");
         mid.className = "grow";
         const nm = document.createElement("div");
