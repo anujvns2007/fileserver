@@ -738,6 +738,8 @@
       <select id="mSort" aria-label="Sort files">
         <option value="newest">Newest</option>
         <option value="oldest">Oldest</option>
+        <option value="taken">Newest taken</option>
+        <option value="taken_old">Oldest taken</option>
         <option value="name">Name</option>
         <option value="largest">Largest</option>
       </select>
@@ -1837,6 +1839,24 @@
     const d = dev || it.device || state.device;
     return "/api/thumb/" + encodeURIComponent(it.stored_as) + "?device=" + encodeURIComponent(d) + "&w=320";
   }
+  // The server renders thumbnails for images and for videos (a frame), but not
+  // for every video container — fall back to the type icon if the request fails.
+  function hasThumb(name) {
+    const e = extOf(name);
+    return IMG.includes(e) || ["mp4", "mov", "m4v", "webm", "mkv"].includes(e);
+  }
+  function fillThumb(th, it, dev) {
+    if (hasThumb(it.name)) {
+      const im = document.createElement("img");
+      im.alt = ""; im.loading = "lazy";
+      im.onerror = () => { th.innerHTML = ico(it.name); th.style.color = "var(--accent)"; };
+      im.src = thumbUrl(it, dev);
+      th.appendChild(im);
+    } else {
+      th.innerHTML = ico(it.name);
+      th.style.color = "var(--accent)";
+    }
+  }
   // Accounts can be addressed by login name or slug; the server accepts both.
   function viewUrl(it, inline = true) {
     return fileUrl(it, it.device || state.device, inline);
@@ -2382,12 +2402,14 @@
         const el = document.createElement("div");
         el.className = "dgroup";
         const first = g.first || {};
-        const isImgName = isViewImg(first.name || "");
-        const thumbHtml = isImgName
+        const thumbHtml = hasThumb(first.name || "")
           ? `<img src="${thumbUrl(first)}" alt="" loading="lazy">`
           : ico(first.name || "");
         const copies = (g.copies || []).map((c) => `<div>also uploaded as <b>${escapeHtml(c.name)}</b> from <b>${escapeHtml(c.device)}</b>${c.source ? " · " + escapeHtml(c.source) : ""} · ${escapeHtml(c.received || "")}</div>`).join("");
         el.innerHTML = `<div class="dghead"><div class="thumb">${thumbHtml}</div><div class="grow"><div class="nm">${escapeHtml(first.name || "")}</div><div class="meta">first from <b>${escapeHtml(first.device || "")}</b> · ${fmtSize(g.size || 0)} · ${escapeHtml(first.received || "")}</div></div><span class="badge-n warn">×${g.count}</span></div><div class="copies">${copies}</div>`;
+        const dth = el.querySelector(".dghead .thumb");
+        const dim = dth && dth.querySelector("img");
+        if (dim) dim.onerror = () => { dth.innerHTML = ico(first.name || ""); dth.style.color = "var(--accent)"; };
         el.querySelector(".dghead").onclick = () => openFileViewer({ name: first.name, stored_as: first.stored_as, device: first.device, size: g.size, category: "", received: first.received });
         box.appendChild(el);
       }
@@ -2449,14 +2471,7 @@
       row.className = "filehead";
       const th = document.createElement("div");
       th.className = "thumb";
-      if (isViewImg(it.name)) {
-        const im = document.createElement("img");
-        im.src = thumbUrl(it, dev); im.alt = ""; im.loading = "lazy";
-        th.appendChild(im);
-      } else {
-        th.innerHTML = ico(it.name);
-        th.style.color = "var(--accent)";
-      }
+      fillThumb(th, it, dev);
       const mid = document.createElement("div");
       mid.className = "grow";
       const nm = document.createElement("div");
@@ -2703,7 +2718,9 @@
       const q = mQuery.trim().toLowerCase();
       if (q) items = items.filter((it) => (it.name || "").toLowerCase().includes(q) || (it.device || "").toLowerCase().includes(q));
       const rk = (it) => it.received || "";
-      items = items.slice().sort((a, b) => mSort === "name" ? (a.name || "").localeCompare(b.name || "") : mSort === "largest" ? (b.size || 0) - (a.size || 0) : mSort === "oldest" ? rk(a).localeCompare(rk(b)) : rk(b).localeCompare(rk(a)));
+      // "taken" sorts by EXIF taken time when the file has one, else upload time.
+      const tk = (it) => it.taken_at || it.received || "";
+      items = items.slice().sort((a, b) => mSort === "name" ? (a.name || "").localeCompare(b.name || "") : mSort === "largest" ? (b.size || 0) - (a.size || 0) : mSort === "oldest" ? rk(a).localeCompare(rk(b)) : mSort === "taken" ? tk(b).localeCompare(tk(a)) : mSort === "taken_old" ? tk(a).localeCompare(tk(b)) : rk(b).localeCompare(rk(a)));
       if (!items.length) {
         const filtered = !!(q || mKinds.size || mUsers.size || mPlaces.size);
         box.innerHTML = `<div class="empty">${allItems.length && filtered ? 'No files match. <button class="linkbtn" id="clearFilters">Clear filters</button>' : "Nothing received yet — pick a source above."}</div>`;
@@ -2726,14 +2743,7 @@
         row.className = "filehead";
         const th = document.createElement("div");
         th.className = "thumb";
-        if (isViewImg(it.name)) {
-          const im = document.createElement("img");
-          im.src = thumbUrl(it, dev); im.alt = ""; im.loading = "lazy";
-          th.appendChild(im);
-        } else {
-          th.innerHTML = ico(it.name);
-          th.style.color = "var(--accent)";
-        }
+        fillThumb(th, it, dev);
         const mid = document.createElement("div");
         mid.className = "grow";
         const nm = document.createElement("div");
@@ -2918,7 +2928,8 @@
     const today = localDayStr(new Date());
     const todays = reelsCache.filter((r) => r.date === today);
     if (!todays.length || filesTab !== "files") { box.hidden = true; box.innerHTML = ""; return; }
-    const r = todays[0];
+    // Prefer the daily reel for the Today card; place/person rolling reels stay in Reels.
+    const r = todays.find((x) => !x.place && !x.person) || todays[0];
     const extra = todays.length > 1 ? ` · ${todays.length} reels today` : "";
     box.hidden = false;
     box.innerHTML = `<button class="todayreelbtn" type="button" id="todayReelBtn" aria-label="Today's reel: ${escapeHtml(r.title || "")}"><span class="todayreelico" aria-hidden="true">▶</span><span class="grow"><b>Today's reel · ${escapeHtml(r.title || r.date || "")}</b><span class="todayreelsub">${escapeHtml(r.subtitle || "")}${escapeHtml(extra)}</span></span></button>`;
@@ -3112,14 +3123,16 @@
     const label = (it.caption || reel.title || "Memory").trim();
     $("reelCap").textContent = `${label} · ${reelPlayer.idx + 1} of ${total}`;
     $("reelTitle").textContent = reel.title || "Reel";
-    reelPlayer.barElapsed = 0; reelPlayer.barDur = it.kind === "video" ? VIDEO_CAP_S * 1000 : PHOTO_MS;
+    // Known server-probed duration caps the highlight shorter than the 8 s cap.
+    const vidCap = it.kind === "video" ? Math.max(0.5, Math.min(VIDEO_CAP_S, Number(it.duration_sec) || VIDEO_CAP_S)) : 0;
+    reelPlayer.barElapsed = 0; reelPlayer.barDur = it.kind === "video" ? vidCap * 1000 : PHOTO_MS;
     if (it.kind === "video") {
       const v = reelItemMedia(it);
       // Muted until a user gesture (audioUnlocked) so mobile autoplay/play() is not rejected.
       v.muted = !audioUnlocked; v.volume = 1;
       reelPlayer.videoEl = v;
       stage.appendChild(v);
-      const capAt = VIDEO_CAP_S;
+      const capAt = vidCap;
       v.addEventListener("timeupdate", () => {
         if (reelPlayer.videoEl !== v) return;
         if (Number(it.start_sec || 0) + capAt <= v.currentTime + 0.01) { try { v.pause(); } catch (e) {} advanceReel(1); }
