@@ -7,7 +7,18 @@ All notable changes to Photo Sync are documented here. Format follows
 ## [Unreleased]
 
 ### Changed
-- `/music` page redesigned as a YouTube Music-style player: top app bar + search,
+- `/music` page redesigned to match the YouTube Music app (dark theme, red
+  logo top bar, mood chips "All / New releases / Relax / Party / Old hits /
+  English / Punjabi / Bhojpuri", "Song mixes" rows, "Quick picks" 2-column
+  grid, "New releases" carousel, Arijit Singh / English / Party shelves, white
+  circular play button, floating mini-player above a Home / Search / Library /
+  Photos bottom bar, full now-playing sheet with action chips, seek, shuffle /
+  repeat and Up next).
+- Music catalogue extended with 2025-2027 releases (Dhurandhar / Dhurandhar
+  The Revenge 2025-26 soundtracks, Saiyaara 2025, Gehra Hua, Pardesiya, Duniya
+  Alag, new Hindi/Punjabi singles), tagged `recent` and ranked first in the
+  Popular order: 7,961 tracks at >= 256 kbps.
+- Previous YouTube Music-style page (light theme, shelves, mini-player): top app bar + search,
   playlist chips, "Quick picks" hero, horizontal shelves (quick picks, Arijit
   Singh, English hits) with large art covers, song rows with hover play, a
   bottom mini-player and a full-screen now-playing sheet (large art, seek,

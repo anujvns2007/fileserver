@@ -1010,6 +1010,33 @@ mod tests {
                 .unwrap_or_else(|| panic!("{} has no quality bitrate: {:?}", t.id, t.quality));
             assert!(kbps >= 256, "{} is below high quality: {}", t.id, t.quality);
         }
+        // 2025-2027 releases are tagged `recent` and sort to the top of Popular.
+        let recent: Vec<&Track> = got
+            .iter()
+            .filter(|t| t.tags.iter().any(|x| x == "recent"))
+            .collect();
+        assert!(
+            recent.len() >= 30,
+            "expected 2025-2027 recent releases, got {}",
+            recent.len()
+        );
+        assert!(
+            recent.iter().any(|t| t.title.contains("Saiyaara")
+                || t.title.contains("Dhurandhar")
+                || t.title == "Aakhri Ishq"),
+            "recent shelf should include 2025-27 hits: {:?}",
+            recent.iter().map(|t| &t.title).take(10).collect::<Vec<_>>()
+        );
+        let mut sorted = got.clone();
+        sort_tracks(
+            &mut sorted,
+            Some("popular"),
+            &std::collections::HashMap::new(),
+        );
+        assert!(
+            sorted[0].tags.iter().any(|x| x == "recent"),
+            "recent releases should top the popular list"
+        );
     }
 
     #[test]
