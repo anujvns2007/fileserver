@@ -6,6 +6,26 @@ All notable changes to Photo Sync are documented here. Format follows
 
 ## [Unreleased]
 
+### Added
+- Music is now a separate page at `/music` (`assets/music.html`, linked from the
+  phone page's **Music** tab): generated per-track thumbnail covers, play/pause,
+  prev/next, seek bar, background playback (Media Session), language chips,
+  per-track download with friendly `Title - Artist` filenames, **Download all as
+  ZIP** (`GET /api/reels/music/all.zip?lang=`), and add-to-reel.
+- `GET /api/reels/music` now also returns `all` (the full catalogue) alongside
+  the mood/language-rotated `suggested` list.
+
+### Fixed
+- Music play button appeared dead on slow/dead links: `GET /api/reels/music/{id}`
+  now relays the upstream stream as soon as the first bytes arrive (with Range
+  forwarding) instead of blocking on a full download first, and the upstream
+  read timeout is 30 s so a dead link errors out visibly in the player.
+- Stream-through caching no longer records a truncated fragment when the client
+  pauses/seeks/closes mid-download: the server keeps pulling upstream to
+  completion and only writes `audio.json` when the stream ended cleanly at the
+  expected length. Upstream responses that are not audio (e.g. an HTML error
+  page) are rejected with 502.
+
 ### Security
 - Session bearer tokens (`Authorization: Bearer`, `HttpOnly` cookie) replace the
   trusted `X-Device` identity; all account routes are pinned to the token's

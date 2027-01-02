@@ -53,8 +53,10 @@ All routes are served by the same Salvo router (TCP + QUIC listeners and the opt
 | `POST` | `/api/reels/{id}/export` | starts an MP4 render via external `ffmpeg` → `{ok:true,status:"rendering"}`, or `{ok:false,error:"ffmpeg not installed"}` |
 | `GET` | `/api/reels/{id}/mp4` | exported `reel.mp4` with Range/206 while ready (`404 mp4 not ready`) |
 | `POST` | `/api/reels/generate` | loopback-only: force generation now for today |
-| `GET` | `/api/reels/music` | `?mood=&lang=&device=` — `{uploaded:[library audio], suggested:[catalogue tracks]}` for the reels music picker and the phone Music player (`lang` = hindi/bhojpuri/english, empty = all) |
-| `GET` | `/api/reels/music/{track_id}` | Music player playable URL for a catalogue track: server downloads it once into `<reels>/audio/` and streams with Range/206; `?download=1` serves it as an attachment. 400 `online music disabled` when `allow_online_music` is false |
+| `GET` | `/api/reels/music` | `?mood=&lang=&device=` — `{uploaded:[library audio], suggested:[mood/lang-rotated catalogue], all:[full catalogue]}` for the reels music picker and the `/music` page (`lang` = hindi/bhojpuri/english, empty = all) |
+| `GET` | `/api/reels/music/{track_id}` | `/music` playable URL for a catalogue track: cache hit serves the stored copy with Range/206; on a miss the server relays the upstream stream immediately (Range forwarded), caches the complete file in `<reels>/audio/` once the stream ends cleanly, and refuses non-audio upstream responses with 502. `?download=1` serves an attachment with a `Title - Artist.ext` filename. 400 `online music disabled` when `allow_online_music` is false |
+| `GET` | `/api/reels/music/all.zip` | `?lang=` — every catalogue track (or one language) in one ZIP attachment; each track is downloaded into the cache once if missing |
+| `GET` | `/music` | standalone music player page (`assets/music.html`): player with seek, thumbnails, language chips, per-track download and Download all as ZIP, add-to-reel |
 | `GET`/`POST` | `/api/admin/reels/config` | loopback-only: `{enabled, per_day(2..3), music_sources, allow_online_music, export_mp4_auto, tz_offset_hours}`; POST is a partial update |
 | `GET` | `/api/reels/status` | `{enabled, last_generated, reels_today, ffmpeg, worker_alive, per_day}` |
 | `GET` | `/api/admin/files` | loopback-only all files (desktop) |

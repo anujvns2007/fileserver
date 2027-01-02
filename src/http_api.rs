@@ -318,6 +318,7 @@ pub fn router(state: AppState) -> Router {
                 .push(Router::with_path("photo-editor.js").get(static_asset_handler))
                 .push(Router::with_path("desktop").get(desktop_page_handler))
                 .push(Router::with_path("desktop/index.html").get(desktop_page_handler))
+                .push(Router::with_path("music").get(music_page_handler))
                 .push(Router::with_path("manifest.webmanifest").get(static_asset_handler))
                 .push(Router::with_path("sw.js").get(static_asset_handler))
                 .push(Router::with_path("share").post(share_fallback_handler))
@@ -384,6 +385,7 @@ pub fn router(state: AppState) -> Router {
                 .push(Router::with_path("api/reels").get(reels_list_handler))
                 .push(Router::with_path("api/reels/generate").post(reels_generate_handler))
                 .push(Router::with_path("api/reels/music").get(reels_music_handler))
+                .push(Router::with_path("api/reels/music/all.zip").get(reels_music_zip_handler))
                 .push(Router::with_path("api/reels/music/{id}").get(reels_music_track_handler))
                 .push(Router::with_path("api/reels/status").get(reels_status_handler))
                 .push(Router::with_path("api/reels/{id}").get(reels_detail_handler))
@@ -631,6 +633,33 @@ async fn desktop_page_handler(req: &mut Request, depot: &mut Depot, res: &mut Re
             res,
             StatusCode::NOT_FOUND,
             json!({"ok": false, "error": "desktop UI not found"}),
+        ),
+    }
+}
+
+/// Standalone music player page (`/music`), served next to the phone UI.
+#[handler]
+async fn music_page_handler(depot: &mut Depot, res: &mut Response) {
+    let st = state(depot);
+    let dir = st
+        .index_path
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."));
+    match tokio::fs::read(dir.join("music.html")).await {
+        Ok(bytes) => {
+            cors(res);
+            res.headers_mut().insert(
+                "content-type",
+                HeaderValue::from_static("text/html; charset=utf-8"),
+            );
+            res.headers_mut()
+                .insert("cache-control", HeaderValue::from_static("no-store"));
+            res.render(Bytes::from(bytes));
+        }
+        Err(_) => json_resp(
+            res,
+            StatusCode::NOT_FOUND,
+            json!({"ok": false, "error": "music UI not found"}),
         ),
     }
 }
@@ -4085,7 +4114,13 @@ async fn reels_music_handler(req: &mut Request, depot: &mut Depot, res: &mut Res
         )
         .collect();
     let cfg = engine.config();
-    let suggested: Vec<Value> = if cfg.allow_online_music {
+    let track_json = |t: &crate::reels::music::Track| {
+        json!({
+            "id": t.id, "title": t.title, "artist": t.artist, "license": t.license,
+            "url": t.url, "duration": t.duration, "tags": t.tags, "lang": t.lang,
+        })
+    };
+    let (suggested, all): (Vec<Value>, Vec<Value>) = if cfg.allow_online_music {
         let assets = assets_dir_of(st, engine);
         let reels_dir = engine.reels_dir().to_path_buf();
         let cfg2 = cfg.clone();
@@ -4097,23 +4132,173 @@ async fn reels_music_handler(req: &mut Request, depot: &mut Depot, res: &mut Res
         let today = crate::reels::today_local(cfg.tz_offset_hours);
         let mood_opt = (!mood.trim().is_empty()).then_some(mood.as_str());
         let lang_opt = (!lang.trim().is_empty()).then_some(lang.as_str());
-        crate::reels::music::suggest_with(&tracks, mood_opt, lang_opt, &today)
-            .into_iter()
-            .map(|t| {
-                json!({
-                    "id": t.id, "title": t.title, "artist": t.artist, "license": t.license,
-                    "url": t.url, "duration": t.duration, "tags": t.tags, "lang": t.lang,
-                })
-            })
-            .collect()
+        let suggested = crate::reels::music::suggest_with(&tracks, mood_opt, lang_opt, &today)
+            .iter()
+            .map(&track_json)
+            .collect();
+        (suggested, tracks.iter().map(&track_json).collect())
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
     json_resp(
         res,
         StatusCode::OK,
-        json!({"ok": true, "uploaded": uploaded, "suggested": suggested}),
+        json!({"ok": true, "uploaded": uploaded, "suggested": suggested, "all": all}),
     )
+}
+
+/// GET /api/reels/music/all.zip?lang= — every playable catalogue track (optionally
+/// one language) as a single ZIP download. Each track is fetched into the cache once
+/// (same download path as playback), so repeats are fast.
+#[handler]
+async fn reels_music_zip_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let st = state(depot);
+    let Some(engine) = reels_engine(st) else {
+        return reels_disabled(res);
+    };
+    if auth_slug(req, depot).is_none() && !is_loopback(req) {
+        return auth_err(res, (StatusCode::UNAUTHORIZED, "login required"));
+    }
+    let cfg = engine.config();
+    if !cfg.allow_online_music {
+        return json_resp(
+            res,
+            StatusCode::BAD_REQUEST,
+            json!({"ok": false, "error": "online music disabled"}),
+        );
+    }
+    let q = req
+        .uri()
+        .query()
+        .map(urllib::parse_query)
+        .unwrap_or_default();
+    let lang = q
+        .get("lang")
+        .map(|l| l.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let assets = assets_dir_of(st, engine);
+    let reels_dir = engine.reels_dir().to_path_buf();
+    let audio_dir = reels_dir.join("audio");
+    let cfg2 = cfg.clone();
+    let lang_for_zip = lang.clone();
+    let built = tokio::task::spawn_blocking(move || -> Result<std::path::PathBuf, String> {
+        let tracks: Vec<crate::reels::music::Track> =
+            crate::reels::music::load_catalogue(&assets, &reels_dir, &cfg2)
+                .into_iter()
+                .filter(|t| {
+                    lang_for_zip.is_empty()
+                        || lang_for_zip == "all"
+                        || t.lang.trim().eq_ignore_ascii_case(&lang_for_zip)
+                })
+                .collect();
+        if tracks.is_empty() {
+            return Err("no tracks".into());
+        }
+        let zip_path = audio_dir.join(format!(
+            ".zip-{}-{}.zip",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&audio_dir).map_err(|e| e.to_string())?;
+        let file = std::fs::File::create(&zip_path).map_err(|e| e.to_string())?;
+        let mut zw = zip::ZipWriter::new(std::io::BufWriter::new(file));
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        let mut used = std::collections::HashSet::new();
+        let mut added = 0usize;
+        let mut last_err = String::new();
+        for track in &tracks {
+            let path = match crate::reels::music::cached_for(track, &audio_dir) {
+                Some((_, sha_file)) => audio_dir.join(sha_file),
+                None => match crate::reels::music::ensure_downloaded(track, &audio_dir) {
+                    Ok((_, sha_file)) => audio_dir.join(sha_file),
+                    Err(e) => {
+                        eprintln!("reels: skipping track {} for zip: {e}", track.id);
+                        last_err = e;
+                        continue;
+                    }
+                },
+            };
+            let Ok(mut f) = std::fs::File::open(&path) else {
+                continue;
+            };
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_ascii_lowercase())
+                .unwrap_or_else(|| "mp3".into());
+            let stem = crate::reels::music::friendly_name(track, &format!("x.{ext}"));
+            let stem = stem.trim_end_matches(&format!(".{ext}")).to_string();
+            let mut name = format!("{stem}.{ext}");
+            let mut n = 2;
+            while !used.insert(name.to_ascii_lowercase()) {
+                name = format!("{stem} ({n}).{ext}");
+                n += 1;
+            }
+            zw.start_file(&name, opts).map_err(|e| e.to_string())?;
+            std::io::copy(&mut f, &mut zw).map_err(|e| e.to_string())?;
+            added += 1;
+        }
+        if added == 0 {
+            let _ = std::fs::remove_file(&zip_path);
+            return Err(if last_err.is_empty() {
+                "no tracks could be downloaded".into()
+            } else {
+                last_err
+            });
+        }
+        use std::io::Write;
+        let mut out = zw.finish().map_err(|e| e.to_string())?;
+        out.flush().map_err(|e| e.to_string())?;
+        Ok(zip_path)
+    })
+    .await;
+    let zip_path = match built {
+        Ok(Ok(p)) => p,
+        Ok(Err(e)) => {
+            return json_resp(
+                res,
+                StatusCode::BAD_GATEWAY,
+                json!({"ok": false, "error": e}),
+            )
+        }
+        Err(e) => {
+            return json_resp(
+                res,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({"ok": false, "error": e.to_string()}),
+            )
+        }
+    };
+    let mut nf = match salvo::fs::NamedFile::builder(&zip_path).build().await {
+        Ok(n) => n,
+        Err(_) => {
+            let _ = std::fs::remove_file(&zip_path);
+            return json_resp(
+                res,
+                StatusCode::NOT_FOUND,
+                json!({"ok": false, "error": "not found"}),
+            );
+        }
+    };
+    // Open handle keeps the file readable after unlinking the temp path; remove
+    // it after send() finishes so the archive isn't left on disk.
+    let _ = std::fs::remove_file(&zip_path);
+    if let Ok(mt) = "application/zip".parse::<salvo::http::mime::Mime>() {
+        nf.set_content_type(mt);
+    }
+    let fname = if lang.is_empty() || lang == "all" {
+        "photosync-music.zip".to_string()
+    } else {
+        format!("photosync-music-{lang}.zip")
+    };
+    if let Ok(d) = HeaderValue::from_str(&format!("attachment; filename=\"{fname}\"")) {
+        nf.set_content_disposition(d);
+    }
+    nf.send(req.headers(), res).await;
 }
 
 /// GET /api/reels/music/{track_id}?download=1 — the Music player's playable URL
@@ -4161,21 +4346,70 @@ async fn reels_music_track_handler(req: &mut Request, depot: &mut Depot, res: &m
             json!({"ok": false, "error": "unknown track"}),
         );
     };
+    let download = req
+        .uri()
+        .query()
+        .map(|q| q.split('&').any(|kv| kv == "download=1"))
+        .unwrap_or(false);
     let audio_dir = engine.reels_dir().join("audio");
-    let track_for_dl = track.clone();
-    let (_sha, sha_file) = match tokio::task::spawn_blocking(move || {
-        crate::reels::music::ensure_downloaded(&track_for_dl, &audio_dir)
-    })
-    .await
-    {
-        Ok(Ok(x)) => x,
-        Ok(Err(e)) => {
+    // Cache hit: serve the stored copy straight away.
+    if let Some((_sha, sha_file)) = crate::reels::music::cached_for(&track, &audio_dir) {
+        let path = audio_dir.join(&sha_file);
+        let mime = mime_for_name(&sha_file);
+        let served = if download {
+            let mut nf = match salvo::fs::NamedFile::builder(&path).build().await {
+                Ok(n) => n,
+                Err(_) => {
+                    return json_resp(
+                        res,
+                        StatusCode::NOT_FOUND,
+                        json!({"ok": false, "error": "not found"}),
+                    )
+                }
+            };
+            if let Ok(ct) = mime.parse::<salvo::http::mime::Mime>() {
+                nf.set_content_type(ct);
+            }
+            let dl_name = crate::reels::music::friendly_name(&track, &sha_file);
+            if let Ok(d) = HeaderValue::from_str(&format!(
+                "attachment; filename=\"{}\"",
+                dl_name.replace('"', "_")
+            )) {
+                nf.set_content_disposition(d);
+            }
+            nf.send(req.headers(), res).await;
+            true
+        } else {
+            serve_media_file(req, res, &path, mime).await
+        };
+        if !served {
+            json_resp(
+                res,
+                StatusCode::NOT_FOUND,
+                json!({"ok": false, "error": "not found"}),
+            );
+        }
+        return;
+    }
+    // Cache miss: stream from the upstream URL now (so playback starts at once and
+    // slow archive.org nodes don't stall the response), tee the bytes into the
+    // cache, and record audio.json when the stream completes.
+    let (url, name) = match crate::reels::music::source_target(&track) {
+        Ok(x) => x,
+        Err(e) => {
             return json_resp(
                 res,
                 StatusCode::BAD_REQUEST,
                 json!({"ok": false, "error": e}),
             )
         }
+    };
+    let client = match reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(15))
+        .read_timeout(std::time::Duration::from_secs(30))
+        .build()
+    {
+        Ok(c) => c,
         Err(e) => {
             return json_resp(
                 res,
@@ -4184,45 +4418,180 @@ async fn reels_music_track_handler(req: &mut Request, depot: &mut Depot, res: &m
             )
         }
     };
-    let path = engine.reels_dir().join("audio").join(&sha_file);
-    let mime = mime_for_name(&sha_file);
-    let download = req
-        .uri()
-        .query()
-        .map(|q| q.split('&').any(|kv| kv == "download=1"))
-        .unwrap_or(false);
-    let ok = if download {
-        let mut nf = match salvo::fs::NamedFile::builder(&path).build().await {
-            Ok(n) => n,
-            Err(_) => {
-                return json_resp(
-                    res,
-                    StatusCode::NOT_FOUND,
-                    json!({"ok": false, "error": "not found"}),
-                )
-            }
-        };
-        if let Ok(ct) = mime.parse::<salvo::http::mime::Mime>() {
-            nf.set_content_type(ct);
+    let mut up = client.get(&url).header(
+        "user-agent",
+        "PhotoSync/0.1 (https://github.com/anujvns2007/fileserver)",
+    );
+    if let Some(range) = req.headers().get("range").and_then(|v| v.to_str().ok()) {
+        up = up.header("range", range);
+    }
+    let resp = match up.send().await {
+        Ok(r) => r,
+        Err(e) => {
+            return json_resp(
+                res,
+                StatusCode::BAD_GATEWAY,
+                json!({"ok": false, "error": format!("download failed: {e}")}),
+            )
         }
-        if let Ok(d) = HeaderValue::from_str(&format!(
-            "attachment; filename=\"{}\"",
-            sha_file.replace('"', "_")
-        )) {
-            nf.set_content_disposition(d);
-        }
-        nf.send(req.headers(), res).await;
-        true
-    } else {
-        serve_media_file(req, res, &path, mime).await
     };
-    if !ok {
-        json_resp(
+    let status = resp.status();
+    if !(status.is_success() || status == reqwest::StatusCode::PARTIAL_CONTENT) {
+        return json_resp(
             res,
-            StatusCode::NOT_FOUND,
-            json!({"ok": false, "error": "not found"}),
+            StatusCode::BAD_GATEWAY,
+            json!({"ok": false, "error": format!("download failed: HTTP {status}")}),
         );
     }
+    const MAX_TRACK_BYTES: u64 = 15 * 1024 * 1024;
+    if resp.content_length().is_some_and(|n| n > MAX_TRACK_BYTES) {
+        return json_resp(
+            res,
+            StatusCode::BAD_REQUEST,
+            json!({"ok": false, "error": "track too large (limit 15 MB)"}),
+        );
+    }
+    let partial = status == reqwest::StatusCode::PARTIAL_CONTENT;
+    // Body length of THIS response: upstream content-length (Range-aware).
+    let body_len = resp.content_length();
+    let upstream_ct = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .map(|v| v.trim().to_string());
+    // A dead catalogue link often still answers 200 with an HTML error page:
+    // refuse anything that is not audio so the player shows an error, not noise.
+    let audio_ct = upstream_ct
+        .as_deref()
+        .map(|ct| ct.starts_with("audio/") || ct == "application/ogg" || ct == "video/ogg")
+        .unwrap_or(false);
+    if !audio_ct && mime_for_name(&name) == "application/octet-stream" {
+        return json_resp(
+            res,
+            StatusCode::BAD_GATEWAY,
+            json!({"ok": false, "error": "download failed: upstream did not return audio"}),
+        );
+    }
+    // The whole body is being relayed (not a slice), so it is safe to cache:
+    // covers both a 200 and a 206 for the full `bytes=0-` range browsers send.
+    let full_body = !partial
+        || resp
+            .headers()
+            .get("content-range")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|cr| cr.strip_prefix("bytes "))
+            .and_then(|spec| spec.split('/').next())
+            .and_then(|span| span.split_once('-'))
+            .is_some_and(|(a, b)| {
+                a.trim() == "0"
+                    && b.trim()
+                        .parse::<u64>()
+                        .ok()
+                        .zip(body_len)
+                        .is_some_and(|(end, len)| end + 1 == len)
+            });
+    cors(res);
+    res.status_code(if partial {
+        StatusCode::PARTIAL_CONTENT
+    } else {
+        StatusCode::OK
+    });
+    if let Some(cr) = resp.headers().get("content-range") {
+        res.headers_mut().insert("content-range", cr.clone());
+    }
+    let mime = upstream_ct
+        .as_deref()
+        .unwrap_or_else(|| mime_for_name(&name));
+    if let Ok(mt) = mime.parse::<salvo::http::mime::Mime>() {
+        res.headers_mut().insert(
+            "content-type",
+            HeaderValue::from_str(mt.as_ref())
+                .unwrap_or(HeaderValue::from_static("application/octet-stream")),
+        );
+    }
+    res.headers_mut()
+        .insert("accept-ranges", HeaderValue::from_static("bytes"));
+    if let Some(t) = body_len {
+        if let Ok(v) = HeaderValue::from_str(&t.to_string()) {
+            res.headers_mut().insert("content-length", v);
+        }
+    }
+    if download {
+        let dl_name = crate::reels::music::friendly_name(&track, &name);
+        if let Ok(d) = HeaderValue::from_str(&format!(
+            "attachment; filename=\"{}\"",
+            dl_name.replace('"', "_")
+        )) {
+            res.headers_mut().insert("content-disposition", d);
+        }
+    }
+    let mut tx = res.channel();
+    // Only cache a full stream: a Range response is a fragment.
+    let cache_this = full_body;
+    let track_for_cache = track.clone();
+    let audio_dir_for_cache = audio_dir.clone();
+    let name_for_cache = name.clone();
+    tokio::spawn(async move {
+        use futures_util::StreamExt;
+        let mut stream = resp.bytes_stream();
+        use sha2::Digest;
+        let mut hasher = sha2::Sha256::new();
+        let mut cached: Vec<u8> = Vec::new();
+        let mut too_large = false;
+        let mut clean_end = false;
+        let mut client_ok = true;
+        loop {
+            match stream.next().await {
+                Some(Ok(chunk)) => {
+                    if cache_this {
+                        if cached.len() as u64 + chunk.len() as u64 > MAX_TRACK_BYTES {
+                            too_large = true;
+                            break;
+                        }
+                        hasher.update(&chunk);
+                        cached.extend_from_slice(&chunk);
+                    }
+                    // The player may pause/seek/close mid-stream: keep pulling from
+                    // upstream so the cache still completes.
+                    if client_ok && tx.send_data(chunk).await.is_err() {
+                        client_ok = false;
+                    }
+                }
+                Some(Err(_)) => break,
+                None => {
+                    clean_end = true;
+                    break;
+                }
+            }
+        }
+        tx.close();
+        // Only record a complete download: an aborted/truncated upstream stream
+        // must never end up in audio.json as a playable cached track.
+        let complete = clean_end
+            && !too_large
+            && !cached.is_empty()
+            && body_len
+                .map(|len| cached.len() as u64 == len)
+                .unwrap_or(true);
+        if cache_this && complete {
+            let digest = format!("{:x}", hasher.finalize());
+            let sha_file = format!("{}_{}", &digest[..12], name_for_cache);
+            let tmp =
+                audio_dir_for_cache.join(format!(".tmp-{}-{}", std::process::id(), &digest[..12]));
+            if std::fs::create_dir_all(&audio_dir_for_cache).is_ok()
+                && std::fs::write(&tmp, &cached).is_ok()
+                && std::fs::rename(&tmp, audio_dir_for_cache.join(&sha_file)).is_ok()
+            {
+                let _ = crate::reels::music::record_downloaded(
+                    &track_for_cache,
+                    &audio_dir_for_cache,
+                    &digest,
+                    &sha_file,
+                );
+            }
+        }
+    });
 }
 
 #[handler]

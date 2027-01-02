@@ -566,6 +566,113 @@ async fn reels_list_detail_remove_restore_and_music() {
 }
 
 #[tokio::test]
+async fn music_page_is_served_with_player_and_thumbnails() {
+    let s = start_server(&[]).await;
+    let addr: SocketAddr = format!("127.0.0.1:{}", s.port).parse().unwrap();
+    let (code, hdrs, body) =
+        fileserver::transport::http_request(addr, Method::GET, "/music", vec![], vec![])
+            .await
+            .unwrap();
+    assert_eq!(code, 200, "{hdrs:?}");
+    let ct = hdrs
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(ct.starts_with("text/html"), "content-type {ct}");
+    let html = String::from_utf8_lossy(&body);
+    assert!(html.contains("npPlay"), "music page needs the play control");
+    assert!(
+        html.contains("/api/reels/music/"),
+        "music page plays via the track API"
+    );
+    assert!(html.contains("coverSvg"), "music page renders thumbnails");
+    assert!(html.contains("all.zip"), "music page offers download-all");
+    // The phone page now links to the separate music page instead of embedding the player.
+    let (code, _, phone) =
+        fileserver::transport::http_request(addr, Method::GET, "/", vec![], vec![])
+            .await
+            .unwrap();
+    assert_eq!(code, 200);
+    let phone_html = String::from_utf8_lossy(&phone);
+    assert!(
+        phone_html.contains("href=\"/music\""),
+        "phone page must link to /music"
+    );
+    assert!(
+        !phone_html.contains("musicPlayer"),
+        "inline player code should be gone from the phone page"
+    );
+}
+
+#[tokio::test]
+async fn music_all_zip_bundles_every_catalogue_track() {
+    let stub = spawn_music_stub();
+    let s = start_server(&[]).await;
+    register(s.port, "zipu").await;
+    let (code, v) = post_json(
+        s.port,
+        "/api/admin/reels/config",
+        serde_json::json!({"allow_online_music": true, "music_sources": [format!("{stub}/cat.json")]}),
+    )
+    .await;
+    assert_eq!(code, 200, "{v}");
+
+    let addr: SocketAddr = format!("127.0.0.1:{}", s.port).parse().unwrap();
+    let (code, hdrs, body) = fileserver::transport::http_request(
+        addr,
+        Method::GET,
+        "/api/reels/music/all.zip?lang=bhojpuri",
+        vec![],
+        vec![],
+    )
+    .await
+    .unwrap();
+    assert_eq!(code, 200, "{hdrs:?}");
+    assert_eq!(
+        hdrs.get("content-type").and_then(|v| v.to_str().ok()),
+        Some("application/zip")
+    );
+    let disp = hdrs
+        .get("content-disposition")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(
+        disp.starts_with("attachment") && disp.contains("bhojpuri"),
+        "{disp}"
+    );
+    // The bundled tracks are included plus the stub (appended at the end of the catalogue).
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(body)).expect("valid zip");
+    let names: Vec<String> = (0..archive.len())
+        .map(|i| archive.by_index(i).unwrap().name().to_string())
+        .collect();
+    assert!(
+        names.iter().any(|n| n == "Stub Bhojpuri Song - Tester.mp3"),
+        "stub track should be in the zip: {names:?}"
+    );
+    assert!(
+        names
+            .iter()
+            .all(|n| n.to_ascii_lowercase().ends_with(".mp3")),
+        "all entries should be audio: {names:?}"
+    );
+    // Read the stub entry back: its content matches the stub payload.
+    let mut entry = archive.by_name("Stub Bhojpuri Song - Tester.mp3").unwrap();
+    let mut data = Vec::new();
+    std::io::Read::read_to_end(&mut entry, &mut data).unwrap();
+    assert_eq!(data.len(), 8000);
+    // The zip is a temp archive: nothing left behind in the audio dir.
+    let leftovers: Vec<_> = std::fs::read_dir(s.dest.join("reels").join("audio"))
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with(".zip-"))
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "zip temp file left behind: {leftovers:?}"
+    );
+}
+
+#[tokio::test]
 async fn reels_outside_30_day_window_are_not_served() {
     let mut s = start_server(&[]).await;
     register(s.port, "winu").await;
@@ -781,9 +888,11 @@ fn spawn_music_stub() -> String {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     std::thread::spawn(move || {
+        // 8000 bytes in 8 chunks (1 KB each, 5 ms apart) so the server relays them
+        // incrementally and a mid-stream client abort can be simulated.
         let mp3: std::sync::Arc<Vec<u8>> = std::sync::Arc::new(
             (0u32..8000)
-                .map(|i| (b'a' + (i % 26) as u8) as u8)
+                .map(|i| b'a' + (i % 26) as u8)
                 .collect(),
         );
         for stream in listener.incoming() {
@@ -800,7 +909,13 @@ fn spawn_music_stub() -> String {
                 }
                 let req = String::from_utf8_lossy(&head).to_string();
                 let path = req.split_whitespace().nth(1).unwrap_or("/");
-                let (ctype, body): (&str, Vec<u8>) = if path == "/cat.json" {
+                let range = req.lines().find_map(|l| {
+                    let l = l.trim();
+                    l.to_ascii_lowercase()
+                        .strip_prefix("range:")
+                        .map(|v| v.trim().to_string())
+                });
+                let (ctype, mut body): (&str, Vec<u8>) = if path == "/cat.json" {
                     let json = format!(
                         r#"{{"tracks":[{{"id":"stub-bhojpuri","title":"Stub Bhojpuri Song","artist":"Tester","license":"CC0","url":"http://{addr}/stub.mp3","duration":12,"lang":"bhojpuri","tags":["bhojpuri","happy"]}}]}}"#
                     );
@@ -810,12 +925,45 @@ fn spawn_music_stub() -> String {
                 } else {
                     ("text/plain", b"not found".to_vec())
                 };
+                let mut status = "200 OK";
+                let mut extra = String::new();
+                let ranged = range.is_some();
+                if path == "/stub.mp3" {
+                    if let Some(r) = range {
+                        if let Some(spec) = r.strip_prefix("bytes=") {
+                            if let Some((a, b)) = spec.split_once('-') {
+                                let start: usize = a.parse().unwrap_or(0);
+                                let end: usize =
+                                    b.parse().unwrap_or(body.len() - 1).min(body.len() - 1);
+                                if start <= end && start < body.len() {
+                                    extra = format!(
+                                        "content-range: bytes {start}-{end}/{}\r\n",
+                                        body.len()
+                                    );
+                                    status = "206 Partial Content";
+                                    body = body[start..=end].to_vec();
+                                }
+                            }
+                        }
+                    }
+                }
                 let resp = format!(
-                    "HTTP/1.1 200 OK\r\ncontent-type: {ctype}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    "HTTP/1.1 {status}\r\ncontent-type: {ctype}\r\ncontent-length: {}\r\n{extra}connection: close\r\n\r\n",
                     body.len()
                 );
                 let _ = sock.write_all(resp.as_bytes());
-                let _ = sock.write_all(&body);
+                if path == "/stub.mp3" && !ranged {
+                    // Slow trickle so the server's stream-through relay is observable.
+                    for chunk in body.chunks(1000) {
+                        if sock.write_all(chunk).is_err() {
+                            return;
+                        }
+                        let _ = sock.flush();
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                } else {
+                    let _ = sock.write_all(&body);
+                }
             });
         }
     });
@@ -860,6 +1008,19 @@ async fn music_track_streams_with_range_and_downloads_as_attachment() {
     assert!(
         sug.iter().all(|t| t["lang"] == "bhojpuri"),
         "lang filter must narrow to bhojpuri: {v}"
+    );
+    // `all` always carries the full catalogue (the music page lists every track).
+    let all = v["all"].as_array().unwrap();
+    assert!(
+        all.iter()
+            .any(|t| t["id"] == "stub-bhojpuri" && t["lang"] == "bhojpuri"),
+        "all must include the stub track: {v}"
+    );
+    assert!(
+        all.len() > sug.len(),
+        "full catalogue ({}) should exceed a single-language filter ({})",
+        all.len(),
+        sug.len()
     );
     // Filtering by another language yields nothing from the stub.
     let (code, v) = req(
@@ -917,6 +1078,10 @@ async fn music_track_streams_with_range_and_downloads_as_attachment() {
         disp.starts_with("attachment"),
         "content-disposition: {disp}"
     );
+    assert!(
+        disp.contains("Stub Bhojpuri Song - Tester.mp3"),
+        "download should use a friendly filename: {disp}"
+    );
     // Cached under <dest>/reels/audio/ (one download only).
     let audio_dir = s.dest.join("reels").join("audio");
     let cached: Vec<_> = std::fs::read_dir(&audio_dir)
@@ -933,6 +1098,64 @@ async fn music_track_streams_with_range_and_downloads_as_attachment() {
     // Unknown track → 404.
     let (code, _) = req(s.port, Method::GET, "/api/reels/music/nope", vec![], vec![]).await;
     assert_eq!(code, 404);
+}
+
+/// Client disconnects mid-download: the server keeps pulling upstream so the cache
+/// ends up complete, and until then nothing truncated is recorded in audio.json.
+#[tokio::test]
+async fn music_track_aborted_client_still_caches_complete_file() {
+    let stub = spawn_music_stub();
+    let s = start_server(&[]).await;
+    register(s.port, "musa").await;
+    let (code, v) = post_json(
+        s.port,
+        "/api/admin/reels/config",
+        serde_json::json!({"allow_online_music": true, "music_sources": [format!("{stub}/cat.json")]}),
+    )
+    .await;
+    assert_eq!(code, 200, "{v}");
+    let addr: SocketAddr = format!("127.0.0.1:{}", s.port).parse().unwrap();
+    // Read only the status line and a few bytes, then drop the connection.
+    {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut sock = tokio::net::TcpStream::connect(addr).await.unwrap();
+        sock.write_all(
+            b"GET /api/reels/music/stub-bhojpuri HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+        )
+        .await
+        .unwrap();
+        let mut buf = [0u8; 256];
+        let _ = sock.read(&mut buf).await;
+        drop(sock);
+    }
+    // Give the background relay time to finish the ~40 ms upstream trickle.
+    let audio_dir = s.dest.join("reels").join("audio");
+    let mut cached_file = None;
+    for _ in 0..50 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let files: Vec<_> = std::fs::read_dir(&audio_dir)
+            .map(|it| {
+                it.flatten()
+                    .filter(|e| e.file_name().to_string_lossy().ends_with("_stub.mp3"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Some(f) = files.first() {
+            cached_file = Some(f.path());
+            break;
+        }
+    }
+    let path = cached_file.expect("complete track should be cached despite client abort");
+    assert_eq!(
+        std::fs::read(&path).unwrap().len(),
+        8000,
+        "cached file must be the full track, not a truncated fragment"
+    );
+    let index = std::fs::read_to_string(audio_dir.join("audio.json")).unwrap_or_default();
+    assert!(
+        index.contains("stub.mp3"),
+        "audio.json should record the completed download: {index}"
+    );
 }
 
 #[tokio::test]

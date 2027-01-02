@@ -69,11 +69,15 @@ to install on the phone, nothing goes through the cloud.
   > Hindi, Bhojpuri and English — each with artist and license; the server
   > downloads a track once on first play/pick into `<dest>/reels/audio/`. Edit the
   > file or add your own catalogue URLs in desktop Settings → Reels & music.
-- **Music player** — the phone page's **Music** tab lists the suggested catalogue
-  tracks (filter by All / Hindi / Bhojpuri / English) and your uploaded audio:
-  play them in place with a mini player, download a track to the phone, or tap
-  **＋Reel** to make a track a reel's music. Catalogue tracks are downloaded on
-  the computer once and streamed to the phone.
+- **Music player** — a separate page at `/music` (the phone page's **Music** tab
+  links to it): every catalogue track with a generated thumbnail (filter by All /
+  Hindi / Bhojpuri / English) plus your uploaded audio. Play with play/pause,
+  previous/next, seek bar and background playback (Media Session); download any
+  track to the phone, **⬇ Download all as ZIP** for the whole catalogue (or the
+  current language), or tap **＋** to make a track a reel's music. Catalogue
+  tracks start playing immediately (the computer relays the upstream stream and
+  caches the complete file once in `<dest>/reels/audio/`); a dead link shows an
+  error instead of a silent player.
 - **Desktop app** — single-click shell for the computer: start/stop the server,
   pick the storage folder, QR code to open the phone page, import files by
   drag-drop, browse/duplicates/bin, certificate status and renewal.
