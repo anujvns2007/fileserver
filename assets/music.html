@@ -166,7 +166,7 @@
     color: var(--ink);
     font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
     -webkit-text-size-adjust: 100%;
-    padding: max(16px, env(safe-area-inset-top)) 16px max(120px, calc(env(safe-area-inset-bottom) + 96px));
+    padding: 0 16px max(120px, calc(env(safe-area-inset-bottom) + 96px));
     max-width: 640px;
     margin: 0 auto;
     overflow-x: hidden;
@@ -178,7 +178,7 @@
   [hidden] { display: none !important; }
   a { color: var(--accent); }
 
-  header.mphead { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 14px; }
+  header.mphead { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 14px 0; }
   header.mphead .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
   .brandmark { display: inline-flex; align-items: center; color: #fffdf8; background: linear-gradient(135deg, var(--accent), var(--accent-2)); border-radius: 8px; padding: 4px; width: 30px; height: 30px; flex: none; box-shadow: 0 2px 6px rgba(178,58,10,.28); }
   .brandmark svg { width: 100%; height: 100%; }
@@ -240,7 +240,19 @@
   .mperror a { color: inherit; font-weight: 750; }
   .toast { position: fixed; left: 50%; bottom: max(18px, env(safe-area-inset-bottom)); transform: translate(-50%, 20px); background: var(--toast-bg); color: var(--toast-ink); border-radius: 999px; padding: 10px 16px; font-size: 13px; font-weight: 650; box-shadow: var(--shadow-lg); opacity: 0; pointer-events: none; transition: opacity .18s ease, transform .18s ease; z-index: 9; max-width: calc(100vw - 32px); text-align: center; }
   .toast.show { opacity: 1; transform: translate(-50%, 0); }
-  .backlink { font-size: 13px; font-weight: 700; color: var(--accent); text-decoration: none; padding: 8px 10px; min-height: 38px; display: inline-flex; align-items: center; border: 1.5px solid var(--line); background: var(--card); border-radius: 999px; white-space: nowrap; }
+  /* ---------- top navigation (shared with the phone page) ---------- */
+  .topnav { position: sticky; top: 0; z-index: 30; display: flex; align-items: center; gap: 6px; margin: 0 -16px; padding: 8px 12px; padding-top: max(8px, env(safe-area-inset-top)); background: var(--card); border-bottom: 1.5px solid var(--line); box-shadow: 0 4px 14px rgba(20,27,45,.06); }
+  .tnav-tabs { flex: 1; min-width: 0; display: flex; align-items: center; gap: 2px; }
+  .tnav { flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 44px; padding: 0 12px; border: 0; border-radius: 11px; background: transparent; color: var(--muted); font-size: 13px; font-weight: 650; white-space: nowrap; text-decoration: none; }
+  .tnav:hover { color: var(--ink); background: var(--track); }
+  .tnav.on { background: var(--accent-soft); color: var(--accent); font-weight: 750; }
+  .tnav .ico { display: inline-grid; place-items: center; flex: none; }
+  .tnav .ico svg { width: 17px; height: 17px; }
+  @media (max-width: 480px) {
+    .topnav { gap: 4px; padding-left: 8px; padding-right: 8px; }
+    .tnav { padding: 0 9px; font-size: 12.5px; min-height: 42px; }
+    .tnav .ico { display: none; }
+  }
   .mpsorts { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
   .mpsorts .lbl { font-size: 11px; font-weight: 750; text-transform: uppercase; letter-spacing: .07em; color: var(--muted); margin-right: 2px; }
   .mpsorts button { border: 1.5px solid var(--line); background: var(--field); color: var(--muted); border-radius: 999px; padding: 5px 11px; font-size: 12px; font-weight: 650; min-height: 32px; }
@@ -272,9 +284,7 @@
     <span class="brandmark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V4"/><path d="M8 7.5 12 3.5l4 4"/><path d="M4.5 14v3.5A2.5 2.5 0 0 0 7 20h10a2.5 2.5 0 0 0 2.5-2.5V14"/><circle cx="18.5" cy="5" r="1.4" fill="currentColor" stroke="none"/></svg></span>
     <h1>Music</h1>
   </div>
-  <span style="display:flex;align-items:center;gap:8px">
-    <a class="backlink" href="/" aria-label="Back to Photo Sync">← Photos</a>
-    <span class="themeswitch-inner">
+  <span class="themeswitch-inner">
       <label for="themeSelect" style="font-weight:650">Theme</label>
       <select id="themeSelect" aria-label="Choose theme">
         <option value="indigo">Paper</option>
@@ -284,8 +294,14 @@
         <option value="sunset">Sunset</option>
       </select>
     </span>
-  </span>
 </header>
+
+<nav class="topnav" aria-label="Main">
+  <div class="tnav-tabs" aria-label="Sections">
+    <a class="tnav" href="/"><span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 16l-5-5-9 9"/></svg></span>Photos</a>
+    <a class="tnav on" href="/music" aria-current="page"><span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V6l10-2v12"/><circle cx="6" cy="18" r="3"/><circle cx="16" cy="16" r="3"/></svg></span>Music</a>
+  </div>
+</nav>
 
 <div id="loginNotice" class="mperror" hidden>Please <a href="/">log in</a> first — music needs an account on this computer.</div>
 
