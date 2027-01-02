@@ -2946,7 +2946,7 @@
     if (!box) return;
     const today = localDayStr(new Date());
     const todays = reelsCache.filter((r) => r.date === today);
-    if (!todays.length || filesTab === "reels") { box.hidden = true; box.innerHTML = ""; return; }
+    if (!todays.length || filesTab !== "files") { box.hidden = true; box.innerHTML = ""; return; }
     // Prefer the daily reel for the Today card; place/person rolling reels stay in Reels.
     const r = todays.find((x) => !x.place && !x.person) || todays[0];
     const extra = todays.length > 1 ? ` · ${todays.length} reels today` : "";
