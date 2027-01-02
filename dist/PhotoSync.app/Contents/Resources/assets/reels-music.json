@@ -1,50 +1,155 @@
 {
-  "note": "Bundled reels music catalogue. Replace each empty url with a verified CC0 / public-domain direct audio URL (mp3/m4a/wav/ogg), and update artist/license to match the chosen track. Entries with an empty url are skipped by the server, so nothing is ever downloaded until the owner fills them in.",
+  "note": "Bundled reels music catalogue (open-licensed tracks: public domain / CC0 / CC BY-SA). Tracks are downloaded server-side once when picked and cached in <dest>/reels/audio/. Edit this file or add your own catalogue URLs in desktop Settings -> Reels & music. Entries with an empty url are skipped.",
   "tracks": [
     {
-      "id": "sunny-steps",
-      "title": "Sunny Steps",
-      "artist": "Artist TBD",
-      "license": "CC0",
-      "url": "",
-      "duration": 45,
-      "tags": ["upbeat", "happy", "morning"]
+      "id": "hi-achyutam-keshavam",
+      "title": "Achyutam Keshavam",
+      "artist": "Sublime Bhajans Vol 1",
+      "license": "Public Domain Mark 1.0",
+      "url": "https://archive.org/download/hanuman-chalisa_202502/Achyutam%20Keshavam.mp3",
+      "duration": 267,
+      "lang": "hindi",
+      "tags": [
+        "hindi",
+        "devotional",
+        "calm",
+        "morning"
+      ]
     },
     {
-      "id": "slow-morning",
-      "title": "Slow Morning",
-      "artist": "Artist TBD",
-      "license": "CC0",
-      "url": "",
-      "duration": 60,
-      "tags": ["calm", "morning", "relaxed"]
+      "id": "hi-govind-bolo-hari",
+      "title": "Govind Bolo Hari",
+      "artist": "Sublime Bhajans Vol 1",
+      "license": "Public Domain Mark 1.0",
+      "url": "https://archive.org/download/hanuman-chalisa_202502/Govind%20Bolo%20Hari.mp3",
+      "duration": 301,
+      "lang": "hindi",
+      "tags": [
+        "hindi",
+        "devotional",
+        "upbeat",
+        "happy"
+      ]
     },
     {
-      "id": "playful-breeze",
-      "title": "Playful Breeze",
-      "artist": "Artist TBD",
-      "license": "CC0",
-      "url": "",
-      "duration": 50,
-      "tags": ["playful", "kids", "happy"]
+      "id": "hi-hare-krishna",
+      "title": "Hare Krishna Hare Rama",
+      "artist": "Sublime Bhajans Vol 1",
+      "license": "Public Domain Mark 1.0",
+      "url": "https://archive.org/download/hanuman-chalisa_202502/Hare%20Krishna%20Hare%20Rama.mp3",
+      "duration": 313,
+      "lang": "hindi",
+      "tags": [
+        "hindi",
+        "devotional",
+        "calm",
+        "evening"
+      ]
     },
     {
-      "id": "golden-memories",
-      "title": "Golden Memories",
-      "artist": "Artist TBD",
-      "license": "CC0",
-      "url": "",
-      "duration": 70,
-      "tags": ["nostalgic", "calm", "evening"]
+      "id": "hi-dil-ka-kya-kasoor",
+      "title": "Dil Jigar Nazar Kya Hai",
+      "artist": "The Bhramjaal",
+      "license": "Public Domain Mark 1.0",
+      "url": "https://archive.org/download/dil-ka-kya-kasoor/01.%20Dil%20jigar%20Nazar%20Kya%20Hai-Dil%20Ka%20Kya%20Kasoor.mp3",
+      "duration": 463,
+      "lang": "hindi",
+      "tags": [
+        "hindi",
+        "classic",
+        "nostalgic",
+        "evening"
+      ]
     },
     {
-      "id": "open-road",
-      "title": "Open Road",
-      "artist": "Artist TBD",
-      "license": "CC0",
-      "url": "",
-      "duration": 55,
-      "tags": ["travel", "upbeat", "adventure"]
+      "id": "bho-lok-geet",
+      "title": "Teri Kanak Di Rakhi (Bhojpuri Lok Geet)",
+      "artist": "Vikas Zutshi",
+      "license": "Public Domain",
+      "url": "https://archive.org/download/AamirAzeemKeSaathLokGeetKaMazalokGeetblogkya/TeriKanakDiRakhiMundiyaHunMainNahion-DoLachhian.mp3",
+      "duration": 293,
+      "lang": "bhojpuri",
+      "tags": [
+        "bhojpuri",
+        "folk",
+        "traditional",
+        "happy"
+      ]
+    },
+    {
+      "id": "bho-niraas-nahi-hone-dega",
+      "title": "Niraas Nahi Hone Dega",
+      "artist": "Balone21",
+      "license": "CC BY-SA 4.0",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/transcoded/5/5b/Niraas_Nahi_Hone_Dega_-_Purvanchali-Bhojpuri-Awadhi_Bhajan.ogg/Niraas_Nahi_Hone_Dega_-_Purvanchali-Bhojpuri-Awadhi_Bhajan.ogg.mp3",
+      "duration": 129,
+      "lang": "bhojpuri",
+      "tags": [
+        "bhojpuri",
+        "bhajan",
+        "folk",
+        "calm"
+      ]
+    },
+    {
+      "id": "bho-prabhu-yishu",
+      "title": "Prabhu Yishu Ji Khulal Darabar Bayan",
+      "artist": "Balone21",
+      "license": "CC BY-SA 4.0",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/transcoded/8/85/%E0%A4%AA%E0%A5%8D%E0%A4%B0%E0%A4%AD%E0%A5%81_%E0%A4%AF%E0%A4%BF%E0%A4%B6%E0%A5%81_%E0%A4%9C%E0%A5%80_%E0%A4%96%E0%A5%81%E0%A4%B2%E0%A4%B2_%E0%A4%A6%E0%A4%B0%E0%A4%AC%E0%A4%BE%E0%A4%B0_%E0%A4%AC%E0%A4%BE%E0%A4%AF%E0%A4%82_-_Puranchali-Bhojpuri-Awadhi_Folk_Bhajan.ogg/%E0%A4%AA%E0%A5%8D%E0%A4%B0%E0%A4%AD%E0%A5%81_%E0%A4%AF%E0%A4%BF%E0%A4%B6%E0%A5%81_%E0%A4%9C%E0%A5%80_%E0%A4%96%E0%A5%81%E0%A4%B2%E0%A4%B2_%E0%A4%A6%E0%A4%B0%E0%A4%AC%E0%A4%BE%E0%A4%B0_%E0%A4%AC%E0%A4%BE%E0%A4%AF%E0%A4%82_-_Puranchali-Bhojpuri-Awadhi_Folk_Bhajan.ogg.mp3",
+      "duration": 150,
+      "lang": "bhojpuri",
+      "tags": [
+        "bhojpuri",
+        "bhajan",
+        "folk",
+        "upbeat"
+      ]
+    },
+    {
+      "id": "en-down-home-shout",
+      "title": "A Down Home Shout",
+      "artist": "Herman Carle",
+      "license": "Public Domain",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/e/ef/%22A_Down_Home_Shout%22_%281907%29%2C_by_Herman_Carle.mp3",
+      "duration": 150,
+      "lang": "english",
+      "tags": [
+        "english",
+        "ragtime",
+        "vintage",
+        "happy"
+      ]
+    },
+    {
+      "id": "en-downhearted-blues",
+      "title": "Downhearted Blues",
+      "artist": "Clayton McMichen's Georgia Wildcats",
+      "license": "Public Domain Mark 1.0",
+      "url": "https://archive.org/download/ClaytonMcmichensGeorgiaWildcatsDownheartedBlues/ClaytonMcmichensGeorgiaWildcatsDownheartedBlues.mp3",
+      "duration": 181,
+      "lang": "english",
+      "tags": [
+        "english",
+        "blues",
+        "vintage",
+        "evening"
+      ]
+    },
+    {
+      "id": "en-doze-jazz-guys",
+      "title": "Doze Jazz Guys",
+      "artist": "Doze Jazz Guys",
+      "license": "CC0 1.0",
+      "url": "https://archive.org/download/DozeJazzGuys_350/07.DozeJazzGuys.mp3",
+      "duration": 133,
+      "lang": "english",
+      "tags": [
+        "english",
+        "jazz",
+        "upbeat",
+        "evening"
+      ]
     }
   ]
 }
