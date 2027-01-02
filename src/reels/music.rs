@@ -22,6 +22,8 @@ const AUDIO_MAX_BYTES: u64 = 15 * 1024 * 1024;
 const AUDIO_EXTS: [&str; 6] = ["mp3", "m4a", "wav", "ogg", "flac", "aac"];
 const DOWNLOAD_EXTS: [&str; 4] = ["mp3", "m4a", "wav", "ogg"];
 const AUDIO_JSON: &str = "audio.json";
+/// Wikimedia uploads reject requests with an empty User-Agent.
+const HTTP_UA: &str = "PhotoSync/0.1 (https://github.com/anujvns2007/fileserver)";
 
 /// Serialises `audio.json` read-modify-writes within the process.
 static AUDIO_JSON_LOCK: Mutex<()> = Mutex::new(());
@@ -69,6 +71,9 @@ pub struct Track {
     pub duration: Option<f32>,
     #[serde(default)]
     pub tags: Vec<String>,
+    /// `hindi`, `bhojpuri`, `english` (or empty) for the music player's language filter.
+    #[serde(default)]
+    pub lang: String,
     #[serde(default)]
     pub source: String,
 }
@@ -197,27 +202,48 @@ pub fn load_catalogue(assets_dir: &Path, reels_dir: &Path, cfg: &ReelsConfig) ->
 }
 
 pub fn suggest(tracks: &[Track], mood: Option<&str>, today: &str) -> Vec<Track> {
+    suggest_with(tracks, mood, None, today)
+}
+
+/// Like [`suggest`], with an optional language filter (`hindi`/`bhojpuri`/
+/// `english`; `None` or empty = all). Mood and language are ANDed when both
+/// are given; an unknown value falls back to the unfiltered list.
+pub fn suggest_with(
+    tracks: &[Track],
+    mood: Option<&str>,
+    lang: Option<&str>,
+    today: &str,
+) -> Vec<Track> {
     if tracks.is_empty() {
         return Vec::new();
     }
     let mood = mood
         .map(|m| m.trim().to_lowercase())
         .filter(|m| !m.is_empty());
-    let mut list: Vec<Track> = match mood {
-        Some(m) => {
-            let filtered: Vec<Track> = tracks
-                .iter()
-                .filter(|t| t.tags.iter().any(|tag| tag.trim().eq_ignore_ascii_case(&m)))
-                .cloned()
-                .collect();
-            if filtered.is_empty() {
-                tracks.to_vec()
-            } else {
-                filtered
-            }
+    let lang = lang
+        .map(|l| l.trim().to_lowercase())
+        .filter(|l| !l.is_empty());
+    let mut list: Vec<Track> = tracks.to_vec();
+    if let Some(l) = &lang {
+        let filtered: Vec<Track> = list
+            .iter()
+            .filter(|t| t.lang.trim().eq_ignore_ascii_case(l))
+            .cloned()
+            .collect();
+        if !filtered.is_empty() {
+            list = filtered;
         }
-        None => tracks.to_vec(),
-    };
+    }
+    if let Some(m) = &mood {
+        let filtered: Vec<Track> = list
+            .iter()
+            .filter(|t| t.tags.iter().any(|tag| tag.trim().eq_ignore_ascii_case(m)))
+            .cloned()
+            .collect();
+        if !filtered.is_empty() {
+            list = filtered;
+        }
+    }
     let digest = Sha256::digest(today.as_bytes());
     let h = u64::from_be_bytes(digest[..8].try_into().unwrap_or_default());
     let rot = (h % list.len() as u64) as usize;
@@ -337,6 +363,7 @@ pub fn ensure_downloaded(track: &Track, audio_dir: &Path) -> Result<(String, Str
 
     let client = reqwest::blocking::Client::builder()
         .timeout(AUDIO_TIMEOUT)
+        .user_agent(HTTP_UA)
         .build()
         .map_err(|e| format!("client: {e}"))?;
     let resp = client
@@ -484,6 +511,7 @@ mod tests {
             url: url.into(),
             duration: Some(42.0),
             tags: tags.iter().map(|s| s.to_string()).collect(),
+            lang: String::new(),
             source: String::new(),
         }
     }
@@ -555,18 +583,31 @@ mod tests {
     }
 
     #[test]
-    fn shipped_bundled_asset_parses_and_has_no_live_urls() {
+    fn shipped_bundled_asset_ships_open_tracks_for_three_languages() {
         let assets = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets");
         let td = tempfile::tempdir().unwrap();
         let got = load_catalogue(&assets, &td.path().join("reels"), &ReelsConfig::default());
         assert!(
-            got.is_empty(),
-            "shipped catalogue must only hold placeholder entries"
+            !got.is_empty(),
+            "shipped catalogue should suggest tracks out of the box"
         );
+        for lang in ["hindi", "bhojpuri", "english"] {
+            assert!(
+                got.iter().any(|t| t.lang == lang),
+                "catalogue should include at least one {lang} track"
+            );
+        }
+        for t in &got {
+            assert!(
+                t.url.starts_with("https://") || t.url.starts_with("http://"),
+                "{} has a non-http url",
+                t.id
+            );
+            assert!(!t.license.trim().is_empty(), "{} has no license", t.id);
+            assert!(!t.artist.trim().is_empty(), "{} has no artist", t.id);
+        }
         let raw = std::fs::read_to_string(assets.join("reels-music.json")).unwrap();
         let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
-        let n = v["tracks"].as_array().unwrap().len();
-        assert!((3..=5).contains(&n));
         assert!(v["note"].as_str().unwrap().contains("url"));
     }
 
@@ -809,6 +850,57 @@ mod tests {
         // empty catalogue
         assert!(suggest(&[], Some("calm"), "2026-12-31").is_empty());
         assert!(suggest(&[], None, "2026-12-31").is_empty());
+    }
+
+    #[test]
+    fn suggest_with_filters_by_language_and_combines_with_mood() {
+        let mut a = track("h1", "http://x/h1.mp3", &["calm", "devotional"]);
+        a.lang = "hindi".into();
+        let mut b = track("b1", "http://x/b1.mp3", &["upbeat", "folk"]);
+        b.lang = "bhojpuri".into();
+        let mut c = track("e1", "http://x/e1.mp3", &["calm", "jazz"]);
+        c.lang = "english".into();
+        let tracks = vec![a, b, c];
+        let ids = |v: Vec<Track>| v.iter().map(|t| t.id.clone()).collect::<Vec<_>>();
+        assert_eq!(
+            ids(suggest_with(&tracks, None, Some("hindi"), "2026-12-31")),
+            vec!["h1"]
+        );
+        assert_eq!(
+            ids(suggest_with(&tracks, None, Some("Bhojpuri"), "2026-12-31")),
+            vec!["b1"]
+        );
+        assert_eq!(
+            suggest_with(&tracks, None, Some("hindi"), "2026-12-31").len(),
+            1
+        );
+        // language + mood: both applied; a mood with no match falls back to the
+        // language-filtered list (same fallback as an unknown mood alone).
+        assert_eq!(
+            ids(suggest_with(
+                &tracks,
+                Some("calm"),
+                Some("hindi"),
+                "2026-12-31"
+            )),
+            vec!["h1"]
+        );
+        assert_eq!(
+            ids(suggest_with(
+                &tracks,
+                Some("upbeat"),
+                Some("hindi"),
+                "2026-12-31"
+            )),
+            vec!["h1"]
+        );
+        // unknown language falls back to the full list
+        assert_eq!(
+            suggest_with(&tracks, None, Some("klingon"), "2026-12-31").len(),
+            3
+        );
+        assert_eq!(suggest_with(&tracks, None, Some(""), "2026-12-31").len(), 3);
+        assert_eq!(suggest_with(&tracks, None, None, "2026-12-31").len(), 3);
     }
 
     // --- available_audio ----------------------------------------------------

@@ -772,3 +772,188 @@ async fn no_reels_flag_disables_endpoints() {
     let (code, v) = post_json(s.port, "/api/reels/generate", serde_json::json!({})).await;
     assert_eq!(code, 503, "{v}");
 }
+
+/// Minimal loopback HTTP stub serving a catalogue and a fake MP3 (for the
+/// online-music download path). Returns the base URL; the stub stops when the
+/// test process exits.
+fn spawn_music_stub() -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let mp3: std::sync::Arc<Vec<u8>> = std::sync::Arc::new(
+            (0u32..8000)
+                .map(|i| (b'a' + (i % 26) as u8) as u8)
+                .collect(),
+        );
+        for stream in listener.incoming() {
+            let Ok(mut sock) = stream else { break };
+            let mp3 = std::sync::Arc::clone(&mp3);
+            std::thread::spawn(move || {
+                let mut head = Vec::new();
+                let mut buf = [0u8; 4096];
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match sock.read(&mut buf) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => head.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let req = String::from_utf8_lossy(&head).to_string();
+                let path = req.split_whitespace().nth(1).unwrap_or("/");
+                let (ctype, body): (&str, Vec<u8>) = if path == "/cat.json" {
+                    let json = format!(
+                        r#"{{"tracks":[{{"id":"stub-bhojpuri","title":"Stub Bhojpuri Song","artist":"Tester","license":"CC0","url":"http://{addr}/stub.mp3","duration":12,"lang":"bhojpuri","tags":["bhojpuri","happy"]}}]}}"#
+                    );
+                    ("application/json", json.into_bytes())
+                } else if path == "/stub.mp3" {
+                    ("audio/mpeg", (*mp3).clone())
+                } else {
+                    ("text/plain", b"not found".to_vec())
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: {ctype}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes());
+                let _ = sock.write_all(&body);
+            });
+        }
+    });
+    format!("http://{addr}")
+}
+
+#[tokio::test]
+async fn music_track_streams_with_range_and_downloads_as_attachment() {
+    let stub = spawn_music_stub();
+    let s = start_server(&[]).await;
+    register(s.port, "musu").await;
+    // Allow the stub as the owner catalogue (loopback config, partial update).
+    let (code, v) = post_json(
+        s.port,
+        "/api/admin/reels/config",
+        serde_json::json!({"allow_online_music": true, "music_sources": [format!("{stub}/cat.json")]}),
+    )
+    .await;
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(
+        v["config"]["music_sources"][0],
+        format!("{stub}/cat.json"),
+        "{v}"
+    );
+
+    // The music list now shows the stub catalogue track with its language.
+    let (code, v) = req(
+        s.port,
+        Method::GET,
+        "/api/reels/music?lang=bhojpuri",
+        vec![],
+        vec![],
+    )
+    .await;
+    assert_eq!(code, 200, "{v}");
+    let sug = v["suggested"].as_array().unwrap();
+    assert!(
+        sug.iter()
+            .any(|t| t["id"] == "stub-bhojpuri" && t["lang"] == "bhojpuri"),
+        "{v}"
+    );
+    assert!(
+        sug.iter().all(|t| t["lang"] == "bhojpuri"),
+        "lang filter must narrow to bhojpuri: {v}"
+    );
+    // Filtering by another language yields nothing from the stub.
+    let (code, v) = req(
+        s.port,
+        Method::GET,
+        "/api/reels/music?lang=hindi",
+        vec![],
+        vec![],
+    )
+    .await;
+    assert_eq!(code, 200, "{v}");
+    assert!(
+        v["suggested"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| t["id"] != "stub-bhojpuri"),
+        "{v}"
+    );
+
+    // Stream with Range: the server downloads the track once, then serves 206.
+    let addr: SocketAddr = format!("127.0.0.1:{}", s.port).parse().unwrap();
+    let (code, hdrs, body) = fileserver::transport::http_request(
+        addr,
+        Method::GET,
+        "/api/reels/music/stub-bhojpuri",
+        vec![("range", "bytes=4-9".to_string())],
+        vec![],
+    )
+    .await
+    .unwrap();
+    assert_eq!(code, 206, "{hdrs:?}");
+    assert_eq!(body, b"efghij");
+    assert_eq!(
+        hdrs.get("content-type").unwrap().to_str().unwrap(),
+        "audio/mpeg"
+    );
+    // Download as attachment (the Music player's download button).
+    let (code, hdrs, body) = fileserver::transport::http_request(
+        addr,
+        Method::GET,
+        "/api/reels/music/stub-bhojpuri?download=1",
+        vec![],
+        vec![],
+    )
+    .await
+    .unwrap();
+    assert_eq!(code, 200);
+    assert_eq!(body.len(), 8000);
+    let disp = hdrs
+        .get("content-disposition")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(
+        disp.starts_with("attachment"),
+        "content-disposition: {disp}"
+    );
+    // Cached under <dest>/reels/audio/ (one download only).
+    let audio_dir = s.dest.join("reels").join("audio");
+    let cached: Vec<_> = std::fs::read_dir(&audio_dir)
+        .unwrap()
+        .flatten()
+        .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+        .collect();
+    assert!(
+        cached
+            .iter()
+            .any(|e| e.file_name().to_string_lossy().ends_with("_stub.mp3")),
+        "{cached:?}"
+    );
+    // Unknown track → 404.
+    let (code, _) = req(s.port, Method::GET, "/api/reels/music/nope", vec![], vec![]).await;
+    assert_eq!(code, 404);
+}
+
+#[tokio::test]
+async fn music_track_refused_when_online_music_disabled() {
+    let s = start_server(&[]).await;
+    register(s.port, "musd").await;
+    let (code, v) = post_json(
+        s.port,
+        "/api/admin/reels/config",
+        serde_json::json!({"allow_online_music": false}),
+    )
+    .await;
+    assert_eq!(code, 200, "{v}");
+    let (code, v) = req(
+        s.port,
+        Method::GET,
+        "/api/reels/music/hi-hare-krishna",
+        vec![],
+        vec![],
+    )
+    .await;
+    assert_eq!(code, 400, "{v}");
+    assert_eq!(v["error"], "online music disabled");
+}

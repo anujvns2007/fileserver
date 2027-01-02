@@ -384,6 +384,7 @@ pub fn router(state: AppState) -> Router {
                 .push(Router::with_path("api/reels").get(reels_list_handler))
                 .push(Router::with_path("api/reels/generate").post(reels_generate_handler))
                 .push(Router::with_path("api/reels/music").get(reels_music_handler))
+                .push(Router::with_path("api/reels/music/{id}").get(reels_music_track_handler))
                 .push(Router::with_path("api/reels/status").get(reels_status_handler))
                 .push(Router::with_path("api/reels/{id}").get(reels_detail_handler))
                 .push(Router::with_path("api/reels/{id}/save").post(reels_save_handler))
@@ -4060,6 +4061,7 @@ async fn reels_music_handler(req: &mut Request, depot: &mut Depot, res: &mut Res
         .map(urllib::parse_query)
         .unwrap_or_default();
     let mood = q.get("mood").cloned().unwrap_or_default();
+    let lang = q.get("lang").cloned().unwrap_or_default();
     let raw_dev = requested_device(req);
     let device = if raw_dev.is_empty() {
         None
@@ -4094,12 +4096,13 @@ async fn reels_music_handler(req: &mut Request, depot: &mut Depot, res: &mut Res
         .unwrap_or_default();
         let today = crate::reels::today_local(cfg.tz_offset_hours);
         let mood_opt = (!mood.trim().is_empty()).then_some(mood.as_str());
-        crate::reels::music::suggest(&tracks, mood_opt, &today)
+        let lang_opt = (!lang.trim().is_empty()).then_some(lang.as_str());
+        crate::reels::music::suggest_with(&tracks, mood_opt, lang_opt, &today)
             .into_iter()
             .map(|t| {
                 json!({
                     "id": t.id, "title": t.title, "artist": t.artist, "license": t.license,
-                    "url": t.url, "duration": t.duration, "tags": t.tags,
+                    "url": t.url, "duration": t.duration, "tags": t.tags, "lang": t.lang,
                 })
             })
             .collect()
@@ -4111,6 +4114,115 @@ async fn reels_music_handler(req: &mut Request, depot: &mut Depot, res: &mut Res
         StatusCode::OK,
         json!({"ok": true, "uploaded": uploaded, "suggested": suggested}),
     )
+}
+
+/// GET /api/reels/music/{track_id}?download=1 — the Music player's playable URL
+/// for a catalogue track: the server downloads it once into `<reels>/audio/`
+/// (SHA-256 named, ≤ 15 MB) and streams it with Range/206 support.
+#[handler]
+async fn reels_music_track_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let st = state(depot);
+    let Some(engine) = reels_engine(st) else {
+        return reels_disabled(res);
+    };
+    if auth_slug(req, depot).is_none() && !is_loopback(req) {
+        return auth_err(res, (StatusCode::UNAUTHORIZED, "login required"));
+    }
+    let track_id = req.param::<String>("id").unwrap_or_default();
+    let cfg = engine.config();
+    if !cfg.allow_online_music {
+        return json_resp(
+            res,
+            StatusCode::BAD_REQUEST,
+            json!({"ok": false, "error": "online music disabled"}),
+        );
+    }
+    let assets = assets_dir_of(st, engine);
+    let reels_dir = engine.reels_dir().to_path_buf();
+    let cfg2 = cfg.clone();
+    let tracks = match tokio::task::spawn_blocking(move || {
+        crate::reels::music::load_catalogue(&assets, &reels_dir, &cfg2)
+    })
+    .await
+    {
+        Ok(t) => t,
+        Err(e) => {
+            return json_resp(
+                res,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({"ok": false, "error": e.to_string()}),
+            )
+        }
+    };
+    let Some(track) = tracks.into_iter().find(|t| t.id == track_id) else {
+        return json_resp(
+            res,
+            StatusCode::NOT_FOUND,
+            json!({"ok": false, "error": "unknown track"}),
+        );
+    };
+    let audio_dir = engine.reels_dir().join("audio");
+    let track_for_dl = track.clone();
+    let (_sha, sha_file) = match tokio::task::spawn_blocking(move || {
+        crate::reels::music::ensure_downloaded(&track_for_dl, &audio_dir)
+    })
+    .await
+    {
+        Ok(Ok(x)) => x,
+        Ok(Err(e)) => {
+            return json_resp(
+                res,
+                StatusCode::BAD_REQUEST,
+                json!({"ok": false, "error": e}),
+            )
+        }
+        Err(e) => {
+            return json_resp(
+                res,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({"ok": false, "error": e.to_string()}),
+            )
+        }
+    };
+    let path = engine.reels_dir().join("audio").join(&sha_file);
+    let mime = mime_for_name(&sha_file);
+    let download = req
+        .uri()
+        .query()
+        .map(|q| q.split('&').any(|kv| kv == "download=1"))
+        .unwrap_or(false);
+    let ok = if download {
+        let mut nf = match salvo::fs::NamedFile::builder(&path).build().await {
+            Ok(n) => n,
+            Err(_) => {
+                return json_resp(
+                    res,
+                    StatusCode::NOT_FOUND,
+                    json!({"ok": false, "error": "not found"}),
+                )
+            }
+        };
+        if let Ok(ct) = mime.parse::<salvo::http::mime::Mime>() {
+            nf.set_content_type(ct);
+        }
+        if let Ok(d) = HeaderValue::from_str(&format!(
+            "attachment; filename=\"{}\"",
+            sha_file.replace('"', "_")
+        )) {
+            nf.set_content_disposition(d);
+        }
+        nf.send(req.headers(), res).await;
+        true
+    } else {
+        serve_media_file(req, res, &path, mime).await
+    };
+    if !ok {
+        json_resp(
+            res,
+            StatusCode::NOT_FOUND,
+            json!({"ok": false, "error": "not found"}),
+        );
+    }
 }
 
 #[handler]
