@@ -207,6 +207,20 @@ async fn main() -> anyhow::Result<()> {
         search: search.clone(),
         reels: reels.clone(),
     };
+    // Drop thumbnail caches whose file is no longer in the library (deleted while
+    // the server was down, or an old hash from a file replaced in place).
+    {
+        use std::collections::HashSet;
+        let live: HashSet<String> = store
+            .devices_snapshot()
+            .into_iter()
+            .flat_map(|rec| store.list(&rec.slug).into_iter().map(|e| e.hash))
+            .collect();
+        let n = fileserver::thumbs::sweep_orphans(store.dest(), &live);
+        if n > 0 {
+            tracing::info!("thumbs: swept {n} orphan cache file(s)");
+        }
+    }
     let app = router(state);
 
     // Bin retention: purge expired bin items periodically (30-day retention).
@@ -219,6 +233,9 @@ async fn main() -> anyhow::Result<()> {
                 tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
                 let hashes = purge_store.purge_expired();
                 if !hashes.is_empty() {
+                    for h in &hashes {
+                        fileserver::thumbs::remove_for_hash(purge_store.dest(), h);
+                    }
                     if let Some(e) = &purge_search {
                         e.forget_hashes(&hashes);
                     }
