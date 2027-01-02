@@ -473,6 +473,8 @@
           <select id="fileSort" aria-label="Sort files">
             <option value="newest">Newest</option>
             <option value="oldest">Oldest</option>
+            <option value="taken">Newest taken</option>
+            <option value="taken_old">Oldest taken</option>
             <option value="name">Name A–Z</option>
             <option value="largest">Largest</option>
           </select>
@@ -847,6 +849,13 @@
   function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
   function isImg(name) { return /\.(jpe?g|png|gif|webp|heic|bmp|tiff?)$/i.test(name); }
   function isVid(name) { return /\.(mp4|mov|m4v|mkv|webm|avi|3gp)$/i.test(name); }
+  function hasThumb(name) { return isImg(name) || /\.(mp4|mov|m4v|mkv|webm)$/i.test(name); }
+  function thumbHtml(f) {
+    if (!hasThumb(f.name || "")) return isVid(f.name || "") ? "▶" : "▤";
+    const url = `${state.localUrl}/api/thumb/${encodeURIComponent(f.stored_as)}?device=${encodeURIComponent(f.device)}&w=160`;
+    const fb = isVid(f.name || "") ? "▶" : "▤";
+    return `<img src="${url}" alt="" loading="lazy" onerror="this.replaceWith(document.createTextNode('${fb}'))">`;
+  }
 
   let pending = false;
   let startError = "";
@@ -918,7 +927,7 @@
     body._sig = "";
     body.innerHTML = rows.map((r) => {
       const k = fileKeyOf(r);
-      const thumb = isImg(r.name) ? `<img src="${state.localUrl}/api/thumb/${encodeURIComponent(r.stored_as)}?device=${encodeURIComponent(r.device)}&w=160" alt="" loading="lazy">` : (isVid(r.name) ? "▶" : "▤");
+      const thumb = thumbHtml(r);
       const badges = (r.badges || []).map((b) => `<span class="badge">${esc(b)}</span>`).join("");
       const ts = r.chunk_ts ? `<span class="meta"> · spoken ${fmtClock(r.chunk_ts[0])}–${fmtClock(r.chunk_ts[1])}</span>` : "";
       return `<tr style="cursor:pointer" data-open="${esc(k)}"><td></td><td><div class="thumb">${thumb}</div></td><td><div class="nm">${esc(r.name)}${badges}</div><div class="snippet">${esc(r.snippet || "")}${ts}</div></td><td><span class="pill">${esc(r.device)}</span></td><td>${fmtSize(r.size)}</td><td class="meta">${esc(r.received || "")}</td><td>${r.hash ? `<button class="btn sm" data-forget="${esc(r.hash)}" title="Remove this file from the search index">Forget</button>` : ``}</td></tr>`;
@@ -990,7 +999,8 @@
     let rows = kindFiles.filter(userMatch).filter(placeMatch)
       .filter((f) => !q || f.name.toLowerCase().includes(q) || (f.device || "").toLowerCase().includes(q));
     const key = (f) => f.received || "";
-    rows.sort((a, b) => sort === "name" ? a.name.localeCompare(b.name) : sort === "largest" ? (b.size || 0) - (a.size || 0) : sort === "oldest" ? key(a).localeCompare(key(b)) : key(b).localeCompare(key(a)));
+    const tk = (f) => f.taken_at || f.received || "";
+    rows.sort((a, b) => sort === "name" ? a.name.localeCompare(b.name) : sort === "largest" ? (b.size || 0) - (a.size || 0) : sort === "oldest" ? key(a).localeCompare(key(b)) : sort === "taken" ? tk(b).localeCompare(tk(a)) : sort === "taken_old" ? tk(a).localeCompare(tk(b)) : key(b).localeCompare(key(a)));
     // Drop selections that no longer exist in the current list.
     const visibleKeys = new Set(rows.map(fileKeyOf));
     for (const k of [...fileSel]) if (!visibleKeys.has(k)) fileSel.delete(k);
@@ -1000,7 +1010,7 @@
       $("filesBody").innerHTML = rows.map((f) => {
         const k = fileKeyOf(f);
         const checked = fileSel.has(k) ? " checked" : "";
-        const thumb = isImg(f.name) ? `<img src="${state.localUrl}/api/thumb/${encodeURIComponent(f.stored_as)}?device=${encodeURIComponent(f.device)}&w=160" alt="" loading="lazy">` : (isVid(f.name) ? "▶" : "▤");
+        const thumb = thumbHtml(f);
         return `<tr style="cursor:pointer" data-open="${esc(k)}"><td><input type="checkbox" class="rowsel" data-sel="${esc(k)}"${checked} aria-label="Select ${esc(f.name)}"></td><td><div class="thumb">${thumb}</div></td><td><div class="nm">${esc(f.name)}</div><div class="meta">${esc(f.category || "")}</div></td><td><span class="pill">${esc(f.device)}</span></td><td>${fmtSize(f.size)}</td><td class="meta">${esc(f.received || "")}</td><td><button class="btn sm danger" aria-label="Move ${esc(f.name)} to Bin" data-del="${esc(f.stored_as)}" data-dev="${esc(f.device)}">Delete</button></td></tr>`;
       }).join("");
     }
@@ -1095,7 +1105,7 @@
     if (!state.dupes.length) { box.innerHTML = `<div class="empty">No duplicates found yet. When the same photo is uploaded from another device or account, it will show up here.</div>`; return; }
     box.innerHTML = state.dupes.map((g, gi) => {
       const f = g.first || {};
-      const thumb = isImg(f.name || "") ? `<img src="${state.localUrl}/api/thumb/${encodeURIComponent(f.stored_as)}?device=${encodeURIComponent(f.device)}&w=160" alt="" loading="lazy">` : (isVid(f.name || "") ? "▶" : "▤");
+      const thumb = thumbHtml(f);
       return `
       <div class="group">
         <div class="ghead">
