@@ -15,7 +15,7 @@ use super::ReelsConfig;
 use crate::store::{sha256_hex, Store};
 
 const CATALOGUE_TIMEOUT: Duration = Duration::from_secs(5);
-const CATALOGUE_MAX_BYTES: u64 = 256 * 1024;
+const CATALOGUE_MAX_BYTES: u64 = 8 * 1024 * 1024;
 const CACHE_TTL_SECS: u64 = 24 * 3600;
 const AUDIO_TIMEOUT: Duration = Duration::from_secs(60);
 const AUDIO_MAX_BYTES: u64 = 15 * 1024 * 1024;
@@ -32,6 +32,8 @@ static AUDIO_JSON_LOCK: Mutex<()> = Mutex::new(());
 struct CatalogueFile {
     #[serde(default)]
     tracks: Vec<Track>,
+    #[serde(default)]
+    updated_at: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -85,6 +87,9 @@ pub struct Track {
     /// Original archive.org item page (attribution).
     #[serde(default)]
     pub source_page: String,
+    /// Baseline popularity from the catalogue (archive.org download stats).
+    #[serde(default)]
+    pub popularity: i64,
 }
 
 #[derive(Clone, Debug)]
@@ -112,15 +117,46 @@ fn usable_tracks(tracks: Vec<Track>, source: &str) -> Vec<Track> {
         .collect()
 }
 
-fn read_catalogue_file(path: &Path, source: &str) -> Vec<Track> {
+/// Parsed bundled catalogue cached by file path + mtime so the 7.5k-track JSON
+/// is not re-read and re-parsed on every API request. A refreshed file (newer
+/// mtime) is picked up on the next call; `updated_at` is parsed too.
+type BundledCacheEntry = (
+    std::path::PathBuf,
+    std::time::SystemTime,
+    Vec<Track>,
+    Option<String>,
+);
+static BUNDLED_CACHE: Mutex<Option<BundledCacheEntry>> = Mutex::new(None);
+
+fn read_catalogue_file_cached(path: &Path) -> (Vec<Track>, Option<String>) {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return (Vec::new(), None);
+    };
+    let Ok(mtime) = meta.modified() else {
+        return (Vec::new(), None);
+    };
+    {
+        let guard = BUNDLED_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((p, t, tracks, updated)) = guard.as_ref() {
+            if p == path && *t == mtime {
+                return (tracks.clone(), updated.clone());
+            }
+        }
+    }
     let Ok(text) = std::fs::read_to_string(path) else {
-        return Vec::new();
+        return (Vec::new(), None);
     };
     match serde_json::from_str::<CatalogueFile>(&text) {
-        Ok(f) => usable_tracks(f.tracks, source),
+        Ok(f) => {
+            let updated = (!f.updated_at.trim().is_empty()).then_some(f.updated_at.clone());
+            let tracks = usable_tracks(f.tracks, "bundled");
+            let mut guard = BUNDLED_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+            *guard = Some((path.to_path_buf(), mtime, tracks.clone(), updated.clone()));
+            (tracks, updated)
+        }
         Err(e) => {
             eprintln!("reels: ignoring invalid catalogue {}: {e}", path.display());
-            Vec::new()
+            (Vec::new(), None)
         }
     }
 }
@@ -170,7 +206,7 @@ fn write_cache(path: &Path, tracks: &[Track]) {
 }
 
 pub fn load_catalogue(assets_dir: &Path, reels_dir: &Path, cfg: &ReelsConfig) -> Vec<Track> {
-    let mut out = read_catalogue_file(&assets_dir.join("reels-music.json"), "bundled");
+    let mut out = read_catalogue_file_cached(&assets_dir.join("reels-music.json")).0;
     if !cfg.allow_online_music || cfg.music_sources.is_empty() {
         return out;
     }
@@ -287,6 +323,238 @@ pub fn filter_tracks(tracks: &[Track], q: Option<&str>, lang: Option<&str>) -> V
         })
         .cloned()
         .collect()
+}
+
+/// Sort order for the music list: catalogue order (`newest`/default), or by
+/// popularity (baseline archive.org stats + this account's plays) or title.
+pub fn sort_tracks(
+    tracks: &mut [Track],
+    sort: Option<&str>,
+    plays: &std::collections::HashMap<String, i64>,
+) {
+    let key = sort.map(|s| s.trim().to_lowercase()).unwrap_or_default();
+    match key.as_str() {
+        "popular" | "top" => tracks.sort_by(|a, b| {
+            let pa = a.popularity + plays.get(&a.id).copied().unwrap_or(0) * 1000;
+            let pb = b.popularity + plays.get(&b.id).copied().unwrap_or(0) * 1000;
+            pb.cmp(&pa).then_with(|| a.title.cmp(&b.title))
+        }),
+        "title" | "az" => tracks.sort_by(|a, b| {
+            a.title
+                .to_lowercase()
+                .cmp(&b.title.to_lowercase())
+                .then_with(|| a.artist.cmp(&b.artist))
+        }),
+        _ => {}
+    }
+}
+
+/// Curated, always-playable playlists derived from the catalogue tags: popular
+/// Hindi film hits, romantic, party, Bhojpuri hits and English classics.
+pub fn curated_playlists(
+    tracks: &[Track],
+    plays: &std::collections::HashMap<String, i64>,
+) -> Vec<(&'static str, &'static str, Vec<Track>)> {
+    let pick = |lang: &str, tag: &str, n: usize| -> Vec<Track> {
+        let mut v: Vec<Track> = tracks
+            .iter()
+            .filter(|t| {
+                (lang.is_empty() || t.lang.eq_ignore_ascii_case(lang))
+                    && (tag.is_empty() || t.tags.iter().any(|x| x.eq_ignore_ascii_case(tag)))
+            })
+            .cloned()
+            .collect();
+        sort_tracks(&mut v, Some("popular"), plays);
+        v.truncate(n);
+        v
+    };
+    // Top Hits mixes the three languages round-robin (each popularity-sorted),
+    // since archive.org download stats are per collection and one collection
+    // would otherwise dominate the top of the list.
+    let mut mixed: Vec<Track> = Vec::new();
+    let langs = ["hindi", "english", "bhojpuri"];
+    let per_lang: Vec<Vec<Track>> = langs.iter().map(|l| pick(l, "", 50)).collect();
+    let max_len = per_lang.iter().map(|v| v.len()).max().unwrap_or(0);
+    for i in 0..max_len {
+        for v in &per_lang {
+            if let Some(t) = v.get(i) {
+                mixed.push(t.clone());
+                if mixed.len() >= 60 {
+                    break;
+                }
+            }
+        }
+        if mixed.len() >= 60 {
+            break;
+        }
+    }
+    vec![
+        ("top-hits", "Top Hits", mixed),
+        ("hindi-hits", "Bollywood Hits", pick("hindi", "", 50)),
+        ("romantic", "Romantic", pick("", "romantic", 40)),
+        ("party", "Party Mix", pick("", "party", 40)),
+        ("bhojpuri", "Bhojpuri Hits", pick("bhojpuri", "", 40)),
+        ("english", "English Classics", pick("english", "", 40)),
+    ]
+    .into_iter()
+    .filter(|(_, _, v)| !v.is_empty())
+    .collect()
+}
+
+static PLAYS_LOCK: Mutex<()> = Mutex::new(());
+
+fn plays_path(reels_dir: &Path) -> std::path::PathBuf {
+    reels_dir.join("music-plays.json")
+}
+
+/// Per-account play counts (`{ "<slug>": { "<track_id>": count } }`).
+pub fn play_counts(reels_dir: &Path, account: &str) -> std::collections::HashMap<String, i64> {
+    let all: std::collections::HashMap<String, std::collections::HashMap<String, i64>> =
+        std::fs::read_to_string(plays_path(reels_dir))
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+    all.get(account).cloned().unwrap_or_default()
+}
+
+/// Record one play of `track_id` by `account` and return the new count.
+pub fn record_play(reels_dir: &Path, account: &str, track_id: &str) -> Result<i64, String> {
+    let _guard = PLAYS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut all: std::collections::HashMap<String, std::collections::HashMap<String, i64>> =
+        std::fs::read_to_string(plays_path(reels_dir))
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+    let entry = all
+        .entry(account.to_string())
+        .or_default()
+        .entry(track_id.to_string())
+        .or_insert(0);
+    *entry += 1;
+    let count = *entry;
+    let body = serde_json::to_string_pretty(&all).map_err(|e| e.to_string())?;
+    let tmp_name = format!(".tmp-{}-plays", std::process::id());
+    write_atomic(
+        reels_dir,
+        &tmp_name,
+        &plays_path(reels_dir),
+        body.as_bytes(),
+    )
+    .map_err(|e| format!("write failed: {e}"))?;
+    Ok(count)
+}
+
+/// The bundled catalogue's `updated_at` stamp (when `scripts/scrape-music.py` last ran).
+pub fn catalogue_updated_at(assets_dir: &Path) -> Option<String> {
+    read_catalogue_file_cached(&assets_dir.join("reels-music.json")).1
+}
+
+// ---- user playlists ---------------------------------------------------------
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct UserPlaylist {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub track_ids: Vec<String>,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+type PlaylistMap = std::collections::HashMap<String, Vec<UserPlaylist>>;
+
+fn playlists_path(reels_dir: &Path) -> std::path::PathBuf {
+    reels_dir.join("music-playlists.json")
+}
+
+fn read_playlists(reels_dir: &Path) -> PlaylistMap {
+    std::fs::read_to_string(playlists_path(reels_dir))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+fn write_playlists(reels_dir: &Path, map: &PlaylistMap) -> Result<(), String> {
+    let body = serde_json::to_string_pretty(map).map_err(|e| e.to_string())?;
+    let tmp_name = format!(".tmp-{}-playlists", std::process::id());
+    write_atomic(
+        reels_dir,
+        &tmp_name,
+        &playlists_path(reels_dir),
+        body.as_bytes(),
+    )
+    .map_err(|e| format!("write failed: {e}"))
+}
+
+/// This account's playlists.
+pub fn list_playlists(reels_dir: &Path, account: &str) -> Vec<UserPlaylist> {
+    read_playlists(reels_dir)
+        .remove(account)
+        .unwrap_or_default()
+}
+
+/// Create or replace a playlist (`id` empty = new). Track ids are kept as given
+/// (max 500); the API resolves them against the catalogue when serving.
+pub fn save_playlist(
+    reels_dir: &Path,
+    account: &str,
+    id: &str,
+    name: &str,
+    track_ids: &[String],
+) -> Result<UserPlaylist, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("name required".into());
+    }
+    let name: String = name.chars().take(80).collect();
+    let _guard = PLAYS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut map = read_playlists(reels_dir);
+    let list = map.entry(account.to_string()).or_default();
+    let mut ids: Vec<String> = Vec::new();
+    for t in track_ids {
+        let t = t.trim();
+        if !t.is_empty() && !ids.iter().any(|x| x == t) {
+            ids.push(t.to_string());
+        }
+    }
+    ids.truncate(500);
+    let now = Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let pl = if id.is_empty() {
+        let new_id = format!("pl-{:x}", now_unix() ^ (name.len() as u64 * 2654435761));
+        let pl = UserPlaylist {
+            id: new_id.clone(),
+            name: name.to_string(),
+            track_ids: ids,
+            updated_at: now,
+        };
+        list.push(pl.clone());
+        pl
+    } else {
+        let Some(existing) = list.iter_mut().find(|p| p.id == id) else {
+            return Err("not found".into());
+        };
+        existing.name = name.to_string();
+        existing.track_ids = ids;
+        existing.updated_at = now;
+        existing.clone()
+    };
+    write_playlists(reels_dir, &map)?;
+    Ok(pl)
+}
+
+pub fn delete_playlist(reels_dir: &Path, account: &str, id: &str) -> bool {
+    let _guard = PLAYS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut map = read_playlists(reels_dir);
+    let Some(list) = map.get_mut(account) else {
+        return false;
+    };
+    let before = list.len();
+    list.retain(|p| p.id != id);
+    let removed = list.len() != before;
+    if removed {
+        let _ = write_playlists(reels_dir, &map);
+    }
+    removed
 }
 
 fn is_audio_name(name: &str) -> bool {
@@ -629,6 +897,7 @@ mod tests {
             quality: String::new(),
             album: String::new(),
             source_page: String::new(),
+            popularity: 0,
         }
     }
 
@@ -741,6 +1010,95 @@ mod tests {
                 .unwrap_or_else(|| panic!("{} has no quality bitrate: {:?}", t.id, t.quality));
             assert!(kbps >= 256, "{} is below high quality: {}", t.id, t.quality);
         }
+    }
+
+    #[test]
+    fn sort_tracks_orders_by_popularity_and_title_with_plays_boost() {
+        let mut a = track("a", "http://x/a.mp3", &[]);
+        a.title = "B Song".into();
+        a.popularity = 10;
+        let mut b = track("b", "http://x/b.mp3", &[]);
+        b.title = "A Song".into();
+        b.popularity = 90;
+        let mut tracks = vec![a.clone(), b.clone()];
+        let empty = std::collections::HashMap::new();
+        sort_tracks(&mut tracks, Some("popular"), &empty);
+        assert_eq!(tracks[0].id, "b");
+        // one play counts as +1000, beating the catalogue baseline
+        let mut plays = std::collections::HashMap::new();
+        plays.insert("a".to_string(), 1i64);
+        sort_tracks(&mut tracks, Some("popular"), &plays);
+        assert_eq!(tracks[0].id, "a");
+        sort_tracks(&mut tracks, Some("title"), &empty);
+        assert_eq!(tracks[0].id, "b");
+        let mut fresh = vec![a, b];
+        sort_tracks(&mut fresh, None, &empty);
+        assert_eq!(fresh[0].id, "a", "default order leaves the list untouched");
+    }
+
+    #[test]
+    fn curated_playlists_pick_popular_tracks_per_tag_and_language() {
+        let mut h = track("h1", "http://x/h1.mp3", &["romantic"]);
+        h.lang = "hindi".into();
+        h.popularity = 500;
+        let mut h2 = track("h2", "http://x/h2.mp3", &["party"]);
+        h2.lang = "hindi".into();
+        h2.popularity = 900;
+        let mut e = track("e1", "http://x/e1.mp3", &[]);
+        e.lang = "english".into();
+        e.popularity = 10;
+        let tracks = vec![h, h2, e];
+        let empty = std::collections::HashMap::new();
+        let lists = curated_playlists(&tracks, &empty);
+        let ids = |name: &str| -> Vec<String> {
+            lists
+                .iter()
+                .find(|(_, n, _)| *n == name)
+                .map(|(_, _, v)| v.iter().map(|t| t.id.clone()).collect())
+                .unwrap_or_default()
+        };
+        // round-robin across languages: hindi, english, then the next hindi
+        assert_eq!(ids("Top Hits"), vec!["h2", "e1", "h1"]);
+        assert_eq!(ids("Bollywood Hits"), vec!["h2", "h1"]);
+        assert_eq!(ids("Romantic"), vec!["h1"]);
+        assert_eq!(ids("Party Mix"), vec!["h2"]);
+        assert!(ids("Bhojpuri Hits").is_empty());
+        assert_eq!(ids("English Classics"), vec!["e1"]);
+    }
+
+    #[test]
+    fn record_play_and_playlist_crud_round_trip() {
+        let td = tempfile::tempdir().unwrap();
+        let dir = td.path().join("reels");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(record_play(&dir, "alice", "t1").unwrap(), 1);
+        assert_eq!(record_play(&dir, "alice", "t1").unwrap(), 2);
+        assert_eq!(record_play(&dir, "bob", "t1").unwrap(), 1);
+        assert_eq!(play_counts(&dir, "alice").get("t1"), Some(&2));
+        assert_eq!(play_counts(&dir, "bob").get("t1"), Some(&1));
+        assert!(play_counts(&dir, "nobody").is_empty());
+
+        // playlists: create, dedupe, limit, replace and delete
+        let pl = save_playlist(
+            &dir,
+            "alice",
+            "",
+            "Road Trip",
+            &["t1".into(), "t2".into(), "t1".into()],
+        )
+        .unwrap();
+        assert_eq!(pl.track_ids, vec!["t1", "t2"]);
+        assert_eq!(list_playlists(&dir, "alice").len(), 1);
+        assert!(list_playlists(&dir, "bob").is_empty());
+        assert!(save_playlist(&dir, "alice", "", "  ", &[]).is_err());
+
+        let updated = save_playlist(&dir, "alice", &pl.id, "Road Trip 2", &["t3".into()]).unwrap();
+        assert_eq!(updated.name, "Road Trip 2");
+        assert_eq!(updated.track_ids, vec!["t3"]);
+        assert!(save_playlist(&dir, "alice", "pl-missing", "x", &[]).is_err());
+        assert!(delete_playlist(&dir, "alice", &pl.id));
+        assert!(!delete_playlist(&dir, "alice", &pl.id));
+        assert!(list_playlists(&dir, "alice").is_empty());
     }
 
     #[test]

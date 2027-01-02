@@ -74,15 +74,29 @@ to install on the phone, nothing goes through the cloud.
   > downloaded once on first play/pick into `<dest>/reels/audio/` (15 MB cap).
   > Re-run the scraper to refresh, or add your own catalogue URLs in desktop
   > Settings → Reels & music.
-- **Music player** — a separate page at `/music` (the phone page's **Music** tab
-  links to it): search by song, artist or film, filter by All / Hindi / Bhojpuri
-  / English, and page through the catalogue ("Load more") with a generated
-  thumbnail per track and a bitrate badge. Play with play/pause, previous/next,
-  seek bar and background playback (Media Session); download any track to the
-  phone, **⬇ Download shown as ZIP** (the shown tracks, up to 100), or tap **＋**
-  to make a track a reel's music. Catalogue tracks start playing immediately
-  (the computer relays the upstream stream and caches the complete file once in
-  `<dest>/reels/audio/`); a dead link shows an error instead of a silent player.
+- **Music player** — a separate page at `/music` (a **← Photos** link at the top
+  returns to the phone page): search by song, artist or film, filter by All /
+  Hindi / Bhojpuri / English, sort by **Popular** / A–Z / Default, and page
+  through the catalogue ("Load more") with a generated thumbnail and bitrate
+  badge per track. Play with play/pause, previous/next, **shuffle**, **repeat
+  all / repeat one**, seek bar and background playback (Media Session); every
+  track started is counted as a play for your account (shown as ★ popularity,
+  used by the Popular sort and the Top Hits playlist). **Playlists**: six
+  curated, always-playable playlists (Top Hits — a cross-language mix — Bollywood
+  Hits, Romantic, Party Mix, Bhojpuri Hits, English Classics) plus your own —
+  **＋ New**, "Save shown as playlist" from any search/filter view, open, play all,
+  shuffle, ZIP or delete. Download any track to the phone, **⬇ Download shown as
+  ZIP** (up to 100 tracks), or tap **＋** to make a track a reel's music.
+  Catalogue tracks start playing immediately (the computer relays the upstream
+  stream and caches the complete file once in `<dest>/reels/audio/`); a dead link
+  shows an error instead of a silent player.
+- **Keeping the catalogue updated** — `assets/reels-music.json` carries an
+  `updated_at` stamp (shown on the `/music` page). A weekly GitHub Action
+  (`.github/workflows/music-catalogue.yml`, Mondays 03:17 UTC) re-runs
+  `scripts/scrape-music.py` and commits the refreshed file when it changes; run
+  it by hand from the Actions tab or locally with `python3
+  scripts/scrape-music.py` (then `sh scripts/build-dmg.sh` to bundle it). The
+  server picks up a changed file on its next request (mtime-cached, no restart).
 - **Desktop app** — single-click shell for the computer: start/stop the server,
   pick the storage folder, QR code to open the phone page, import files by
   drag-drop, browse/duplicates/bin, certificate status and renewal.
