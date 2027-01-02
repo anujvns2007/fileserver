@@ -59,6 +59,13 @@ All notable changes to Photo Sync are documented here. Format follows
   editable and downloaded server-side once when picked into `<dest>/reels/audio/`;
   optional MP4 export when `ffmpeg` is installed; desktop Overview "Today's
   reels" card + Settings → Reels & music; flags `--no-reels`, `--reels-dir`.
+- Music player (phone **Music** tab): suggested catalogue tracks with an
+  All / Hindi / Bhojpuri / English filter plus uploaded audio — play in place,
+  download a track, or add it to a reel. The bundled `assets/reels-music.json`
+  now ships 10 open-licensed tracks (public domain / CC0 / CC BY-SA) in Hindi,
+  Bhojpuri and English; `GET /api/reels/music?lang=` and
+  `GET /api/reels/music/{track_id}` stream the server-side downloaded track with
+  Range/206 (`?download=1` = attachment).
 - AI search model flexibility: per-model **Use existing folder…** (point at
   model files already on disk), per-model **Hugging Face repo URL**, and
   **External inference servers** (OpenAI-compatible endpoints for embedding,

@@ -65,9 +65,15 @@ to install on the phone, nothing goes through the cloud.
   library across all accounts.
 
   > **Reels music catalogue:** the bundled `assets/reels-music.json` ships with
-  > placeholder tracks whose `url` fields are empty, so nothing is suggested until
-  > the owner fills in verified CC0/public-domain audio URLs (each track has a
-  > `note` telling you what to put there). Uploaded audio works out of the box.
+  > open-licensed tracks (public domain / CC0 / CC BY-SA) in three languages —
+  > Hindi, Bhojpuri and English — each with artist and license; the server
+  > downloads a track once on first play/pick into `<dest>/reels/audio/`. Edit the
+  > file or add your own catalogue URLs in desktop Settings → Reels & music.
+- **Music player** — the phone page's **Music** tab lists the suggested catalogue
+  tracks (filter by All / Hindi / Bhojpuri / English) and your uploaded audio:
+  play them in place with a mini player, download a track to the phone, or tap
+  **＋Reel** to make a track a reel's music. Catalogue tracks are downloaded on
+  the computer once and streamed to the phone.
 - **Desktop app** — single-click shell for the computer: start/stop the server,
   pick the storage folder, QR code to open the phone page, import files by
   drag-drop, browse/duplicates/bin, certificate status and renewal.
