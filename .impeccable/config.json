@@ -20,6 +20,15 @@
         ],
         "createdAt": "2026-12-31T05:39:46.083Z",
         "reason": "Desktop mirrors the committed phone DESIGN.md warm-paper Operate world (same tokens; see .impeccable/config.json cream-palette ignore for assets/index.html); consistency across surfaces is intentional."
+      },
+      {
+        "rule": "cream-palette",
+        "value": "*",
+        "files": [
+          "assets/music.html"
+        ],
+        "createdAt": "2027-01-02T14:16:17.534Z",
+        "reason": "Paper theme (#f4f1ea) is the documented DESIGN.md palette shared with the phone and desktop UIs; users pick it among five themes (Paper/Midnight/Ocean/Forest/Sunset)"
       }
     ]
   }
