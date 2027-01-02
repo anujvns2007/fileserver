@@ -427,15 +427,33 @@ async fn voice_clip_over_2mb_is_rejected_413() {
     // > 2 MB of 16-bit samples (1_048_600 samples ≈ 2.0007 MB + 44 header)
     let big = tiny_wav(&vec![0i16; 1_048_600]);
     assert!(big.len() > 2 * 1024 * 1024);
-    let (code, v) = req(
-        s.port,
+    // The server answers 413 from Content-Length before reading the body, so the
+    // response may race the body write (connection reset). Both outcomes mean the
+    // oversize clip was rejected; accept either.
+    let addr: SocketAddr = format!("127.0.0.1:{}", s.port).parse().unwrap();
+    match http_request(
+        addr,
         Method::POST,
         "/api/search/voice?device=u4",
         vec![("content-type", "audio/wav".into())],
         big,
     )
-    .await;
-    assert_eq!(code, 413, "{v}");
+    .await
+    {
+        Ok((code, _, bytes)) => {
+            let v = serde_json::from_slice::<serde_json::Value>(&bytes).unwrap_or_default();
+            assert_eq!(code, 413, "{v}");
+        }
+        Err(e) => {
+            let msg = e.to_string().to_lowercase();
+            assert!(
+                msg.contains("connection reset")
+                    || msg.contains("broken pipe")
+                    || msg.contains("closed"),
+                "unexpected error: {e}"
+            );
+        }
+    }
 }
 
 #[tokio::test]
