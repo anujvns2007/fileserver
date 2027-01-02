@@ -221,37 +221,33 @@
   .foot .dest { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
   /* ---------- sync ---------- */
-  #app { display: none; flex-direction: column; gap: 16px; }
+  #app { display: none; flex-direction: column; gap: 14px; padding-bottom: 86px; }
   header { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
   .brandbar h1 { font-size: 20px; letter-spacing: -0.03em; margin: 0; }
   .dev { font-size: 12px; color: var(--muted); text-align: right; }
   .dev b { display: block; color: var(--ink); font-weight: 700; font-size: 13px; }
   .dev .badge { display: inline-block; margin-top: 3px; font-size: 11px; font-weight: 600; padding: 3px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); white-space: nowrap; }
 
-  /* ---------- top navigation ---------- */
-  .topnav { position: sticky; top: 0; z-index: 30; display: flex; align-items: center; gap: 6px; margin: 0 -16px; padding: 8px 12px; padding-top: max(8px, env(safe-area-inset-top)); background: var(--card); border-bottom: 1.5px solid var(--line); box-shadow: 0 4px 14px rgba(20,27,45,.06); }
-  .tnav-tabs { flex: 1; min-width: 0; display: flex; align-items: center; gap: 2px; overflow-x: auto; scrollbar-width: none; }
-  .tnav-tabs::-webkit-scrollbar { display: none; }
-  .tnav { flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 44px; padding: 0 10px; border: 0; border-radius: 11px; background: transparent; color: var(--muted); font-size: 13px; font-weight: 650; white-space: nowrap; text-decoration: none; }
-  .tnav:hover { color: var(--ink); background: var(--track); }
-  .tnav.on { background: var(--accent-soft); color: var(--accent); font-weight: 750; }
-  .tnav .ico { display: inline-grid; place-items: center; flex: none; }
-  .tnav .ico svg { width: 17px; height: 17px; }
-  .tnav-music { flex: none; display: inline-flex; align-items: center; gap: 5px; min-height: 40px; padding: 0 12px; border: 1.5px solid var(--accent); border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 12px; font-weight: 750; text-decoration: none; white-space: nowrap; }
-  .tnav-music svg { width: 15px; height: 15px; }
-  .tnav-sep { flex: none; width: 1px; height: 24px; background: var(--line); margin: 0 2px; }
-  .tnav-refresh { flex: none; width: 40px; height: 40px; border: 1.5px solid var(--line); background: var(--field); border-radius: 11px; font-size: 17px; color: var(--muted); display: inline-grid; place-items: center; }
-  .tnav-refresh:hover { border-color: var(--accent); color: var(--accent); }
-  @media (max-width: 480px) {
-    .topnav { gap: 4px; padding-left: 8px; padding-right: 8px; }
-    .tnav { padding: 0 7px; font-size: 12px; gap: 4px; min-height: 42px; }
-    .tnav .ico { display: none; }
-    .tnav .badge-n { padding: 0 5px; }
-    .tnav-music { padding: 0 9px; min-height: 38px; font-size: 11.5px; gap: 4px; }
-    .tnav-music svg { width: 14px; height: 14px; }
-    .tnav-sep { margin: 0; }
-    .tnav-refresh { width: 36px; height: 38px; }
-  }
+  /* ---------- top app bar + bottom navigation ---------- */
+  .topbar-app { position: sticky; top: 0; z-index: 30; display: flex; align-items: center; gap: 8px; margin: 0 -16px; padding: 10px 14px; padding-top: max(10px, env(safe-area-inset-top)); background: var(--bg); border-bottom: 1px solid var(--line); }
+  .topbar-app h1 { font-size: 19px; letter-spacing: -0.03em; margin: 0; display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .topbar-app .dev { text-align: right; flex: none; }
+  .topbar-app .iconbtn { width: 38px; height: 38px; border-radius: 50%; border: 1px solid var(--line); background: var(--card); font-size: 16px; }
+  .app-theme { flex: none; display: inline-flex; align-items: center; height: 38px; padding: 0 2px 0 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--card); }
+  .app-theme select { border: 0; background: transparent; color: var(--ink); font: inherit; font-size: 12px; font-weight: 650; padding: 4px 2px; max-width: 84px; }
+  .app-theme select:focus-visible { outline: none; }
+  .bnav { position: fixed; left: 0; right: 0; bottom: 0; z-index: 45; background: var(--card); border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); box-shadow: 0 -4px 18px rgba(20,27,45,.06); }
+  .bnav-in { display: flex; max-width: 560px; margin: 0 auto; align-items: stretch; }
+  .bnav-btn { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; min-height: 58px; padding: 6px 2px 4px; border: 0; background: transparent; color: var(--muted); font-size: 11px; font-weight: 650; text-decoration: none; position: relative; white-space: nowrap; }
+  .bnav-btn .ico { display: inline-grid; place-items: center; flex: none; }
+  .bnav-btn .ico svg { width: 22px; height: 22px; }
+  .bnav-btn:hover { color: var(--ink); }
+  .bnav-btn.on { color: var(--accent); font-weight: 750; }
+  .bnav-btn.on::after { content: ""; position: absolute; top: 0; left: 50%; transform: translateX(-50%); width: 28px; height: 3px; border-radius: 0 0 3px 3px; background: var(--accent); }
+  .bnav-btn .badge-n { position: absolute; top: 4px; left: calc(50% + 8px); padding: 0 5px; font-size: 10px; line-height: 15px; }
+  .bnav-btn .badge-n:empty, .bnav-btn .badge-n[data-zero="1"] { display: none; }
+  .bnav-btn.music { color: var(--accent); }
+  .bnav-btn.music .ico svg { width: 23px; height: 23px; }
   .section-label { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .09em; color: var(--muted); margin: 2px 0 -8px; }
 
   .grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
@@ -276,7 +272,7 @@
   .filters .chip { white-space: nowrap; }
   .actions { display: flex; gap: 8px; flex-wrap: wrap; }
 
-  .panel { border: 1.5px solid var(--line); background: var(--card); border-radius: var(--radius); padding: 14px; display: flex; flex-direction: column; gap: 11px; box-shadow: var(--shadow); }
+  .panel { border: 1px solid var(--line); background: var(--card); border-radius: 20px; padding: 16px; display: flex; flex-direction: column; gap: 12px; box-shadow: 0 1px 2px rgba(44,42,38,.04), 0 6px 18px rgba(44,42,38,.05); }
   .bar { height: 12px; background: var(--track); border-radius: 999px; overflow: hidden; }
   .bar i { display: block; height: 100%; width: 0%; background: linear-gradient(90deg, var(--accent), var(--accent-2)); border-radius: 999px; transition: width .25s ease; }
   .row { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
@@ -287,10 +283,10 @@
   .log .bad { color: var(--bad); }
   details summary { font-size: 13px; font-weight: 600; color: var(--muted); cursor: pointer; min-height: 44px; display: flex; align-items: center; }
 
-  .btn-go { border: 0; border-radius: 16px; background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: var(--on-accent); font-size: 17px; font-weight: 750; padding: 17px; width: 100%; min-height: 58px; box-shadow: 0 10px 24px rgba(20,27,45,.20); }
+  .btn-go { border: 0; border-radius: 999px; background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: var(--on-accent); font-size: 16px; font-weight: 750; padding: 14px 20px; width: 100%; min-height: 54px; box-shadow: 0 8px 20px rgba(178,58,10,.24); }
   .btn-go:disabled { opacity: .35; box-shadow: none; }
   .btn-go:not(:disabled):hover { filter: brightness(1.05); }
-  .btn-stop { border: 1.5px solid var(--line); background: var(--card); border-radius: 14px; padding: 13px 14px; font-size: 14px; font-weight: 600; min-height: 48px; width: 100%; }
+  .btn-stop { border: 1px solid var(--line); background: var(--card); border-radius: 999px; padding: 12px 14px; font-size: 14px; font-weight: 600; min-height: 48px; width: 100%; }
 
   .fileq { display: flex; flex-direction: column; gap: 2px; max-height: 200px; overflow-y: auto; }
   .fq { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); padding: 5px 0; min-width: 0; }
@@ -312,7 +308,7 @@
   .empty { color: var(--muted); font-size: 14px; padding: 4px 0; }
 
   .toast {
-    position: fixed; left: 16px; right: 16px; bottom: max(16px, env(safe-area-inset-bottom));
+    position: fixed; left: 16px; right: 16px; bottom: calc(76px + env(safe-area-inset-bottom));
     max-width: 528px; margin: 0 auto; background: var(--toast-bg); color: var(--toast-ink);
     border-radius: 14px; padding: 13px 16px; font-size: 14px; font-weight: 500;
     box-shadow: var(--shadow-lg); opacity: 0; transform: translateY(10px);
@@ -363,13 +359,15 @@
   .vfoot { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--line); flex-wrap: wrap; }
   .vfoot:empty { display: none; }
   .vfoot a { color: var(--accent); font-weight: 700; font-size: 13px; padding: 10px 12px; min-height: 44px; display: inline-flex; align-items: center; text-decoration: none; }
-  .filehead { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); cursor: pointer; min-width: 0; }
+  .filehead { display: flex; align-items: center; gap: 12px; padding: 10px 6px; margin: 0 -6px; border-radius: 14px; cursor: pointer; min-width: 0; }
+  .filehead:hover { background: var(--card-2); }
   .filehead.viewing { background: var(--accent-soft); outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 10px; }
-  .filehead .rowdel { border: 1.5px solid var(--danger-border); background: var(--field); border-radius: 10px; color: var(--bad, #b91c1c); padding: 8px 10px; min-height: 44px; font-size: 15px; line-height: 1; flex: none; }
-  .filehead:last-child { border-bottom: 0; }
-  .filehead .thumb { width: 44px; height: 44px; border-radius: 10px; object-fit: cover; background: var(--accent-soft); display: grid; place-items: center; color: var(--accent); flex: none; overflow: hidden; }
+  .filehead .rowdel { border: 1px solid var(--line); background: var(--card); border-radius: 50%; width: 38px; height: 38px; min-height: 38px; color: var(--muted); padding: 0; font-size: 15px; line-height: 1; display: inline-grid; place-items: center; flex: none; }
+  .filehead .rowdel:hover { border-color: var(--danger-border); color: var(--bad); background: var(--bad-soft); }
+
+  .filehead .thumb { width: 56px; height: 56px; border-radius: 12px; object-fit: cover; background: var(--accent-soft); display: grid; place-items: center; color: var(--accent); flex: none; overflow: hidden; }
   .filehead .thumb img { width: 100%; height: 100%; object-fit: cover; }
-  .filehead .nm { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .filehead .nm { font-size: 15px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .filehead .meta { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
   .badge-n { font-size: 11px; font-weight: 700; background: var(--accent-soft); color: var(--accent); border-radius: 999px; padding: 1px 7px; font-variant-numeric: tabular-nums; }
@@ -435,12 +433,13 @@
 
   .uploadcard { display: flex; flex-direction: column; gap: 10px; padding: 0; }
   .tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-  .tile { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 14px 8px; min-height: 96px; border-radius: 14px; border: 1.5px solid var(--line); background: var(--card); color: var(--ink); box-shadow: var(--shadow); text-align: center; }
+  .tile { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 16px 8px; min-height: 104px; border-radius: 18px; border: 1px solid var(--line); background: var(--card); color: var(--ink); box-shadow: 0 1px 2px rgba(44,42,38,.04), 0 6px 16px rgba(44,42,38,.05); text-align: center; }
   .tile:hover { border-color: var(--accent); }
-  .tile.on { border-color: var(--accent); background: var(--accent-soft); }
+  .tile.on { border-color: var(--accent); background: var(--accent-soft); box-shadow: 0 6px 18px rgba(178,58,10,.14); }
   .tile:disabled { opacity: .5; }
   .tile .tico { color: var(--accent); display: inline-grid; place-items: center; }
-  .tile .tico svg { width: 24px; height: 24px; }
+  .tile .tico { width: 44px; height: 44px; border-radius: 14px; background: var(--accent-soft); }
+  .tile .tico svg { width: 22px; height: 22px; }
   .tile .tl { font-size: 13px; font-weight: 700; line-height: 1.2; }
   .tile .ts { font-size: 11px; color: var(--muted); }
   .tile .cnt { font-size: 11px; font-weight: 700; background: var(--accent); color: var(--on-accent); border-radius: 999px; padding: 1px 7px; }
@@ -696,23 +695,12 @@
 </section>
 
 <section id="app">
-  <header>
+  <header class="topbar-app">
     <h1><span class="brandmark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V4"/><path d="M8 7.5 12 3.5l4 4"/><path d="M4.5 14v3.5A2.5 2.5 0 0 0 7 20h10a2.5 2.5 0 0 0 2.5-2.5V14"/><circle cx="18.5" cy="5" r="1.4" fill="currentColor" stroke="none"/></svg></span> Photo Sync</h1>
-    <span class="dev"><b id="devName">—</b><span id="transportBadge" class="badge">checking…</span></span>
+    <span class="app-theme"><label for="themeSelectApp" style="display:none">Theme</label><select id="themeSelectApp" aria-label="Choose theme"></select></span>
+    <button class="iconbtn" id="refreshBtn" aria-label="Refresh" title="Refresh">↻</button>
   </header>
   <div class="offbar" id="offlineBar" role="alert" style="display:none">Can’t reach the computer — same Wi‑Fi? <button id="offlineRetry">Retry</button></div>
-
-  <nav class="topnav" aria-label="Main">
-    <div class="tnav-tabs" role="tablist" aria-label="Library sections">
-      <button class="tnav on" id="tabFiles" role="tab" aria-selected="true" aria-controls="files" tabindex="0"><span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 16l-5-5-9 9"/></svg></span>Files</button>
-      <button class="tnav" id="tabReels" role="tab" aria-selected="false" aria-controls="files" tabindex="-1"><span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="13" height="14" rx="2"/><path d="M16 10l5-3v10l-5-3z"/></svg></span>Reels</button>
-      <button class="tnav" id="tabDupes" role="tab" aria-selected="false" aria-controls="files" tabindex="-1"><span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg></span>Duplicates <span id="dupeBadge" class="badge-n">0</span></button>
-      <button class="tnav" id="tabBin" role="tab" aria-selected="false" aria-controls="files" tabindex="-1"><span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M6 6l1 14h10l1-14"/><path d="M10 11v5M14 11v5"/></svg></span>Bin <span id="binBadge" class="badge-n">0</span></button>
-    </div>
-    <span class="tnav-sep" aria-hidden="true"></span>
-    <a class="tnav-music" id="tabMusic" href="/music" aria-label="Open music"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V6l10-2v12"/><circle cx="6" cy="18" r="3"/><circle cx="16" cy="16" r="3"/></svg>Music</a>
-    <button class="tnav-refresh" id="refreshBtn" aria-label="Refresh" title="Refresh">↻</button>
-  </nav>
 
   <div id="todayReelCard" class="todayreel" hidden></div>
 
@@ -777,9 +765,19 @@
 
   <div class="foot">
     <span class="dest" id="destFoot">→ —</span>
-    <span>Wi-Fi</span>
+    <span class="dev"><b id="devName">—</b> <span id="transportBadge" class="badge">checking…</span></span>
   </div>
   <button class="btn-ghost" id="logoutBtn">Switch device</button>
+
+  <nav class="bnav" aria-label="Main">
+    <div class="bnav-in" role="tablist" aria-label="Library sections">
+      <button class="bnav-btn on" id="tabFiles" role="tab" aria-selected="true" aria-controls="files" tabindex="0"><span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 16l-5-5-9 9"/></svg></span>Files</button>
+      <button class="bnav-btn" id="tabReels" role="tab" aria-selected="false" aria-controls="files" tabindex="-1"><span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="13" height="14" rx="2"/><path d="M16 10l5-3v10l-5-3z"/></svg></span>Reels</button>
+      <button class="bnav-btn" id="tabDupes" role="tab" aria-selected="false" aria-controls="files" tabindex="-1"><span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg></span>Duplicates <span id="dupeBadge" class="badge-n" data-zero="1">0</span></button>
+      <button class="bnav-btn" id="tabBin" role="tab" aria-selected="false" aria-controls="files" tabindex="-1"><span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M6 6l1 14h10l1-14"/><path d="M10 11v5M14 11v5"/></svg></span>Bin <span id="binBadge" class="badge-n" data-zero="1">0</span></button>
+      <a class="bnav-btn music" id="tabMusic" href="/music" aria-label="Open music"><span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V6l10-2v12"/><circle cx="6" cy="18" r="3"/><circle cx="16" cy="16" r="3"/></svg></span>Music</a>
+    </div>
+  </nav>
 </section>
 
 
@@ -836,6 +834,7 @@
     if (!THEMES.includes(name)) name = "indigo";
     document.documentElement.setAttribute("data-theme", name);
     const sel = $("themeSelect"); if (sel) sel.value = name;
+    const sel2 = $("themeSelectApp"); if (sel2) sel2.value = name;
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.setAttribute("content", THEME_META[name] || THEME_META.indigo);
     try { localStorage.setItem("ps_theme", name); } catch (e) {}
@@ -986,6 +985,7 @@
   function enterApp(folder) {
     $("login").style.display = "none";
     $("app").style.display = "flex";
+    const tw = document.querySelector(".themeswitch"); if (tw) tw.style.display = "none";
     $("devName").textContent = state.device;
     $("destFoot").textContent = "→ " + (folder ? folder.replace(/^.*?\/devices\//, "devices/") : "—");
     renderSources();
@@ -1011,6 +1011,7 @@
     state.token = "";
     $("app").style.display = "none";
     $("login").style.display = "flex";
+    const tw = document.querySelector(".themeswitch"); if (tw) tw.style.display = "";
     $("pinInput").value = "";
     setAuthMode("login");
   }
@@ -2360,6 +2361,7 @@
       const total = j.count || 0;
       $("binBadge").textContent = String(total);
       $("binBadge").className = "badge-n" + (total ? " warn" : "");
+      $("binBadge").dataset.zero = total ? "0" : "1";
       if (!j.items || !j.items.length) {
         box.innerHTML = `<div class="empty">Bin is empty. Deleted files stay here for 30 days and can be restored until then.</div>`;
         return;
@@ -2400,6 +2402,7 @@
       const t = j.count || 0;
       $("binBadge").textContent = String(t);
       $("binBadge").className = "badge-n" + (t ? " warn" : "");
+      $("binBadge").dataset.zero = t ? "0" : "1";
     } catch (e) {}
   }
 
@@ -2720,6 +2723,7 @@
       const t = d.total_duplicates || 0;
       $("dupeBadge").textContent = String(t);
       $("dupeBadge").className = "badge-n" + (t ? " warn" : "");
+      $("dupeBadge").dataset.zero = t ? "0" : "1";
     }).catch(() => {});
     try {
       // Shared family library: every logged-in user sees all accounts' files.
@@ -2785,7 +2789,7 @@
           a.href = fileUrl(it, dev, false);
           a.textContent = "Get";
           a.setAttribute("download", it.name);
-          a.style.cssText = "color:var(--accent);font-weight:700;font-size:13px;padding:10px 8px;min-height:44px;display:inline-flex;align-items:center;text-decoration:none";
+          a.style.cssText = "color:var(--accent);font-weight:750;font-size:13px;padding:0 12px;min-height:36px;display:inline-flex;align-items:center;text-decoration:none;border:1px solid var(--accent);border-radius:999px;background:var(--accent-soft)";
           a.onclick = (ev) => ev.stopPropagation();
           row.appendChild(a);
           const rdel = document.createElement("button");
@@ -3691,6 +3695,8 @@
   function init() {
     registerServiceWorker();
     $("themeSelect").addEventListener("change", () => applyTheme($("themeSelect").value));
+    $("themeSelectApp").innerHTML = $("themeSelect").innerHTML;
+    $("themeSelectApp").addEventListener("change", () => applyTheme($("themeSelectApp").value));
     $("loginBtn").addEventListener("click", doLogin);
     $("tabLogin").addEventListener("click", () => setAuthMode("login"));
     $("tabRegister").addEventListener("click", () => setAuthMode("register"));
