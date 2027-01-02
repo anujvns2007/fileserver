@@ -445,12 +445,18 @@ async fn voice_clip_over_2mb_is_rejected_413() {
             assert_eq!(code, 413, "{v}");
         }
         Err(e) => {
-            let msg = e.to_string().to_lowercase();
+            // The cause is in the source chain ("Connection reset by peer"), not in
+            // the top-level Display message ("error writing a body to connection").
+            let msg = e
+                .chain()
+                .map(|c| c.to_string().to_lowercase())
+                .collect::<Vec<_>>()
+                .join(" ");
             assert!(
                 msg.contains("connection reset")
                     || msg.contains("broken pipe")
                     || msg.contains("closed"),
-                "unexpected error: {e}"
+                "unexpected error: {e} ({msg})"
             );
         }
     }
