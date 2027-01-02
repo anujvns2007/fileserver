@@ -29,6 +29,12 @@
         ],
         "createdAt": "2027-01-02T14:16:17.534Z",
         "reason": "Paper theme (#f4f1ea) is the documented DESIGN.md palette shared with the phone and desktop UIs; users pick it among five themes (Paper/Midnight/Ocean/Forest/Sunset)"
+      },
+      {
+        "rule": "overused-font",
+        "value": "roboto",
+        "createdAt": "2027-01-02T17:16:49.342Z",
+        "reason": "Intentional: /music deliberately mirrors the YouTube Music app on the user Samsung phone, whose system face is Roboto; no web fonts are loaded (CSP self-only), so it falls back to the platform sans elsewhere."
       }
     ]
   }
