@@ -890,11 +890,8 @@ fn spawn_music_stub() -> String {
     std::thread::spawn(move || {
         // 8000 bytes in 8 chunks (1 KB each, 5 ms apart) so the server relays them
         // incrementally and a mid-stream client abort can be simulated.
-        let mp3: std::sync::Arc<Vec<u8>> = std::sync::Arc::new(
-            (0u32..8000)
-                .map(|i| b'a' + (i % 26) as u8)
-                .collect(),
-        );
+        let mp3: std::sync::Arc<Vec<u8>> =
+            std::sync::Arc::new((0u32..8000).map(|i| b'a' + (i % 26) as u8).collect());
         for stream in listener.incoming() {
             let Ok(mut sock) = stream else { break };
             let mp3 = std::sync::Arc::clone(&mp3);
