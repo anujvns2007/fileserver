@@ -386,6 +386,13 @@ pub fn router(state: AppState) -> Router {
                 .push(Router::with_path("api/reels/generate").post(reels_generate_handler))
                 .push(Router::with_path("api/reels/music").get(reels_music_handler))
                 .push(Router::with_path("api/reels/music/all.zip").get(reels_music_zip_handler))
+                .push(Router::with_path("api/reels/music/play").post(reels_music_play_handler))
+                .push(
+                    Router::with_path("api/reels/music/playlists")
+                        .get(reels_music_playlists_handler)
+                        .post(reels_music_playlists_handler)
+                        .delete(reels_music_playlists_handler),
+                )
                 .push(Router::with_path("api/reels/music/{id}").get(reels_music_track_handler))
                 .push(Router::with_path("api/reels/status").get(reels_status_handler))
                 .push(Router::with_path("api/reels/{id}").get(reels_detail_handler))
@@ -4125,6 +4132,7 @@ async fn reels_music_handler(req: &mut Request, depot: &mut Depot, res: &mut Res
     let mood = q.get("mood").cloned().unwrap_or_default();
     let lang = q.get("lang").cloned().unwrap_or_default();
     let query = q.get("q").cloned().unwrap_or_default();
+    let sort = q.get("sort").cloned().unwrap_or_default();
     let offset: usize = q.get("offset").and_then(|v| v.parse().ok()).unwrap_or(0);
     // Catalogue paging: the bundled catalogue has thousands of tracks, so `all`
     // is a page (default 100, max 500). `limit=0` returns every match.
@@ -4157,53 +4165,288 @@ async fn reels_music_handler(req: &mut Request, depot: &mut Depot, res: &mut Res
         )
         .collect();
     let cfg = engine.config();
-    let track_json = |t: &crate::reels::music::Track| {
+    let account = if let Some(slug) = auth_slug(req, depot) {
+        slug
+    } else {
+        // Loopback desktop: same bucket the play handler writes to.
+        device.clone().unwrap_or_else(|| "local".to_string())
+    };
+    let reels_dir_now = engine.reels_dir().to_path_buf();
+    let plays = tokio::task::spawn_blocking(move || {
+        crate::reels::music::play_counts(&reels_dir_now, &account)
+    })
+    .await
+    .unwrap_or_default();
+    let plays_for_json = plays.clone();
+    let track_json = move |t: &crate::reels::music::Track| {
         json!({
             "id": t.id, "title": t.title, "artist": t.artist, "license": t.license,
             "url": t.url, "duration": t.duration, "tags": t.tags, "lang": t.lang,
             "quality": t.quality, "album": t.album,
+            "popularity": t.popularity + plays_for_json.get(&t.id).copied().unwrap_or(0) * 1000,
+            "plays": plays_for_json.get(&t.id).copied().unwrap_or(0),
         })
     };
     const SUGGEST_LIMIT: usize = 40;
-    let (suggested, all, total): (Vec<Value>, Vec<Value>, usize) = if cfg.allow_online_music {
-        let assets = assets_dir_of(st, engine);
-        let reels_dir = engine.reels_dir().to_path_buf();
-        let cfg2 = cfg.clone();
-        let tracks = tokio::task::spawn_blocking(move || {
-            crate::reels::music::load_catalogue(&assets, &reels_dir, &cfg2)
-        })
-        .await
-        .unwrap_or_default();
-        let today = crate::reels::today_local(cfg.tz_offset_hours);
-        let mood_opt = (!mood.trim().is_empty()).then_some(mood.as_str());
-        let lang_opt = (!lang.trim().is_empty()).then_some(lang.as_str());
-        let q_opt = (!query.trim().is_empty()).then_some(query.as_str());
-        let suggested: Vec<Value> =
-            crate::reels::music::suggest_with(&tracks, mood_opt, lang_opt, &today)
+    let (suggested, all, total, curated): (Vec<Value>, Vec<Value>, usize, Vec<Value>) =
+        if cfg.allow_online_music {
+            let assets = assets_dir_of(st, engine);
+            let reels_dir = engine.reels_dir().to_path_buf();
+            let cfg2 = cfg.clone();
+            let tracks = tokio::task::spawn_blocking(move || {
+                crate::reels::music::load_catalogue(&assets, &reels_dir, &cfg2)
+            })
+            .await
+            .unwrap_or_default();
+            let today = crate::reels::today_local(cfg.tz_offset_hours);
+            let mood_opt = (!mood.trim().is_empty()).then_some(mood.as_str());
+            let lang_opt = (!lang.trim().is_empty()).then_some(lang.as_str());
+            let q_opt = (!query.trim().is_empty()).then_some(query.as_str());
+            let sort_opt = (!sort.trim().is_empty()).then_some(sort.as_str());
+            let suggested: Vec<Value> =
+                crate::reels::music::suggest_with(&tracks, mood_opt, lang_opt, &today)
+                    .iter()
+                    .take(SUGGEST_LIMIT)
+                    .map(&track_json)
+                    .collect();
+            let mut matched = crate::reels::music::filter_tracks(&tracks, q_opt, lang_opt);
+            crate::reels::music::sort_tracks(&mut matched, sort_opt, &plays);
+            let total = matched.len();
+            let page: Vec<Value> = matched
                 .iter()
-                .take(SUGGEST_LIMIT)
+                .skip(offset)
+                .take(limit)
                 .map(&track_json)
                 .collect();
-        let matched = crate::reels::music::filter_tracks(&tracks, q_opt, lang_opt);
-        let total = matched.len();
-        let page: Vec<Value> = matched
-            .iter()
-            .skip(offset)
-            .take(limit)
-            .map(&track_json)
-            .collect();
-        (suggested, page, total)
-    } else {
-        (Vec::new(), Vec::new(), 0)
-    };
+            let curated: Vec<Value> = crate::reels::music::curated_playlists(&tracks, &plays)
+                .into_iter()
+                .map(|(id, name, list)| {
+                    json!({
+                        "id": id, "name": name, "curated": true, "count": list.len(),
+                        "tracks": list.iter().map(&track_json).collect::<Vec<_>>(),
+                    })
+                })
+                .collect();
+            (suggested, page, total, curated)
+        } else {
+            (Vec::new(), Vec::new(), 0, Vec::new())
+        };
+    let updated_at = crate::reels::music::catalogue_updated_at(&assets_dir_of(st, engine));
     json_resp(
         res,
         StatusCode::OK,
         json!({
             "ok": true, "uploaded": uploaded, "suggested": suggested, "all": all,
-            "total": total, "offset": offset.min(usize::MAX), "limit": limit_raw,
+            "total": total, "offset": offset, "limit": limit_raw,
+            "sort": sort, "curated": curated, "updated_at": updated_at,
         }),
     )
+}
+
+/// POST /api/reels/music/play — `{track_id}` records one play for the signed-in
+/// account so popularity sorting reflects real listening.
+#[handler]
+async fn reels_music_play_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let st = state(depot);
+    let Some(engine) = reels_engine(st) else {
+        return reels_disabled(res);
+    };
+    let body: Value = req.parse_json().await.unwrap_or(json!({}));
+    let account = if let Some(slug) = auth_slug(req, depot) {
+        slug
+    } else if is_loopback(req) {
+        let raw = requested_device(req);
+        if raw.is_empty() {
+            "local".to_string()
+        } else {
+            // The body may name the account (the music page sends its device there).
+            body.get("device")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(raw)
+        }
+    } else {
+        return auth_err(res, (StatusCode::UNAUTHORIZED, "login required"));
+    };
+    let track_id = body
+        .get("track_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if track_id.is_empty() || track_id.len() > 200 {
+        return json_resp(
+            res,
+            StatusCode::BAD_REQUEST,
+            json!({"ok": false, "error": "track_id required"}),
+        );
+    }
+    let reels_dir = engine.reels_dir().to_path_buf();
+    match tokio::task::spawn_blocking(move || {
+        crate::reels::music::record_play(&reels_dir, &account, &track_id)
+    })
+    .await
+    {
+        Ok(Ok(count)) => json_resp(res, StatusCode::OK, json!({"ok": true, "plays": count})),
+        Ok(Err(e)) => json_resp(
+            res,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({"ok": false, "error": e}),
+        ),
+        Err(e) => json_resp(
+            res,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({"ok": false, "error": e.to_string()}),
+        ),
+    }
+}
+
+/// GET/POST/DELETE /api/reels/music/playlists — the account's playlists.
+/// GET returns `{playlists:[{id,name,count,tracks,track_ids}]}` resolved against
+/// the catalogue; POST `{id?, name, track_ids}` creates/replaces; DELETE
+/// `?id=<id>` removes one.
+#[handler]
+async fn reels_music_playlists_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    let st = state(depot);
+    let Some(engine) = reels_engine(st) else {
+        return reels_disabled(res);
+    };
+    let account = if let Some(slug) = auth_slug(req, depot) {
+        slug
+    } else if is_loopback(req) {
+        let raw = requested_device(req);
+        if raw.is_empty() {
+            "local".to_string()
+        } else {
+            raw
+        }
+    } else {
+        return auth_err(res, (StatusCode::UNAUTHORIZED, "login required"));
+    };
+    let reels_dir = engine.reels_dir().to_path_buf();
+    let method = req.method().clone();
+    if method == salvo::http::Method::DELETE {
+        let id = req
+            .uri()
+            .query()
+            .map(urllib::parse_query)
+            .and_then(|q| q.get("id").cloned())
+            .unwrap_or_default();
+        if id.is_empty() {
+            return json_resp(
+                res,
+                StatusCode::BAD_REQUEST,
+                json!({"ok": false, "error": "id required"}),
+            );
+        }
+        let removed = tokio::task::spawn_blocking(move || {
+            crate::reels::music::delete_playlist(&reels_dir, &account, &id)
+        })
+        .await
+        .unwrap_or(false);
+        return json_resp(
+            res,
+            if removed {
+                StatusCode::OK
+            } else {
+                StatusCode::NOT_FOUND
+            },
+            json!({"ok": removed}),
+        );
+    }
+    if method == salvo::http::Method::POST {
+        let body: Value = req.parse_json().await.unwrap_or(json!({}));
+        let id = body
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let name = body
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let track_ids: Vec<String> = body
+            .get("track_ids")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        match tokio::task::spawn_blocking(move || {
+            crate::reels::music::save_playlist(&reels_dir, &account, &id, &name, &track_ids)
+        })
+        .await
+        {
+            Ok(Ok(pl)) => {
+                let tracks = resolve_playlist_tracks(st, engine, &pl.track_ids);
+                return json_resp(
+                    res,
+                    StatusCode::OK,
+                    json!({"ok": true, "playlist": {"id": pl.id, "name": pl.name, "count": tracks.len(), "tracks": tracks, "track_ids": pl.track_ids}}),
+                );
+            }
+            Ok(Err(e)) => {
+                let code = if e == "not found" {
+                    StatusCode::NOT_FOUND
+                } else {
+                    StatusCode::BAD_REQUEST
+                };
+                return json_resp(res, code, json!({"ok": false, "error": e}));
+            }
+            Err(e) => {
+                return json_resp(
+                    res,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    json!({"ok": false, "error": e.to_string()}),
+                )
+            }
+        }
+    }
+    // GET: list playlists, resolving track ids against the catalogue.
+    let list = tokio::task::spawn_blocking(move || {
+        crate::reels::music::list_playlists(&reels_dir, &account)
+    })
+    .await
+    .unwrap_or_default();
+    let out: Vec<Value> = list
+        .into_iter()
+        .map(|pl| {
+            let tracks = resolve_playlist_tracks(st, engine, &pl.track_ids);
+            json!({"id": pl.id, "name": pl.name, "count": tracks.len(), "tracks": tracks, "track_ids": pl.track_ids, "updated_at": pl.updated_at})
+        })
+        .collect();
+    json_resp(res, StatusCode::OK, json!({"ok": true, "playlists": out}))
+}
+
+fn resolve_playlist_tracks(
+    st: &AppState,
+    engine: &Arc<crate::reels::ReelsEngine>,
+    ids: &[String],
+) -> Vec<Value> {
+    if ids.is_empty() {
+        return Vec::new();
+    }
+    let cfg = engine.config();
+    if !cfg.allow_online_music {
+        return Vec::new();
+    }
+    let assets = assets_dir_of(st, engine);
+    let reels_dir = engine.reels_dir().to_path_buf();
+    let tracks = crate::reels::music::load_catalogue(&assets, &reels_dir, &cfg);
+    ids.iter()
+        .filter_map(|id| tracks.iter().find(|t| t.id == *id))
+        .map(|t| {
+            json!({
+                "id": t.id, "title": t.title, "artist": t.artist, "license": t.license,
+                "url": t.url, "duration": t.duration, "tags": t.tags, "lang": t.lang,
+                "quality": t.quality, "album": t.album, "popularity": t.popularity,
+            })
+        })
+        .collect()
 }
 
 /// GET /api/reels/music/all.zip?lang= — every playable catalogue track (optionally

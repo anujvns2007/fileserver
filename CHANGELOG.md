@@ -7,6 +7,23 @@ All notable changes to Photo Sync are documented here. Format follows
 ## [Unreleased]
 
 ### Added
+- Music catalogue keeps itself updated: `updated_at` stamp in
+  `assets/reels-music.json` (shown on `/music`), weekly GitHub Action
+  (`.github/workflows/music-catalogue.yml`) that re-runs `scripts/scrape-music.py`
+  and commits changes, and mtime-cached catalogue parsing on the server so a
+  refreshed file is picked up without a restart.
+- Popularity: catalogue tracks carry an archive.org `popularity` baseline;
+  `POST /api/reels/music/play` counts a play per account when a track starts
+  (★ badge in lists); `GET /api/reels/music?sort=popular|title|default`.
+- Playlists and player modes on `/music`: six curated playlists (Top Hits —
+  cross-language mix — Bollywood Hits, Romantic, Party Mix, Bhojpuri Hits,
+  English Classics), user playlists (`GET/POST/DELETE
+  /api/reels/music/playlists`, "＋ New", "Save shown as playlist", open/play
+  all/shuffle/ZIP/delete), shuffle and repeat-all / repeat-one buttons.
+- "← Photos" back link moved to the top header of `/music` (was at the bottom).
+- Remote catalogue sources can now be up to 8 MB (the HQ catalogue is ~3.6 MB).
+
+### Added
 - High-quality music catalogue: `assets/reels-music.json` now bundles ~7,500
   tracks at >= 256 kbps (mostly 320 kbps) — Hindi film hits from the archive.org
   "Best of ... Bollywood Songs" series, public-domain/CC0 English recordings

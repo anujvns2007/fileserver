@@ -112,11 +112,26 @@ def search_items(query, rows=100):
         ("sort[]", "downloads desc"),
         ("fl[]", "identifier"),
         ("fl[]", "downloads"),
+        ("fl[]", "week"),
     ]
     d = fetch_json("https://archive.org/advancedsearch.php?" + urllib.parse.urlencode(params))
     if not d:
         return []
-    return [(x["identifier"], x.get("downloads") or 0) for x in d.get("response", {}).get("docs", [])]
+    return [
+        {
+            "identifier": x["identifier"],
+            "downloads": x.get("downloads") or 0,
+            "week": x.get("week") or 0,
+        }
+        for x in d.get("response", {}).get("docs", [])
+    ]
+
+
+def item_popularity(info):
+    """Baseline popularity from the archive.org item's download stats."""
+    dl = int(info.get("downloads") or 0)
+    week = int(info.get("week") or 0)
+    return dl + week * 20
 
 
 def load_meta(item):
@@ -281,12 +296,14 @@ def clean_english_title(title):
 
 def collect_hindi():
     items = search_items(f'uploader:"{HINDI_UPLOADER}" AND mediatype:audio', 100)
-    items = [(i, dl) for i, dl in items if i.startswith("best-of-") and not i.startswith("hindi-remix")]
+    items = [x for x in items if x["identifier"].startswith("best-of-") and not x["identifier"].startswith("hindi-remix")]
     print(f"hindi items: {len(items)}", file=sys.stderr)
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
-        metas = dict(zip([i for i, _ in items], ex.map(load_meta, [i for i, _ in items])))
+        metas = dict(zip([x["identifier"] for x in items], ex.map(load_meta, [x["identifier"] for x in items])))
     out = []
-    for item, _dl in items:
+    for info in items:
+        item = info["identifier"]
+        pop = item_popularity(info)
         m = metas.get(item)
         if not m:
             print(f"  skip {item}: metadata unavailable", file=sys.stderr)
@@ -317,6 +334,7 @@ def collect_hindi():
                 "duration": round(length),
                 "kbps": round(size * 8 / length / 1000),
                 "lang": "hindi",
+                "popularity": pop,
                 "source_page": f"https://archive.org/details/{item}",
                 "item": item,
                 "_md5": f.get("md5", ""),
@@ -332,9 +350,11 @@ def collect_english():
     )
     print(f"english items: {len(items)}", file=sys.stderr)
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
-        metas = dict(zip([i for i, _ in items], ex.map(load_meta, [i for i, _ in items])))
+        metas = dict(zip([x["identifier"] for x in items], ex.map(load_meta, [x["identifier"] for x in items])))
     out = []
-    for item, _dl in items:
+    for info in items:
+        item = info["identifier"]
+        pop = item_popularity(info)
         m = metas.get(item)
         if not m:
             continue
@@ -384,6 +404,7 @@ def collect_english():
                 "duration": round(length),
                 "kbps": round(size * 8 / length / 1000),
                 "lang": "english",
+                "popularity": pop,
                 "source_page": f"https://archive.org/details/{item}",
                 "item": item,
                 "_md5": f.get("md5", ""),
@@ -429,6 +450,7 @@ def collect_bhojpuri():
                 "duration": round(length),
                 "kbps": round(size * 8 / length / 1000),
                 "lang": "bhojpuri",
+                "popularity": 500,
                 "source_page": f"https://archive.org/details/{item}",
                 "item": item,
                 "_md5": f.get("md5", ""),
@@ -480,6 +502,7 @@ def finalize(rows):
             "lang": r["lang"],
             "tags": derive_tags(text, r["lang"]),
             "quality": f"{r['kbps']} kbps MP3",
+            "popularity": int(r.get("popularity") or 0),
         }
         if r.get("album"):
             item["album"] = r["album"]
@@ -535,6 +558,7 @@ def main():
     doc = {
         "note": note,
         "generated_by": "scripts/scrape-music.py",
+        "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "min_kbps": int(MIN_KBPS),
         "tracks": final,
     }

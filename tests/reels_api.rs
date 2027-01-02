@@ -587,6 +587,22 @@ async fn music_page_is_served_with_player_and_thumbnails() {
     );
     assert!(html.contains("coverSvg"), "music page renders thumbnails");
     assert!(html.contains("all.zip"), "music page offers download-all");
+    assert!(
+        html.contains("npShuffle") && html.contains("npRepeat"),
+        "player has shuffle/repeat"
+    );
+    assert!(
+        html.contains("playlistBar") && html.contains("sortChips"),
+        "playlists and sort"
+    );
+    // The Back to Photo Sync link is in the top header, not at the bottom.
+    let header_end = html.find("</header>").expect("music page header");
+    let back = html.find("href=\"/\"").expect("back link");
+    assert!(back < header_end, "back link must be in the top header");
+    assert!(
+        !html.contains("← Back to Photo Sync"),
+        "old bottom back link should be gone"
+    );
     // The phone page now links to the separate music page instead of embedding the player.
     let (code, _, phone) =
         fileserver::transport::http_request(addr, Method::GET, "/", vec![], vec![])
@@ -1086,6 +1102,136 @@ async fn music_track_streams_with_range_and_downloads_as_attachment() {
         "suggested should be capped at 40, got {}",
         sug.len()
     );
+    // Sort by popularity and title; tracks carry a popularity score.
+    let (code, pv) = req(
+        s.port,
+        Method::GET,
+        "/api/reels/music?sort=popular&limit=5",
+        vec![],
+        vec![],
+    )
+    .await;
+    assert_eq!(code, 200, "{pv}");
+    let pops: Vec<i64> = pv["all"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["popularity"].as_i64().unwrap_or(-1))
+        .collect();
+    assert!(pops.iter().all(|p| *p >= 0), "{pv}");
+    assert!(
+        pops.windows(2).all(|w| w[0] >= w[1]),
+        "popular order: {pops:?}"
+    );
+    let (code, tv) = req(
+        s.port,
+        Method::GET,
+        "/api/reels/music?sort=title&limit=5",
+        vec![],
+        vec![],
+    )
+    .await;
+    assert_eq!(code, 200, "{tv}");
+    let titles: Vec<String> = tv["all"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["title"].as_str().unwrap_or("").to_lowercase())
+        .collect();
+    assert!(
+        titles.windows(2).all(|w| w[0] <= w[1]),
+        "title order: {titles:?}"
+    );
+    // Playing a track bumps its popularity for this account.
+    let (code, pv) = req(
+        s.port,
+        Method::GET,
+        "/api/reels/music?q=Stub%20Bhojpuri%20Song",
+        vec![],
+        vec![],
+    )
+    .await;
+    assert_eq!(code, 200, "{pv}");
+    assert_eq!(pv["all"].as_array().unwrap().len(), 1, "{pv}");
+    let before = pv["all"][0]["popularity"].as_i64().unwrap();
+    let (code, played) = post_json(
+        s.port,
+        "/api/reels/music/play",
+        serde_json::json!({"track_id": "stub-bhojpuri"}),
+    )
+    .await;
+    assert_eq!(code, 200, "{played}");
+    assert_eq!(played["plays"], 1, "{played}");
+    let (_, pv2) = req(
+        s.port,
+        Method::GET,
+        "/api/reels/music?q=Stub%20Bhojpuri%20Song",
+        vec![],
+        vec![],
+    )
+    .await;
+    assert_eq!(
+        pv2["all"][0]["popularity"].as_i64().unwrap(),
+        before + 1000,
+        "{pv2}"
+    );
+    // Curated playlists are returned, popularity-sorted.
+    let curated = pv["curated"].as_array().unwrap();
+    assert!(
+        curated
+            .iter()
+            .any(|c| c["id"] == "top-hits" && c["curated"] == true),
+        "{pv}"
+    );
+    // User playlists: create, list, delete.
+    let (code, pl) = post_json(
+        s.port,
+        "/api/reels/music/playlists",
+        serde_json::json!({"name": "My Mix", "track_ids": ["stub-bhojpuri"]}),
+    )
+    .await;
+    assert_eq!(code, 200, "{pl}");
+    let pl_id = pl["playlist"]["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        pl["playlist"]["tracks"].as_array().unwrap().len(),
+        1,
+        "{pl}"
+    );
+    let (code, list) = req(
+        s.port,
+        Method::GET,
+        "/api/reels/music/playlists",
+        vec![],
+        vec![],
+    )
+    .await;
+    assert_eq!(code, 200, "{list}");
+    assert!(
+        list["playlists"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["name"] == "My Mix" && p["count"] == 1),
+        "{list}"
+    );
+    let (code, del) = req(
+        s.port,
+        Method::DELETE,
+        &format!("/api/reels/music/playlists?id={pl_id}"),
+        vec![],
+        vec![],
+    )
+    .await;
+    assert_eq!(code, 200, "{del}");
+    let (_, list2) = req(
+        s.port,
+        Method::GET,
+        "/api/reels/music/playlists",
+        vec![],
+        vec![],
+    )
+    .await;
+    assert!(list2["playlists"].as_array().unwrap().is_empty(), "{list2}");
     // Filtering by another language yields nothing from the stub.
     let (code, v) = req(
         s.port,
