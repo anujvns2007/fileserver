@@ -350,6 +350,7 @@
   .seg { display: inline-flex; background: var(--track); border: 1.5px solid var(--line); border-radius: 12px; padding: 3px; gap: 3px; flex: 1; min-width: 0; }
   .segbtn { flex: 1; border: 0; background: transparent; border-radius: 9px; padding: 9px 10px; font-size: 13px; font-weight: 650; color: var(--muted); min-height: 40px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
   .segbtn.on { background: var(--card); color: var(--accent); box-shadow: 0 1px 3px rgba(20,27,45,.12); }
+  a.segbtn { text-decoration: none; }
   .badge-n { font-size: 11px; font-weight: 700; background: var(--accent-soft); color: var(--accent); border-radius: 999px; padding: 1px 7px; font-variant-numeric: tabular-nums; }
   .badge-n.warn { background: var(--warn-soft, #fef3c7); color: var(--warn, #b45309); }
   .dgroup { border: 1px solid var(--line); border-radius: 12px; padding: 12px; margin-top: 10px; background: var(--card-2); }
@@ -634,23 +635,6 @@
   .musicempty { font-size: 13px; color: var(--muted); }
   .musicstatus { font-size: 13px; font-weight: 650; color: var(--accent); min-height: 18px; }
   .musicstatus:empty { display: none; }
-  .musicbar { display: flex; align-items: center; gap: 8px; border: 1.5px solid var(--line); background: var(--field); border-radius: 14px; padding: 8px 10px; margin-bottom: 10px; }
-  .musicbar[hidden] { display: none; }
-  .musicbar .mbplay { flex: none; width: 40px; height: 40px; border-radius: 50%; border: 0; background: var(--accent); color: var(--on-accent, #fff); font-size: 15px; display: inline-grid; place-items: center; }
-  .musicbar .mbinfo { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-  .musicbar .mbname { font-size: 13px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .musicbar .mbattr { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .musicbar input[type=range] { width: 100%; accent-color: var(--accent); }
-  .musiclang { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
-  .musiclang button { border: 1.5px solid var(--line); background: var(--field); color: var(--muted); border-radius: 999px; padding: 6px 12px; font-size: 12px; font-weight: 650; min-height: 34px; }
-  .musiclang button.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
-  .mtrow { display: flex; align-items: center; gap: 8px; border: 1px solid var(--line); border-radius: 12px; padding: 10px; margin-top: 8px; background: var(--card-2); }
-  .mtrow.on { border-color: var(--accent); background: var(--accent-soft); }
-  .mtrow .grow { min-width: 0; }
-  .mtrow .mtname { font-size: 14px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .mtrow .mtattr { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .mtrow .mtbtns { display: flex; gap: 6px; flex: none; }
-  .mtrow .btn-ghost, .mtrow .btn-del { padding: 6px 10px; font-size: 12px; min-height: 36px; }
   .reelpick { display: flex; flex-direction: column; gap: 8px; }
   .reelpick button { text-align: left; border: 1.5px solid var(--line); background: var(--field); color: var(--ink); border-radius: 10px; padding: 10px 12px; font-size: 14px; font-weight: 600; min-height: 44px; }
   .reelpick button:hover { border-color: var(--accent); }
@@ -739,7 +723,7 @@
         <button class="segbtn" id="tabDupes" role="tab" aria-selected="false" aria-controls="files" tabindex="-1">Duplicates <span id="dupeBadge" class="badge-n">0</span></button>
         <button class="segbtn" id="tabBin" role="tab" aria-selected="false" aria-controls="files" tabindex="-1">Bin <span id="binBadge" class="badge-n">0</span></button>
         <button class="segbtn" id="tabReels" role="tab" aria-selected="false" aria-controls="files" tabindex="-1">Reels</button>
-        <button class="segbtn" id="tabMusic" role="tab" aria-selected="false" aria-controls="files" tabindex="-1">Music</button>
+        <a class="segbtn" id="tabMusic" href="/music">Music</a>
       </div>
       <button class="iconbtn" id="refreshBtn" aria-label="Refresh" title="Refresh">↻</button>
     </div>
@@ -999,7 +983,6 @@
   }
 
   function logout() {
-    musicStop();
     if (state.token) fetch("/api/logout", { method: "POST", headers: authHeaders() }).catch(() => {});
     localStorage.removeItem("ps_pin");
     localStorage.removeItem("ps_token");
@@ -2311,20 +2294,19 @@
 
   function setFilesTab(tab) {
     filesTab = tab;
-    for (const [id, key] of [["tabFiles", "files"], ["tabDupes", "dupes"], ["tabBin", "bin"], ["tabReels", "reels"], ["tabMusic", "music"]]) {
+    for (const [id, key] of [["tabFiles", "files"], ["tabDupes", "dupes"], ["tabBin", "bin"], ["tabReels", "reels"]]) {
       const el = $(id);
       if (!el) continue;
       el.classList.toggle("on", tab === key);
       el.setAttribute("aria-selected", String(tab === key));
       el.setAttribute("tabindex", tab === key ? "0" : "-1");
     }
-    const libOnly = tab !== "reels" && tab !== "music";
+    const libOnly = tab !== "reels";
     for (const id of ["mFilters", "libTools", "mSearchHint", "mVoiceLive"]) { const el = $(id); if (el) el.hidden = !libOnly; }
-    if (tab === "reels" || tab === "music") exitSelect();
+    if (tab === "reels") exitSelect();
     updateBulkBar();
     renderTodayReelCard();
-    if (tab === "music") refreshMusicTab();
-    else if (tab === "reels") refreshReels();
+    if (tab === "reels") refreshReels();
     else if (tab === "dupes") refreshDuplicates();
     else if (tab === "bin") refreshBin();
     else refreshFiles();
@@ -2697,7 +2679,6 @@
     if (filesTab === "dupes") { return refreshDuplicates(); }
     if (filesTab === "bin") { return refreshBin(); }
     if (filesTab === "reels") { return refreshReels(); }
-    if (filesTab === "music") { return refreshMusicTab(); }
     mSearchResults = null;
     const box = $("files");
     refreshBinBadge();
@@ -3435,128 +3416,6 @@
     }).catch((e) => { upList.innerHTML = `<div class="musicempty">Could not load music: ${escapeHtml(e.message)}</div>`; sugList.innerHTML = ""; });
   }
 
-  // ---------- music player tab ----------
-  const musicPlayer = { el: null, rowKey: "", playing: false, list: [], uploaded: [], suggested: [], lang: "all", loading: false };
-  function musicKey(kind, id) { return kind + ":" + id; }
-  function musicTrackUrl(kind, t) {
-    if (kind === "online") return "/api/reels/music/" + encodeURIComponent(t.id);
-    return fileUrl(t, t.device || state.device, true);
-  }
-  function musicDownloadUrl(kind, t) {
-    if (kind === "online") return "/api/reels/music/" + encodeURIComponent(t.id) + "?download=1";
-    return fileUrl(t, t.device || state.device, false);
-  }
-  function musicAttr(kind, t) {
-    if (kind === "online") return [t.artist, t.lang, t.license].filter(Boolean).join(" · ");
-    return "Uploaded track";
-  }
-  function musicPlayerEl() {
-    if (!musicPlayer.el) {
-      const a = document.createElement("audio");
-      a.preload = "none";
-      a.addEventListener("ended", () => { musicPlayer.playing = false; renderMusicBar(); });
-      a.addEventListener("pause", () => { musicPlayer.playing = false; renderMusicBar(); });
-      a.addEventListener("play", () => { musicPlayer.playing = true; renderMusicBar(); });
-      musicPlayer.el = a;
-      document.body.appendChild(a);
-    }
-    return musicPlayer.el;
-  }
-  function musicPlay(kind, t) {
-    const key = musicKey(kind, t.id || t.sha);
-    const a = musicPlayerEl();
-    if (musicPlayer.rowKey === key) {
-      if (a.paused) a.play().catch(() => {}); else a.pause();
-      return;
-    }
-    musicPlayer.rowKey = key;
-    a.src = musicTrackUrl(kind, t);
-    a.play().catch(() => {});
-    renderMusicTab();
-  }
-  function musicStop() {
-    const a = musicPlayer.el;
-    if (a) { try { a.pause(); a.removeAttribute("src"); a.load(); } catch (e) {} }
-    musicPlayer.rowKey = ""; musicPlayer.playing = false;
-  }
-  function musicFindRow(key) {
-    for (const r of musicPlayer.list) if (musicKey(r.kind, r.t.id || r.t.sha) === key) return r;
-    return null;
-  }
-  function renderMusicBar() {
-    const bar = $("musicBar");
-    if (!bar) return;
-    const row = musicPlayer.rowKey ? musicFindRow(musicPlayer.rowKey) : null;
-    if (!row) { bar.hidden = true; return; }
-    const t = row.t;
-    const name = row.kind === "online" ? (t.title || t.id) : (t.name || "Track");
-    bar.hidden = false;
-    bar.querySelector(".mbplay").textContent = musicPlayer.playing ? "⏸" : "▶";
-    bar.querySelector(".mbplay").setAttribute("aria-label", musicPlayer.playing ? "Pause" : "Play");
-    bar.querySelector(".mbname").textContent = name;
-    bar.querySelector(".mbattr").textContent = musicAttr(row.kind, t);
-    bar.querySelector(".mbplay").onclick = () => musicPlay(row.kind, t);
-    bar.querySelectorAll("[data-mbclose]").forEach((b) => { b.onclick = () => { musicStop(); renderMusicTab(); }; });
-    bar.querySelector("[data-mbdl]").onclick = () => triggerDownload(musicDownloadUrl(row.kind, t), row.kind === "online" ? (t.title || "track") + ".mp3" : (t.name || "track"));
-  }
-  function musicRowHtml(r) {
-    const t = r.t;
-    const key = musicKey(r.kind, t.id || t.sha);
-    const cur = musicPlayer.rowKey === key;
-    const name = r.kind === "online" ? (t.title || t.id) : (t.name || "Track");
-    return `<div class="mtrow${cur ? " on" : ""}" data-mkey="${escapeHtml(key)}"><span class="grow"><span class="mtname">${escapeHtml(name)}</span><span class="mtattr">${escapeHtml(musicAttr(r.kind, t))}</span></span><span class="mtbtns"><button class="btn-ghost" data-mplay type="button" aria-label="Play ${escapeHtml(name)}">${cur && musicPlayer.playing ? "⏸" : "▶"}</button><button class="btn-ghost" data-mdl type="button" aria-label="Download ${escapeHtml(name)}">⬇</button><button class="btn-ghost" data-mreel type="button" aria-label="Add ${escapeHtml(name)} to a reel">＋Reel</button></span></div>`;
-  }
-  function filteredMusic() {
-    const lang = musicPlayer.lang;
-    const online = musicPlayer.suggested.filter((t) => lang === "all" || (t.lang || "").toLowerCase() === lang);
-    return { uploaded: musicPlayer.uploaded, online };
-  }
-  function renderMusicTab() {
-    const box = $("files");
-    if (!box || filesTab !== "music") return;
-    if (musicPlayer.loading) { box.innerHTML = `<div class="empty">Loading…</div>`; return; }
-    const { uploaded, online } = filteredMusic();
-    const langs = ["all", "hindi", "bhojpuri", "english"];
-    const langLabels = { all: "All", hindi: "Hindi", bhojpuri: "Bhojpuri", english: "English" };
-    const bar = `<div class="musicbar" id="musicBar" hidden><button class="mbplay" type="button" aria-label="Play">▶</button><span class="mbinfo"><span class="mbname"></span><span class="mbattr"></span></span><span class="mtbtns"><button class="btn-ghost" data-mbdl type="button" aria-label="Download track">⬇</button><button class="btn-ghost" data-mbclose type="button" aria-label="Stop">✕</button></span></div>`;
-    let html = bar;
-    html += `<div class="musiclang" role="group" aria-label="Music language">${langs.map((l) => `<button type="button" data-mlang="${l}" class="${musicPlayer.lang === l ? "on" : ""}" aria-pressed="${musicPlayer.lang === l}">${langLabels[l]}</button>`).join("")}</div>`;
-    html += `<div class="reelsec">Suggested music</div>`;
-    if (!online.length) html += `<div class="musicempty">No suggested tracks for this filter — the owner can add online music in Settings → Reels &amp; music, or upload audio.</div>`;
-    else html += online.map((t) => musicRowHtml({ kind: "online", t })).join("");
-    html += `<div class="reelsec">Uploaded tracks</div>`;
-    if (!uploaded.length) html += `<div class="musicempty">No uploaded audio in the library yet.</div>`;
-    else html += uploaded.map((t) => musicRowHtml({ kind: "uploaded", t })).join("");
-    box.innerHTML = html;
-    box.querySelectorAll("[data-mlang]").forEach((b) => { b.onclick = () => { musicPlayer.lang = b.dataset.mlang; renderMusicTab(); }; });
-    box.querySelectorAll(".mtrow").forEach((rowEl) => {
-      const key = rowEl.dataset.mkey;
-      const r = musicFindRow(key); if (!r) return;
-      rowEl.querySelector("[data-mplay]").onclick = () => musicPlay(r.kind, r.t);
-      rowEl.querySelector("[data-mdl]").onclick = () => triggerDownload(musicDownloadUrl(r.kind, r.t), r.kind === "online" ? (r.t.title || "track") + ".mp3" : (r.t.name || "track"));
-      rowEl.querySelector("[data-mreel]").onclick = () => openAddToReelSheet(r.kind, r.t);
-    });
-    renderMusicBar();
-  }
-  async function refreshMusicTab() {
-    musicPlayer.loading = true;
-    renderMusicTab();
-    try {
-      const { j } = await reelsJson("/api/reels/music?device=" + encodeURIComponent(state.device) + "&_=" + Date.now());
-      if (!j.ok) throw new Error(j.error || "music list failed");
-      musicPlayer.uploaded = j.uploaded || [];
-      musicPlayer.suggested = j.suggested || [];
-    } catch (e) {
-      musicPlayer.uploaded = []; musicPlayer.suggested = [];
-      toast("Could not load music: " + e.message, 4000);
-    }
-    musicPlayer.loading = false;
-    musicPlayer.list = [
-      ...musicPlayer.suggested.map((t) => ({ kind: "online", t })),
-      ...musicPlayer.uploaded.map((t) => ({ kind: "uploaded", t })),
-    ];
-    renderMusicTab();
-  }
   function openAddToReelSheet(kind, t) {
     const name = kind === "online" ? (t.title || t.id) : (t.name || "Track");
     const body = document.createElement("div");
@@ -3808,12 +3667,11 @@
     wireSendCard();
     $("startBtn").addEventListener("click", startSync);
     $("stopBtn").addEventListener("click", stopSync);
-    $("refreshBtn").addEventListener("click", () => { if (filesTab === "dupes") refreshDuplicates(); else if (filesTab === "bin") refreshBin(); else if (filesTab === "reels") refreshReels(); else if (filesTab === "music") refreshMusicTab(); else refreshFiles(); if (reelPlayer.active) reloadReel(reelPlayer.reel.id).then((ok) => { if (ok && reelPlayer.active) showReelItem(); }); else loadReels(true); });
+    $("refreshBtn").addEventListener("click", () => { if (filesTab === "dupes") refreshDuplicates(); else if (filesTab === "bin") refreshBin(); else if (filesTab === "reels") refreshReels(); else refreshFiles(); if (reelPlayer.active) reloadReel(reelPlayer.reel.id).then((ok) => { if (ok && reelPlayer.active) showReelItem(); }); else loadReels(true); });
     $("tabFiles").addEventListener("click", () => setFilesTab("files"));
     $("tabDupes").addEventListener("click", () => setFilesTab("dupes"));
     $("tabBin").addEventListener("click", () => setFilesTab("bin"));
     $("tabReels").addEventListener("click", () => setFilesTab("reels"));
-    $("tabMusic").addEventListener("click", () => setFilesTab("music"));
     $("logoutBtn").addEventListener("click", logout);
 
     setAuthMode("login");
