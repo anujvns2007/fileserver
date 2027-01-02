@@ -4124,6 +4124,16 @@ async fn reels_music_handler(req: &mut Request, depot: &mut Depot, res: &mut Res
         .unwrap_or_default();
     let mood = q.get("mood").cloned().unwrap_or_default();
     let lang = q.get("lang").cloned().unwrap_or_default();
+    let query = q.get("q").cloned().unwrap_or_default();
+    let offset: usize = q.get("offset").and_then(|v| v.parse().ok()).unwrap_or(0);
+    // Catalogue paging: the bundled catalogue has thousands of tracks, so `all`
+    // is a page (default 100, max 500). `limit=0` returns every match.
+    let limit_raw: usize = q.get("limit").and_then(|v| v.parse().ok()).unwrap_or(100);
+    let limit = if limit_raw == 0 {
+        usize::MAX
+    } else {
+        limit_raw.min(500)
+    };
     let raw_dev = requested_device(req);
     let device = if raw_dev.is_empty() {
         None
@@ -4134,7 +4144,7 @@ async fn reels_music_handler(req: &mut Request, depot: &mut Depot, res: &mut Res
                 return json_resp(
                     res,
                     StatusCode::OK,
-                    json!({"ok": true, "uploaded": [], "suggested": []}),
+                    json!({"ok": true, "uploaded": [], "suggested": [], "all": [], "total": 0, "offset": 0, "limit": limit_raw}),
                 )
             }
         }
@@ -4151,9 +4161,11 @@ async fn reels_music_handler(req: &mut Request, depot: &mut Depot, res: &mut Res
         json!({
             "id": t.id, "title": t.title, "artist": t.artist, "license": t.license,
             "url": t.url, "duration": t.duration, "tags": t.tags, "lang": t.lang,
+            "quality": t.quality, "album": t.album,
         })
     };
-    let (suggested, all): (Vec<Value>, Vec<Value>) = if cfg.allow_online_music {
+    const SUGGEST_LIMIT: usize = 40;
+    let (suggested, all, total): (Vec<Value>, Vec<Value>, usize) = if cfg.allow_online_music {
         let assets = assets_dir_of(st, engine);
         let reels_dir = engine.reels_dir().to_path_buf();
         let cfg2 = cfg.clone();
@@ -4165,18 +4177,32 @@ async fn reels_music_handler(req: &mut Request, depot: &mut Depot, res: &mut Res
         let today = crate::reels::today_local(cfg.tz_offset_hours);
         let mood_opt = (!mood.trim().is_empty()).then_some(mood.as_str());
         let lang_opt = (!lang.trim().is_empty()).then_some(lang.as_str());
-        let suggested = crate::reels::music::suggest_with(&tracks, mood_opt, lang_opt, &today)
+        let q_opt = (!query.trim().is_empty()).then_some(query.as_str());
+        let suggested: Vec<Value> =
+            crate::reels::music::suggest_with(&tracks, mood_opt, lang_opt, &today)
+                .iter()
+                .take(SUGGEST_LIMIT)
+                .map(&track_json)
+                .collect();
+        let matched = crate::reels::music::filter_tracks(&tracks, q_opt, lang_opt);
+        let total = matched.len();
+        let page: Vec<Value> = matched
             .iter()
+            .skip(offset)
+            .take(limit)
             .map(&track_json)
             .collect();
-        (suggested, tracks.iter().map(&track_json).collect())
+        (suggested, page, total)
     } else {
-        (Vec::new(), Vec::new())
+        (Vec::new(), Vec::new(), 0)
     };
     json_resp(
         res,
         StatusCode::OK,
-        json!({"ok": true, "uploaded": uploaded, "suggested": suggested, "all": all}),
+        json!({
+            "ok": true, "uploaded": uploaded, "suggested": suggested, "all": all,
+            "total": total, "offset": offset.min(usize::MAX), "limit": limit_raw,
+        }),
     )
 }
 
@@ -4209,21 +4235,49 @@ async fn reels_music_zip_handler(req: &mut Request, depot: &mut Depot, res: &mut
         .get("lang")
         .map(|l| l.trim().to_ascii_lowercase())
         .unwrap_or_default();
+    let query = q.get("q").cloned().unwrap_or_default();
+    // The catalogue has thousands of tracks, so a "download all" ZIP is bounded:
+    // `ids=a,b,c` names exact tracks; otherwise up to `limit` (default 25, max 100)
+    // matches are picked, already-cached tracks first so repeats stay fast.
+    let ids: Vec<String> = q
+        .get("ids")
+        .map(|v| {
+            v.split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .take(100)
+                .collect()
+        })
+        .unwrap_or_default();
+    let limit: usize = q
+        .get("limit")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(25)
+        .clamp(1, 100);
     let assets = assets_dir_of(st, engine);
     let reels_dir = engine.reels_dir().to_path_buf();
     let audio_dir = reels_dir.join("audio");
     let cfg2 = cfg.clone();
     let lang_for_zip = lang.clone();
+    let query_for_zip = query.clone();
+    let ids_for_zip = ids.clone();
     let built = tokio::task::spawn_blocking(move || -> Result<std::path::PathBuf, String> {
-        let tracks: Vec<crate::reels::music::Track> =
-            crate::reels::music::load_catalogue(&assets, &reels_dir, &cfg2)
-                .into_iter()
-                .filter(|t| {
-                    lang_for_zip.is_empty()
-                        || lang_for_zip == "all"
-                        || t.lang.trim().eq_ignore_ascii_case(&lang_for_zip)
-                })
-                .collect();
+        let all = crate::reels::music::load_catalogue(&assets, &reels_dir, &cfg2);
+        let mut tracks: Vec<crate::reels::music::Track> = if !ids_for_zip.is_empty() {
+            ids_for_zip
+                .iter()
+                .filter_map(|id| all.iter().find(|t| t.id == *id).cloned())
+                .collect()
+        } else {
+            let lang_opt = (!lang_for_zip.is_empty()).then_some(lang_for_zip.as_str());
+            let q_opt = (!query_for_zip.trim().is_empty()).then_some(query_for_zip.as_str());
+            let mut matched = crate::reels::music::filter_tracks(&all, q_opt, lang_opt);
+            // Cached tracks go first so a repeated ZIP never waits on the network.
+            matched.sort_by_key(|t| crate::reels::music::cached_for(t, &audio_dir).is_none());
+            matched.truncate(limit);
+            matched
+        };
+        tracks.truncate(if ids_for_zip.is_empty() { limit } else { 100 });
         if tracks.is_empty() {
             return Err("no tracks".into());
         }

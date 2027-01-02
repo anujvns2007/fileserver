@@ -201,13 +201,19 @@
   .mpseek input[type=range] { flex: 1; accent-color: var(--accent); min-width: 0; }
   .mpseek span { flex: none; width: 38px; text-align: center; }
 
-  .mpsec { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 4px 0 8px; }
-  .mpsec h2 { font-size: 12px; font-weight: 750; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0; }
+  .mpsec { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 4px 0 8px; flex-wrap: wrap; }
+  .mpsec h2 { font-size: 12px; font-weight: 750; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .btn-soft { border: 1.5px solid var(--accent); background: var(--accent-soft); color: var(--accent); border-radius: 999px; padding: 7px 13px; font-size: 12px; font-weight: 700; min-height: 36px; white-space: nowrap; }
   .btn-soft:disabled { opacity: .55; }
   .mpchips { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
   .mpchips button { border: 1.5px solid var(--line); background: var(--field); color: var(--muted); border-radius: 999px; padding: 6px 12px; font-size: 12px; font-weight: 650; min-height: 34px; }
   .mpchips button.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+  .mpsearch { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+  .mpsearch input { flex: 1; min-width: 0; font: inherit; font-size: 15px; color: var(--ink); background: var(--field); border: 1.5px solid var(--line); border-radius: 12px; padding: 10px 12px; min-height: 44px; }
+  .mpsearch input:focus { outline: 3px solid var(--accent); outline-offset: 1px; }
+  .mpmore { display: block; width: 100%; margin-top: 10px; border: 1.5px solid var(--line); background: var(--field); color: var(--ink); border-radius: 12px; padding: 11px 14px; font-size: 14px; font-weight: 650; min-height: 46px; }
+  .mpmore:disabled { opacity: .6; }
+  .mpmore[hidden] { display: none; }
 
   .mtlist { display: flex; flex-direction: column; gap: 8px; }
   .mtrow { display: flex; align-items: center; gap: 10px; border: 1.5px solid var(--line); border-radius: 14px; padding: 8px; background: var(--card); }
@@ -280,11 +286,13 @@
 </section>
 
 <div class="mpsec">
-  <h2 id="catHead">Suggested music</h2>
-  <button class="btn-soft" id="dlAllBtn" type="button">⬇ Download all as ZIP</button>
+  <h2 id="catHead">High-quality music</h2>
+  <button class="btn-soft" id="dlAllBtn" type="button">⬇ Download shown as ZIP</button>
 </div>
+<div class="mpsearch"><input type="search" id="mpSearch" placeholder="Search songs, artists, films…" aria-label="Search music" autocomplete="off" spellcheck="false"></div>
 <div class="mpchips" id="langChips" role="group" aria-label="Music language"></div>
 <div class="mtlist" id="onlineList"><div class="mpempty">Loading…</div></div>
+<button class="mpmore" id="mpMore" type="button" hidden>Load more</button>
 
 <div class="mpsec" style="margin-top:22px">
   <h2>Uploaded tracks</h2>
@@ -312,7 +320,8 @@
   applyTheme((() => { try { return localStorage.getItem("ps_theme") || "indigo"; } catch (e) { return "indigo"; } })());
   $("themeSelect").addEventListener("change", () => applyTheme($("themeSelect").value));
 
-  const state = { device: "", token: "", online: [], uploaded: [], all: [], lang: "all", list: [] };
+  const PAGE = 50;
+  const state = { device: "", token: "", online: [], uploaded: [], lang: "all", q: "", total: 0, loading: false, list: [] };
 
   function escapeHtml(s) {
     return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -365,7 +374,7 @@
     return kind === "online" ? (t.title || t.id) : (t.name || "Track");
   }
   function trackAttr(kind, t) {
-    if (kind === "online") return [t.artist, t.lang, t.license].filter(Boolean).join(" · ");
+    if (kind === "online") return [t.artist, t.quality, t.license].filter(Boolean).join(" · ");
     return "Uploaded track";
   }
   function trackKey(kind, t) { return kind + ":" + (t.id || t.stored_as || t.sha); }
@@ -387,8 +396,8 @@
       a.addEventListener("play", () => { player.playing = true; contact(); renderPlayer(); });
       a.addEventListener("playing", () => { player.playing = true; player.loading = false; player.loadedOnce = true; player.errorFor = ""; contact(); renderPlayer(); });
       a.addEventListener("loadeddata", () => { player.loadedOnce = true; });
-      a.addEventListener("pause", () => { player.playing = false; contact(); renderPlayer(); });
-      a.addEventListener("waiting", () => { player.loading = true; renderPlayer(); });
+      a.addEventListener("pause", () => { player.playing = false; player.loading = false; contact(); renderPlayer(); });
+      a.addEventListener("waiting", () => { if (!player.loadedOnce) { player.loading = true; renderPlayer(); } });
       a.addEventListener("canplay", () => { player.loading = false; renderPlayer(); });
       a.addEventListener("loadedmetadata", () => { renderPlayer(); });
       a.addEventListener("timeupdate", () => { if (!player.seeking) renderSeek(); });
@@ -477,10 +486,22 @@
     seek.disabled = !dur;
     seek.value = dur ? String(Math.round((cur / dur) * 1000)) : "0";
   }
+  function syncRowButtons() {
+    const a = player.el;
+    const playing = !!(a && !a.paused && player.key);
+    document.querySelectorAll(".mtrow[data-mkey] [data-mplay].play").forEach((b) => {
+      const row = b.closest(".mtrow");
+      const cur = row && row.dataset.mkey === player.key;
+      b.textContent = cur ? (playing ? "⏸" : (player.loading ? "…" : "▶")) : "▶";
+      b.setAttribute("aria-label", (cur && playing ? "Pause " : "Play ") + (row ? row.querySelector(".mtname").textContent : "track"));
+      if (row) row.classList.toggle("on", !!cur);
+    });
+  }
   function renderPlayer() {
     const r = currentRow();
     const a = player.el;
     const playing = !!(a && !a.paused && player.key && r);
+    syncRowButtons();
     $("npPlay").textContent = player.loading ? "…" : (playing ? "⏸" : "▶");
     $("npPlay").setAttribute("aria-label", player.loading ? "Loading" : (playing ? "Pause" : "Play"));
     $("npDownload").disabled = !r;
@@ -522,12 +543,11 @@
       `</span></div>`;
   }
   function filteredOnline() {
-    const lang = state.lang;
-    return state.online.filter((t) => lang === "all" || (t.lang || "").toLowerCase() === lang);
+    return state.online;
   }
   function rebuildList() {
     state.list = [
-      ...filteredOnline().map((t) => ({ kind: "online", t })),
+      ...state.online.map((t) => ({ kind: "online", t })),
       ...state.uploaded.map((t) => ({ kind: "uploaded", t })),
     ];
     if (player.key && !currentRow()) {
@@ -552,17 +572,30 @@
     });
   }
   function renderLists() {
-    const online = filteredOnline();
+    const online = state.online;
     const ol = $("onlineList");
-    ol.innerHTML = online.length ? online.map((t) => rowHtml({ kind: "online", t })).join("")
-      : `<div class="mpempty">No suggested tracks — online music may be turned off, or the catalogue could not be loaded. Upload audio or enable it in Settings → Reels &amp; music on the computer.</div>`;
-    bindRows(ol);
+    if (state.loading && !online.length) {
+      ol.innerHTML = `<div class="mpempty">Loading…</div>`;
+    } else if (!online.length) {
+      ol.innerHTML = state.q.trim()
+        ? `<div class="mpempty">No songs match “${escapeHtml(state.q.trim())}”${state.lang !== "all" ? " in " + escapeHtml(state.lang) : ""}. Try another word or language.</div>`
+        : `<div class="mpempty">No tracks — online music may be turned off, or the catalogue could not be loaded. Upload audio or enable it in Settings → Reels &amp; music on the computer.</div>`;
+    } else {
+      ol.innerHTML = online.map((t) => rowHtml({ kind: "online", t })).join("");
+      bindRows(ol);
+    }
     const ul = $("uploadedList");
     ul.innerHTML = state.uploaded.length ? state.uploaded.map((t) => rowHtml({ kind: "uploaded", t })).join("")
       : `<div class="mpempty">No uploaded audio in the library yet — send an MP3 from the phone page to play it here.</div>`;
     bindRows(ul);
-    $("dlAllBtn").disabled = !state.online.length;
-    $("catHead").textContent = `Suggested music (${state.online.length})`;
+    const shown = online.length;
+    $("dlAllBtn").disabled = !shown;
+    $("mpMore").hidden = !(shown < state.total);
+    $("mpMore").disabled = state.loading;
+    $("mpMore").textContent = state.loading ? "Loading…" : `Load more (${shown} of ${state.total})`;
+    $("catHead").textContent = state.q.trim() || state.lang !== "all"
+      ? `High-quality music · ${state.total} match${state.total === 1 ? "" : "es"}`
+      : `High-quality music · ${state.total} songs`;
   }
   function renderAll() { renderLists(); renderPlayer(); }
 
@@ -644,9 +677,12 @@
   $("dlAllBtn").onclick = () => {
     const btn = $("dlAllBtn");
     if (btn.disabled) return;
-    toast("Preparing ZIP of " + state.online.length + " tracks — the server fetches each one once…", 3500);
+    const ids = state.online.slice(0, 100).map((t) => t.id).join(",");
+    if (!ids) return;
+    const n = Math.min(state.online.length, 100);
+    toast("Preparing ZIP of " + n + " track" + (n === 1 ? "" : "s") + " — the server fetches each one once…", 3500);
     const a = document.createElement("a");
-    a.href = "/api/reels/music/all.zip" + (state.lang !== "all" ? "?lang=" + encodeURIComponent(state.lang) : "");
+    a.href = "/api/reels/music/all.zip?ids=" + encodeURIComponent(ids);
     a.download = "photosync-music.zip"; a.rel = "noopener"; a.style.display = "none";
     document.body.appendChild(a); a.click(); a.remove();
   };
@@ -672,8 +708,39 @@
     const langs = [["all", "All"], ["hindi", "Hindi"], ["bhojpuri", "Bhojpuri"], ["english", "English"]];
     $("langChips").innerHTML = langs.map(([k, l]) => `<button type="button" data-mlang="${k}" class="${state.lang === k ? "on" : ""}" aria-pressed="${state.lang === k}">${l}</button>`).join("");
     $("langChips").querySelectorAll("[data-mlang]").forEach((b) => {
-      b.onclick = () => { state.lang = b.dataset.mlang; rebuildList(); renderChips(); renderAll(); };
+      b.onclick = () => { state.lang = b.dataset.mlang; renderChips(); loadCatalog(true); };
     });
+  }
+  async function loadCatalog(reset) {
+    if (state.loading) return;
+    if (reset) { state.online = []; state.total = 0; }
+    state.loading = true;
+    renderLists();
+    const params = new URLSearchParams({ offset: String(reset ? 0 : state.online.length), limit: String(PAGE) });
+    if (state.lang !== "all") params.set("lang", state.lang);
+    if (state.q.trim()) params.set("q", state.q.trim());
+    if (state.device) params.set("device", state.device);
+    try {
+      const r = await fetch("/api/reels/music?" + params.toString() + "&_=" + Date.now(), { cache: "no-store", headers: authHeaders() });
+      const j = await r.json().catch(() => ({}));
+      if (r.status === 401) { $("loginNotice").hidden = false; state.loading = false; return; }
+      if (!r.ok || !j.ok) throw new Error(j.error || ("HTTP " + r.status));
+      state.uploaded = Array.isArray(j.uploaded) ? j.uploaded : state.uploaded;
+      const page = Array.isArray(j.all) ? j.all : [];
+      if (state.q.trim() || state.lang !== "all" || state.online.length) {
+        state.online = reset ? page : state.online.concat(page);
+      } else {
+        // no filter: first page of the full catalogue (the server pages `all`)
+        state.online = reset ? page : state.online.concat(page);
+      }
+      state.total = typeof j.total === "number" ? j.total : state.online.length;
+    } catch (e) {
+      if (reset) state.online = [];
+      toast("Could not load music: " + e.message, 4000);
+    }
+    state.loading = false;
+    rebuildList();
+    renderAll();
   }
   async function load() {
     state.token = localStorage.getItem("ps_token") || "";
@@ -685,25 +752,17 @@
       if (me.ok && j.ok) { if (!state.device) state.device = j.username || j.slug || ""; }
       else if (!state.token) { $("loginNotice").hidden = false; }
     } catch (e) {}
-    const hdr = authHeaders();
-    const q = "/api/reels/music?" + (state.device ? "device=" + encodeURIComponent(state.device) + "&" : "") + "_=" + Date.now();
-    try {
-      const r = await fetch(q, { cache: "no-store", headers: hdr });
-      const j = await r.json().catch(() => ({}));
-      if (r.status === 401) { $("loginNotice").hidden = false; return; }
-      if (!r.ok || !j.ok) throw new Error(j.error || ("HTTP " + r.status));
-      state.uploaded = Array.isArray(j.uploaded) ? j.uploaded : [];
-      // Include every catalogue track (suggested is mood-rotated; `all` is the full list).
-      state.online = Array.isArray(j.all) ? j.all : (Array.isArray(j.suggested) ? j.suggested : []);
-    } catch (e) {
-      $("onlineList").innerHTML = `<div class="mpempty">Could not load music: ${escapeHtml(e.message)}</div>`;
-      state.online = [];
-    }
-    rebuildList();
     renderChips();
-    renderAll();
+    await loadCatalog(true);
     loadReels();
   }
+  let searchTimer = 0;
+  $("mpSearch").addEventListener("input", () => {
+    state.q = $("mpSearch").value;
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => loadCatalog(true), 250);
+  });
+  $("mpMore").addEventListener("click", () => loadCatalog(false));
   load();
 })();
 </script>

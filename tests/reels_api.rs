@@ -618,10 +618,11 @@ async fn music_all_zip_bundles_every_catalogue_track() {
     assert_eq!(code, 200, "{v}");
 
     let addr: SocketAddr = format!("127.0.0.1:{}", s.port).parse().unwrap();
+    // Explicit track ids: the zip carries exactly those tracks.
     let (code, hdrs, body) = fileserver::transport::http_request(
         addr,
         Method::GET,
-        "/api/reels/music/all.zip?lang=bhojpuri",
+        "/api/reels/music/all.zip?ids=stub-bhojpuri",
         vec![],
         vec![],
     )
@@ -636,30 +637,31 @@ async fn music_all_zip_bundles_every_catalogue_track() {
         .get("content-disposition")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    assert!(
-        disp.starts_with("attachment") && disp.contains("bhojpuri"),
-        "{disp}"
-    );
-    // The bundled tracks are included plus the stub (appended at the end of the catalogue).
+    assert!(disp.starts_with("attachment"), "{disp}");
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(body)).expect("valid zip");
     let names: Vec<String> = (0..archive.len())
         .map(|i| archive.by_index(i).unwrap().name().to_string())
         .collect();
-    assert!(
-        names.iter().any(|n| n == "Stub Bhojpuri Song - Tester.mp3"),
-        "stub track should be in the zip: {names:?}"
-    );
-    assert!(
-        names
-            .iter()
-            .all(|n| n.to_ascii_lowercase().ends_with(".mp3")),
-        "all entries should be audio: {names:?}"
-    );
+    assert_eq!(names, vec!["Stub Bhojpuri Song - Tester.mp3"], "{names:?}");
     // Read the stub entry back: its content matches the stub payload.
     let mut entry = archive.by_name("Stub Bhojpuri Song - Tester.mp3").unwrap();
     let mut data = Vec::new();
     std::io::Read::read_to_end(&mut entry, &mut data).unwrap();
     assert_eq!(data.len(), 8000);
+    // A filtered ZIP is bounded by `limit` even for a large catalogue; the
+    // `q=` filter keeps this test on the local stub (no archive.org downloads).
+    let (code, _, body) = fileserver::transport::http_request(
+        addr,
+        Method::GET,
+        "/api/reels/music/all.zip?q=stub&limit=1",
+        vec![],
+        vec![],
+    )
+    .await
+    .unwrap();
+    assert_eq!(code, 200);
+    let archive = zip::ZipArchive::new(std::io::Cursor::new(body)).expect("valid zip");
+    assert_eq!(archive.len(), 1, "limit=1 must bound the zip");
     // The zip is a temp archive: nothing left behind in the audio dir.
     let leftovers: Vec<_> = std::fs::read_dir(s.dest.join("reels").join("audio"))
         .unwrap()
@@ -1006,24 +1008,89 @@ async fn music_track_streams_with_range_and_downloads_as_attachment() {
         sug.iter().all(|t| t["lang"] == "bhojpuri"),
         "lang filter must narrow to bhojpuri: {v}"
     );
-    // `all` always carries the full catalogue (the music page lists every track).
+    // `all` is a page of the filtered catalogue; `total` counts every match.
     let all = v["all"].as_array().unwrap();
     assert!(
         all.iter()
             .any(|t| t["id"] == "stub-bhojpuri" && t["lang"] == "bhojpuri"),
         "all must include the stub track: {v}"
     );
+    assert_eq!(v["total"].as_u64(), Some(all.len() as u64), "{v}");
     assert!(
-        all.len() > sug.len(),
-        "full catalogue ({}) should exceed a single-language filter ({})",
-        all.len(),
+        all.iter().all(|t| t["lang"] == "bhojpuri"),
+        "all honours the lang filter: {v}"
+    );
+    // Paging: limit/offset slice the same filtered list.
+    let (code, p1) = req(
+        s.port,
+        Method::GET,
+        "/api/reels/music?lang=bhojpuri&limit=2&offset=0",
+        vec![],
+        vec![],
+    )
+    .await;
+    assert_eq!(code, 200, "{p1}");
+    let (code, p2) = req(
+        s.port,
+        Method::GET,
+        "/api/reels/music?lang=bhojpuri&limit=2&offset=2",
+        vec![],
+        vec![],
+    )
+    .await;
+    assert_eq!(code, 200, "{p2}");
+    assert_eq!(p1["all"].as_array().unwrap().len(), 2, "{p1}");
+    assert_eq!(p2["all"].as_array().unwrap().len(), 2, "{p2}");
+    assert_eq!(p1["total"], v["total"], "{p1}");
+    let first_ids: Vec<&str> = p1["all"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].as_str().unwrap())
+        .collect();
+    let second_ids: Vec<&str> = p2["all"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].as_str().unwrap())
+        .collect();
+    assert_ne!(first_ids, second_ids, "offset must advance the page");
+    // Free-text search matches title, artist or album.
+    let (code, qv) = req(
+        s.port,
+        Method::GET,
+        "/api/reels/music?q=stub%20bhojpuri",
+        vec![],
+        vec![],
+    )
+    .await;
+    assert_eq!(code, 200, "{qv}");
+    let hits = qv["all"].as_array().unwrap();
+    assert_eq!(hits.len(), 1, "{qv}");
+    assert_eq!(hits[0]["id"], "stub-bhojpuri", "{qv}");
+    assert_eq!(qv["total"].as_u64(), Some(1), "{qv}");
+    let (code, none) = req(
+        s.port,
+        Method::GET,
+        "/api/reels/music?q=zzzz-no-such-song",
+        vec![],
+        vec![],
+    )
+    .await;
+    assert_eq!(code, 200, "{none}");
+    assert_eq!(none["all"].as_array().unwrap().len(), 0, "{none}");
+    assert_eq!(none["total"].as_u64(), Some(0), "{none}");
+    // Suggested stays capped so the reels picker never renders thousands of buttons.
+    assert!(
+        sug.len() <= 40,
+        "suggested should be capped at 40, got {}",
         sug.len()
     );
     // Filtering by another language yields nothing from the stub.
     let (code, v) = req(
         s.port,
         Method::GET,
-        "/api/reels/music?lang=hindi",
+        "/api/reels/music?lang=hindi&limit=500",
         vec![],
         vec![],
     )
@@ -1031,6 +1098,14 @@ async fn music_track_streams_with_range_and_downloads_as_attachment() {
     assert_eq!(code, 200, "{v}");
     assert!(
         v["suggested"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| t["id"] != "stub-bhojpuri"),
+        "{v}"
+    );
+    assert!(
+        v["all"]
             .as_array()
             .unwrap()
             .iter()
