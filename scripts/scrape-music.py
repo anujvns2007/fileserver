@@ -43,6 +43,42 @@ ORIGINAL_KEEP_QUALITY = {
     "en-doze-jazz-guys": "320 kbps MP3",
 }
 
+# Modern hit collections (2010s-2020s Bollywood / English hits): archive.org items
+# uploaded as personal music libraries. Each folder maps to a mood/language tag.
+MODERN_ITEMS = {
+    "non-stop-party-jukebox-2024": {
+        "Arijit": "hindi", "Mood-off": "hindi", "Old-Songs": "hindi", "Party": "hindi",
+        "Mashup-Songs": "hindi", "Punjabi-Songs": "punjabi", "Love-Songs": "hindi",
+        "English-Songs": "english", "Devotional": "devotional", "Chill": "hindi",
+    },
+    "DownloadBollywoodSongs_201603": "hindi",
+    "Songs.PK03EkVillainZaroorat": "hindi",
+    "2018HindiSongs": "hindi",
+}
+# Popularity tiers: archive.org download counts are per-item, so a large 1920s
+# jazz archive (90k+ downloads) would otherwise outrank every modern hit.
+# Tier bases keep modern hits on top and let the plays boost (+1000) matter.
+POP_MODERN = 50_000
+POP_HINDI = 30_000
+POP_ENGLISH = 8_000
+POP_BHOJPURI = 5_000
+
+# YouTube upload-title noise: "| T-Series", "Full Video Song", "(Lyrics)", "4K" ...
+_TITLE_NOISE_RE = re.compile(
+    r"\s*(?:\||\b(?:full\s+video(?:\s+song)?|video\s+song|official\s+video|official\s+audio|"
+    r"lyrical|lyrics?|audio\s+song|full\s+song|song|video|4k|hd|remastered(?:\s+\d{4})?|"
+    r"with\s+lyrics|visualizer|title\s+track)\b|\[[^\]]*\]|\([^)]*\))\s*",
+    re.IGNORECASE,
+)
+_UPLOADER_RE = re.compile(
+    r"\b(?:7clouds|taj\s+tracks|vibe\s+music|awelyrics|aqua\s+lyrics|superblyrics|"
+    r"syr?ebralvibes|pillow|t-series|sony\s*music(?:\s+india)?|zee\s+music(?:\s+company)?|"
+    r"yrf|tips\s+official|universal\s+music\s+india|saregama\s+music|ishtar\s+music|"
+    r"dm\s*-\s*desi\s+melodies|indie\s+music\s+label|the\s*vibe\s+guide|"
+    r"the\s*machinima\s*music|sleepy\s*cat|rachel\s*gardner|song\s+lyrics\s+hd)\b",
+    re.IGNORECASE,
+)
+
 TAG_WORDS = [
     ("devotional", r"\b(bhajan|aarti|chalisa|kirtan|stuti|mantra|shiv|krishna|ram|hanuman|ganesh|devi|maiya|mata|puja|vrat)\b"),
     ("romantic", r"\b(pyaar|pyar|ishq|love|mohabbat|dil|jaan|sanam|sajna|sajaniya|piya|dilbar|hamdam)\b"),
@@ -294,6 +330,313 @@ def clean_english_title(title):
     return t
 
 
+_NOISE_WORDS_RE = re.compile(
+    r"\b(?:full\s+video(?:\s+song)?|video\s+song|official\s+video|official\s+audio|"
+    r"lyrical|lyrics?|audio\s+song|full\s+song|song|video|4k|hd|remastered(?:\s+\d{4})?|"
+    r"with\s+lyrics|visualizer|title\s+track|subtitled|letra|video\s+with\s+lyrics|lyric|"
+    r"top\s+20|most\s+viewed|new|latest|hit|hits|version|reprise|unplugged|official)\b",
+    re.IGNORECASE,
+)
+_UPLOADER_HINTS = (
+    "7clouds", "lyrics", "lyric", "music", "official", "records", "sound", "vibes",
+    "playlist", "channel", "vevo", "clip", "status", "edit", "remix", "lofi", "beat",
+)
+_WEB_RIP_RE = re.compile(
+    r"(?:@\s*)?(?:mp3hungama|downloadming|pagalworld|songs\.pk|songspk|djmaza|wapking|djwaleybabu|"
+    r"songsdl|mp3song|mymp3song|djmazainfo|songspk\.me|mp3\.ru|songspk\.name|\.info|\.se|\.la|\.fm)"
+    r"\s*[\w.-]*\.?(?:com|net|info|se|la|fm|in|me|sx|name)?",
+    re.IGNORECASE,
+)
+_UPLOADERS = {
+    "7clouds", "taj tracks", "vibe music", "awelyrics", "aqua lyrics", "superblyrics",
+    "pillow", "t-series", "sony music india", "sony music", "zee music company",
+    "yrf", "tips official", "universal music india", "saregama music", "ishtar music",
+    "dm - desi melodies", "indie music label", "the vibe guide", "the machinima music",
+    "sleepy cat", "rachel gardner", "song lyrics hd", "vibe lyrics", "lyric top songs",
+    "music tainment tv", "escape lyrics", "taz network", "jiana music", "young pilgrim music",
+    "unique vibes", "lit lyrics", "hype music", "rap samurai", "the sound spot",
+    "t-series bollywood classics", "ishtar punjabi", "bollywood classics", "various artists",
+}
+# Popular singers used to recover the artist from YouTube upload titles.
+_SINGERS = [
+    "Arijit Singh", "Shreya Ghoshal", "Sonu Nigam", "Udit Narayan", "Kumar Sanu", "Alka Yagnik",
+    "Lata Mangeshkar", "Kishore Kumar", "Mohammed Rafi", "Asha Bhosle", "Hemant Kumar",
+    "Sunidhi Chauhan", "Kavita Krishnamurthy", "Anuradha Paudwal", "Sadhana Sargam", "Abhijeet",
+    "K. K.", "KK", "Mohit Chauhan", "Atif Aslam", "Rahat Fateh Ali Khan", "Jubin Nautiyal",
+    "B Praak", "Neha Kakkar", "Badshah", "Mika Singh", "Guru Randhawa", "Diljit Dosanjh",
+    "Harrdy Sandhu", "Daler Mehndi", "Yo Yo Honey Singh", "Honey Singh", "Tony Kakkar",
+    "Darshan Raval", "Armaan Malik", "Amaal Mallik", "Vishal Mishra", "Palak Muchhal",
+    "Shilpa Rao", "Rekha Bhardwaj", "Jagjit Singh", "Manna Dey", "Talat Mahmood",
+    "Shamshad Begum", "Sukhwinder Singh", "Mamta Sharma", "Tulsi Kumar", "Asees Kaur",
+    "Pritam", "Amit Trivedi", "Sachin-Jigar", "Ajay-Atul", "Mithoon", "Tanishk Bagchi",
+    "Shreya", "Sonu", "Shaan", "Kailash Kher", "Kavita", "Alka", "Udit", "Asha", "Lata", "Kishore",
+    "Abhijit", "Sadhana", "Arijit", "Neha", "Badshah", "Vilen", "Asim Azhar", "Momina Mustehsan",
+    "Arjun Kanungo", "Gajendra Verma", "Hukam Ali",
+]
+
+
+def _is_uploader(name):
+    n = clean(name or "").lower()
+    if not n or re.fullmatch(r"[\W\d_]*", n):
+        return True
+    if n in _UPLOADERS:
+        return True
+    for w in ("vevo", "official", "records", "songs", "tracks", "playlist", "channel",
+              "classics", "bollywood", "label", "cinema", "entertainment", "studio", "media"):
+        if w in n:
+            return True
+    return any(w in n for w in _UPLOADER_HINTS)
+
+
+def _clean_title_words(t):
+    t = clean(t)
+    t = re.sub(r"[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F]+", " ", t)  # emoji
+    t = _WEB_RIP_RE.sub(" ", t)
+    t = re.sub(r"^[\s'\"]+|[\s'\"]+$", "", t)
+    t = re.sub(r"\s*\[[^\]]*\]\s*", " ", t)
+    t = re.sub(r"\s*\([^)]*\)\s*", " ", t)
+    t = clean(_NOISE_WORDS_RE.sub(" ", t))
+    t = re.sub(r"^[\s\-–:.,|]+|[\s\-–:.,|]+$", "", t)
+    return t
+
+
+def _clean_text(s):
+    """Strip web-rip tags, emoji mojibake and odd symbols from a title/artist string."""
+    s = clean(s or "")
+    s = _WEB_RIP_RE.sub(" ", s)
+    # YouTube titles often carry emoji that arrive as UTF-8 mojibake ("í ¼í¾µ"):
+    # drop runs that mix symbol-block chars with letters (never valid names).
+    s = re.sub(r"(?:í[\s\x80-\xbf¡-¿]{1,4})+", " ", s)
+    s = re.sub(r"[^\x20-\x7E\u0900-\u097F\u00C0-\u024F]", " ", s)
+    s = re.sub(r"\s+", " ", s).strip(" ,;|-")
+    return s
+
+
+def _clean_person(s):
+    return _clean_text(s)[:60]
+
+
+def _norm(s):
+    return re.sub(r"[^a-z0-9]+", " ", (s or "").lower()).strip()
+
+
+def _find_singer(*texts):
+    for name in _SINGERS:
+        rx = re.compile(r"\b" + re.escape(name).replace(r"\ ", r"\s+") + r"\b", re.I)
+        for t in texts:
+            if t and rx.search(t):
+                return name
+    return ""
+
+
+def _singer_in_pipe_title(title):
+    """For YouTube-style Hindi upload titles, the singer usually appears in a later
+    pipe-separated segment ("Song | Film | Actor | Singer | Composer")."""
+    segs = [x.strip() for x in re.split(r"\s*[|｜]\s*", title or "") if x.strip()]
+    if len(segs) < 2:
+        return ""
+    # skip the song title itself (first segment)
+    for seg in segs[1:]:
+        if re.search(r"\b(ft\.?|feat\.?|featuring|starring|directed|produced|music|lyrics?|label|film|movie|actor|actress)\b", seg, re.I):
+            continue
+        name = _find_singer(seg)
+        if name:
+            return name
+    return ""
+
+
+def modern_title_artist(f, folder, lang):
+    """Derive clean (title, artist) for YouTube-ripped library tracks."""
+    raw_name = f.get("name", "").split("/")[-1]
+    stem = clean(re.sub(r"\.mp3$", "", raw_name, flags=re.I).replace("_", " "))
+    stem = re.sub(r"^\d{1,3}\s*[-._)\s]\s*", "", stem)
+    stem = re.sub(r"^\d{1,2}(?=[A-Za-z\u0900-\u097F])", "", stem)
+    stem = re.sub(r"^NA\s*-\s*", "", stem)
+    stem = _WEB_RIP_RE.sub(" ", stem)
+    stem = re.sub(r"([a-z])([A-Z])", r"\1 \2", stem)  # camelCase web-rip filenames
+    stem = re.sub(r"\s{2,}", " ", stem).strip()
+    stem = re.sub(r"\s*\[[0-9A-Za-z_-]{8,12}\]\s*$", "", stem).strip()
+    # YouTube-style filenames: "Song ｜ Film ｜ Actor ｜ Singer" -> keep the song part
+    stem = re.split(r"\s*[|｜]\s*", stem)[0].strip()
+    stem = re.sub(r"\s+\d{2,4}\s*(?:kbps|KBPS)?$", "", stem).strip()
+    stem = re.sub(r"\s+(?:320|256|128|192|160|256kbps|320kbps|320Kbps|128kbps)\b.*$", "", stem).strip()
+    stem = re.sub(r"\s*\([^)]*\)\s*$", "", stem).strip()  # trailing "(Atif)" etc.
+    # "badshah-DjWaleyBabu-..." style artist-first noise: drop when repeated words
+    if "-" in stem and not re.search(r"\s-\s", stem):
+        parts = [x for x in stem.split("-") if x]
+        if len(parts) >= 2:
+            stem = parts[-1] if len(parts) > 2 else parts[0] + " " + parts[1]
+    stem_clean = _clean_title_words(stem)
+    tag_title = _clean_text(good_str(f.get("title")) or "")
+    tag_artist = _clean_text(good_str(f.get("artist")) or "")
+    segments = [p.strip() for p in re.split(r"\s+[-–|｜]\s+", tag_title) if p.strip()]
+    cleaned = [_clean_title_words(seg) for seg in segments]
+    cleaned = [c for c in cleaned if c]
+    stem_n = _norm(stem_clean)
+    title = stem_clean
+    artist = ""
+    # Dedicated artist folders.
+    if folder == "Arijit":
+        artist = "Arijit Singh"
+        title = stem_clean or (cleaned[0] if cleaned else stem)
+    elif folder == "Talwiinder":
+        artist = "Talwiinder"
+        title = stem_clean or stem
+    elif lang == "english":
+        # Filename "Artist - Song" or a bare song/artist; the title tag usually
+        # repeats it as "Artist - Song (Lyrics)" with the channel as artist.
+        stem_clean = _clean_title_words(_clean_person(stem)) or stem_clean
+        stem_parts = [x.strip() for x in re.split(r"\s+[-–]\s+", stem, maxsplit=1) if x.strip()]
+        if len(stem_parts) == 2 and cleaned and len(cleaned) >= 2:
+            left, right = (stem_parts[0], stem_parts[1])
+            # prefer the cleaned song part from either source
+            cand_title = _clean_title_words(right)
+            title = cand_title or stem_clean
+            artist = _clean_title_words(left)
+        elif len(stem_parts) == 2:
+            title = _clean_title_words(stem_parts[1]) or stem_clean
+            artist = _clean_title_words(stem_parts[0])
+        else:
+            title = stem_clean
+            # tag "Artist - Song" with the stem being one side
+            matched = next((i for i, c in enumerate(cleaned) if _norm(c) == stem_n), -1)
+            if matched >= 0 and len(cleaned) >= 2:
+                other = next((c for i, c in enumerate(cleaned) if i != matched), "")
+                if matched == 0 and len(stem_clean.split()) <= 4:
+                    # "Avicii" on disk, "Avicii - Wake Me Up" in the title tag
+                    title, artist = other, _clean_title_words(segments[0])
+                else:
+                    artist = other
+            elif len(cleaned) >= 2:
+                # stem is a prefix/variant of cleaned[0]
+                if _norm(cleaned[0]).startswith(stem_n) or stem_n.startswith(_norm(cleaned[0])):
+                    artist = cleaned[0] if len(stem_clean.split()) <= 3 else ""
+                    title = cleaned[1]
+                else:
+                    title = cleaned[-1]
+                    artist = cleaned[0]
+        if not artist or _is_uploader(artist):
+            artist = _find_singer(tag_title, tag_artist, stem) or artist
+        if (not artist or _is_uploader(artist)) and tag_artist and not _is_uploader(tag_artist):
+            artist = clean(tag_artist.split("|")[0])
+    else:
+        # Hindi: filename stem is the clean song title; look for singers in tags.
+        title = stem_clean or (cleaned[0] if cleaned else "")
+        if tag_artist and not _is_uploader(tag_artist):
+            ta = _clean_person(re.sub(r"\s*[|;].*$", "", tag_artist))
+            artist = ta
+        if not artist:
+            artist = _singer_in_pipe_title(tag_title)
+        if not artist:
+            artist = _find_singer(tag_title, tag_artist, " ".join(cleaned))
+        if not artist:
+            artist = _singer_in_pipe_title(tag_title)
+        if not artist:
+            # "Artist - Song" shape where the left half is a person-like name
+            if len(segments) >= 2 and not _is_uploader(segments[0]) and 1 <= len(segments[0].split()) <= 4 and _norm(stem_clean) != _norm(cleaned[0]):
+                artist = _clean_title_words(segments[0])
+        if not artist and tag_artist and not _is_uploader(tag_artist):
+            artist = clean(re.sub(r"\s*[|;].*$", "", tag_artist))
+            if _is_uploader(artist):
+                artist = ""
+    artist = _clean_person(artist)
+    if not artist:
+        artist = "Various Artists"
+    title = _clean_title_words(_clean_person(title)) or clean(stem)
+    if not title or len(title) < 2:
+        return "", ""
+    return title[:80], artist[:60]
+
+
+def collect_modern():
+    """Modern 2010s-2020s hits from personal archive.org music libraries."""
+    out = []
+    order = 0
+    for item, layout in MODERN_ITEMS.items():
+        m = load_meta(item)
+        if not m:
+            print(f"  skip {item}: metadata unavailable", file=sys.stderr)
+            continue
+        md = m.get("metadata", {})
+        lic = md.get("licenseurl") or ""
+        lic_short = "Public Domain Mark 1.0" if "mark/1.0" in lic else "Personal library (archive.org)"
+        files = [f for f in m.get("files", []) if f.get("name", "").lower().endswith(".mp3")]
+        added = 0
+        for f in files:
+            try:
+                size = int(f.get("size") or 0)
+            except (TypeError, ValueError):
+                continue
+            length = parse_length(f.get("length"))
+            if not is_hq(size, length):
+                continue
+            name = f.get("name", "")
+            parts = name.split("/")
+            folder = parts[1] if len(parts) >= 3 else ""
+            if isinstance(layout, dict):
+                lang = layout.get(folder)
+                if not lang:
+                    continue
+            else:
+                lang = layout
+            raw_title = good_str(f.get("title")) or parts[-1]
+            if re.search(r"\b(jukebox|non[- ]?stop|mashup|\bmix\b)", raw_title + " " + name, re.I) and length > 420:
+                continue  # long mixes, not songs
+            title, artist = modern_title_artist(f, folder, lang)
+            if not title:
+                continue
+            album = good_str(f.get("album"))
+            if album and (album.lower().startswith("unknown") or _is_uploader(album)):
+                album = ""
+            is_modern = isinstance(layout, dict) or item in (
+                "DownloadBollywoodSongs_201603", "Songs.PK03EkVillainZaroorat", "2018HindiSongs",
+            )
+            extra_tags = {
+                "Party": ["party"], "Old-Songs": ["old"], "Love-Songs": ["romantic"],
+                "Punjabi-Songs": ["punjabi", "party"], "English-Songs": ["english"],
+                "Devotional": ["devotional"], "Mood-off": ["romantic"], "Arijit": ["romantic"],
+                "Mashup-Songs": ["party"], "Chill": ["chill"],
+            }.get(folder, [])
+            out.append({
+                "_extra_tags": extra_tags,
+                "title": title,
+                "artist": artist,
+                "album": album,
+                "year": None,
+                "license": lic_short,
+                "url": file_url(item, name),
+                "duration": round(length),
+                "kbps": round(size * 8 / length / 1000),
+                "lang": lang,
+                "popularity": 0,
+                "source_page": f"https://archive.org/details/{item}",
+                "item": item,
+                "_folder": folder,
+                "_md5": f.get("md5", ""),
+            })
+            added += 1
+        print(f"  {item}: {added} hq modern", file=sys.stderr)
+    # Interleave the modern collections round-robin so the top of the "Popular"
+    # list mixes singer folders, party, 90s classics and English hits instead of
+    # one long folder block.
+    by_item = {}
+    for r in out:
+        by_item.setdefault((r["item"], r.get("_folder", "")), []).append(r)
+    queues = list(by_item.values())
+    mixed = []
+    idx = 0
+    while any(idx < len(q) for q in queues):
+        for q in queues:
+            if idx < len(q):
+                mixed.append(q[idx])
+        idx += 1
+    for i, r in enumerate(mixed):
+        r["popularity"] = (POP_MODERN - i) if r["item"] == "non-stop-party-jukebox-2024" or r["item"] in (
+            "DownloadBollywoodSongs_201603", "Songs.PK03EkVillainZaroorat", "2018HindiSongs",
+        ) else (POP_HINDI - i)
+    return mixed
+
+
 def collect_hindi():
     items = search_items(f'uploader:"{HINDI_UPLOADER}" AND mediatype:audio', 100)
     items = [x for x in items if x["identifier"].startswith("best-of-") and not x["identifier"].startswith("hindi-remix")]
@@ -303,7 +646,11 @@ def collect_hindi():
     out = []
     for info in items:
         item = info["identifier"]
-        pop = item_popularity(info)
+        # Tier popularity: modern decades rank above old ones; small bonus from
+        # the item's own download count so newer best-of collections lead.
+        ym = re.search(r"(?:19|20)(\d{2})", item)
+        year_num = int(ym.group(0)) if ym else 0
+        pop = POP_HINDI + max(0, year_num - 1990) * 150
         m = metas.get(item)
         if not m:
             print(f"  skip {item}: metadata unavailable", file=sys.stderr)
@@ -404,7 +751,7 @@ def collect_english():
                 "duration": round(length),
                 "kbps": round(size * 8 / length / 1000),
                 "lang": "english",
-                "popularity": pop,
+                "popularity": POP_ENGLISH,
                 "source_page": f"https://archive.org/details/{item}",
                 "item": item,
                 "_md5": f.get("md5", ""),
@@ -439,6 +786,9 @@ def collect_bhojpuri():
             if not t:
                 stem = clean(re.sub(r"\.mp3$", "", f["name"], flags=re.I).replace("_", " "))
                 t = re.sub(r"\s+", " ", re.sub(r"^(HD\s*VIDEO|_?Video|VIDEO|#Video)\s*", "", stem, flags=re.I)).strip() or stem
+            t = re.split(r"\s*[|｜]\s*", t)[0].strip() or t
+            t = re.sub(r"#\S+", " ", t)
+            t = re.sub(r"\s+", " ", t).strip(" -|") or t
             artist = good_str(f.get("artist")) or "Bhojpuri Hits"
             out.append({
                 "title": t,
@@ -450,7 +800,7 @@ def collect_bhojpuri():
                 "duration": round(length),
                 "kbps": round(size * 8 / length / 1000),
                 "lang": "bhojpuri",
-                "popularity": 500,
+                "popularity": POP_BHOJPURI,
                 "source_page": f"https://archive.org/details/{item}",
                 "item": item,
                 "_md5": f.get("md5", ""),
@@ -492,6 +842,10 @@ def finalize(rows):
             n += 1
         ids.add(tid)
         text = " ".join([r["title"], r.get("artist") or "", r.get("album") or ""])
+        tg = derive_tags(text, r["lang"])
+        for t in r.get("_extra_tags") or []:
+            if t not in tg:
+                tg.append(t)
         item = {
             "id": tid,
             "title": r["title"],
@@ -500,7 +854,7 @@ def finalize(rows):
             "url": r["url"],
             "duration": r["duration"],
             "lang": r["lang"],
-            "tags": derive_tags(text, r["lang"]),
+            "tags": tg,
             "quality": f"{r['kbps']} kbps MP3",
             "popularity": int(r.get("popularity") or 0),
         }
@@ -518,8 +872,11 @@ def main():
     ap.add_argument("--skip-hindi", action="store_true")
     ap.add_argument("--skip-english", action="store_true")
     ap.add_argument("--skip-bhojpuri", action="store_true")
+    ap.add_argument("--skip-modern", action="store_true")
     args = ap.parse_args()
     rows = []
+    if not args.skip_modern:
+        rows += collect_modern()
     if not args.skip_hindi:
         rows += collect_hindi()
     if not args.skip_english:
@@ -547,10 +904,12 @@ def main():
             kept.append(t)
     final = kept + tracks
     note = (
-        "Bundled music catalogue (high-quality MP3s, >= 256 kbps). Hindi film hits from the "
-        "archive.org 'Best of ... Bollywood Songs' series (Public Domain Mark); English popular/jazz "
-        "recordings from the Popular Jazz Archive collections (public domain / CC0); Bhojpuri hits "
-        "from the CC BY 4.0 collection; plus the original open-licensed Hindi/Bhojpuri/English tracks. "
+        "Bundled music catalogue (high-quality MP3s, >= 256 kbps). Modern 2010s-2020s Bollywood hits "
+        "from personal archive.org music libraries (non-stop-party-jukebox-2024, DownloadBollywoodSongs_201603, "
+        "Songs.PK03EkVillainZaroorat, 2018HindiSongs); Hindi film hits from the archive.org 'Best of ... "
+        "Bollywood Songs' series (Public Domain Mark); English popular/jazz recordings from the Popular "
+        "Jazz Archive collections (public domain / CC0); Bhojpuri hits from the CC BY 4.0 collection; "
+        "plus the original open-licensed Hindi/Bhojpuri/English tracks. "
         "Tracks are downloaded server-side once on first play and cached in <dest>/reels/audio/. "
         "Regenerate with scripts/scrape-music.py; add your own catalogue URLs in desktop "
         "Settings -> Reels & music. Entries with an empty url are skipped."

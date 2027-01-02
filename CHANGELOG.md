@@ -6,6 +6,21 @@ All notable changes to Photo Sync are documented here. Format follows
 
 ## [Unreleased]
 
+### Changed
+- `/music` page redesigned as a YouTube Music-style player: top app bar + search,
+  playlist chips, "Quick picks" hero, horizontal shelves (quick picks, Arijit
+  Singh, English hits) with large art covers, song rows with hover play, a
+  bottom mini-player and a full-screen now-playing sheet (large art, seek,
+  shuffle/repeat, add to playlist, add to reel, up-next list). Every song row
+  supports play/pause, download and add-to-reel; all existing features (search,
+  language and sort chips, curated and user playlists, ZIP download, paging)
+  remain.
+- Music catalogue quality: added modern 2010s–2020s Hindi/English/Punjabi hits
+  from personal archive.org music libraries (Arijit Singh, party, 90s classics,
+  English hits, ~370 tracks) and popularity tiers so modern hits rank above
+  1920s jazz; YouTube-upload noise (channel names, "Full Video", emoji
+  mojibake, web-rip tags) is stripped from titles and artists.
+
 ### Added
 - Music catalogue keeps itself updated: `updated_at` stamp in
   `assets/reels-music.json` (shown on `/music`), weekly GitHub Action
