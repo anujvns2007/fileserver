@@ -64,20 +64,25 @@ to install on the phone, nothing goes through the cloud.
   when picked); MP4 export is an extra when `ffmpeg` is installed. Shared family
   library across all accounts.
 
-  > **Reels music catalogue:** the bundled `assets/reels-music.json` ships with
-  > open-licensed tracks (public domain / CC0 / CC BY-SA) in three languages —
-  > Hindi, Bhojpuri and English — each with artist and license; the server
-  > downloads a track once on first play/pick into `<dest>/reels/audio/`. Edit the
-  > file or add your own catalogue URLs in desktop Settings → Reels & music.
+  > **Music catalogue (high quality only):** `assets/reels-music.json` is scraped
+  > with `scripts/scrape-music.py` — about 7,500 tracks at **≥ 256 kbps MP3**
+  > (many 320 kbps): Hindi film hits from the archive.org "Best of … Bollywood
+  > Songs" collections (Public Domain Mark), English popular/jazz recordings from
+  > the public-domain/CC0 Popular Jazz Archive collections, and a CC BY 4.0
+  > Bhojpuri hit collection; each entry carries title, artist, film/album,
+  > bitrate, language, license and the archive.org source page. Tracks are
+  > downloaded once on first play/pick into `<dest>/reels/audio/` (15 MB cap).
+  > Re-run the scraper to refresh, or add your own catalogue URLs in desktop
+  > Settings → Reels & music.
 - **Music player** — a separate page at `/music` (the phone page's **Music** tab
-  links to it): every catalogue track with a generated thumbnail (filter by All /
-  Hindi / Bhojpuri / English) plus your uploaded audio. Play with play/pause,
-  previous/next, seek bar and background playback (Media Session); download any
-  track to the phone, **⬇ Download all as ZIP** for the whole catalogue (or the
-  current language), or tap **＋** to make a track a reel's music. Catalogue
-  tracks start playing immediately (the computer relays the upstream stream and
-  caches the complete file once in `<dest>/reels/audio/`); a dead link shows an
-  error instead of a silent player.
+  links to it): search by song, artist or film, filter by All / Hindi / Bhojpuri
+  / English, and page through the catalogue ("Load more") with a generated
+  thumbnail per track and a bitrate badge. Play with play/pause, previous/next,
+  seek bar and background playback (Media Session); download any track to the
+  phone, **⬇ Download shown as ZIP** (the shown tracks, up to 100), or tap **＋**
+  to make a track a reel's music. Catalogue tracks start playing immediately
+  (the computer relays the upstream stream and caches the complete file once in
+  `<dest>/reels/audio/`); a dead link shows an error instead of a silent player.
 - **Desktop app** — single-click shell for the computer: start/stop the server,
   pick the storage folder, QR code to open the phone page, import files by
   drag-drop, browse/duplicates/bin, certificate status and renewal.

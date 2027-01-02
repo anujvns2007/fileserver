@@ -7,6 +7,21 @@ All notable changes to Photo Sync are documented here. Format follows
 ## [Unreleased]
 
 ### Added
+- High-quality music catalogue: `assets/reels-music.json` now bundles ~7,500
+  tracks at >= 256 kbps (mostly 320 kbps) — Hindi film hits from the archive.org
+  "Best of ... Bollywood Songs" series, public-domain/CC0 English recordings
+  from the Popular Jazz Archive collections, and a CC BY 4.0 Bhojpuri hit
+  collection — each with title, artist, film/album, bitrate, language, license
+  and source page. Rebuild with `scripts/scrape-music.py` (idempotent).
+- `/music` page: search box (title / artist / film), server-side paging with
+  "Load more", bitrate badges, and "Download shown as ZIP" for the visible
+  tracks (up to 100).
+- `GET /api/reels/music` accepts `q`, `offset`, `limit` and returns `total`; the
+  `suggested` list is capped at 40 and `all` is a page (default 100, max 500).
+  `GET /api/reels/music/all.zip` is bounded (`ids=` or `lang`/`q`/`limit`, max
+  100 tracks, cached tracks first).
+
+### Changed
 - Music is now a separate page at `/music` (`assets/music.html`, linked from the
   phone page's **Music** tab): generated per-track thumbnail covers, play/pause,
   prev/next, seek bar, background playback (Media Session), language chips,

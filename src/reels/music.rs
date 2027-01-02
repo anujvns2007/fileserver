@@ -76,6 +76,15 @@ pub struct Track {
     pub lang: String,
     #[serde(default)]
     pub source: String,
+    /// Audio quality label from the catalogue, e.g. `320 kbps MP3`.
+    #[serde(default)]
+    pub quality: String,
+    /// Film / album when known.
+    #[serde(default)]
+    pub album: String,
+    /// Original archive.org item page (attribution).
+    #[serde(default)]
+    pub source_page: String,
 }
 
 #[derive(Clone, Debug)]
@@ -249,6 +258,35 @@ pub fn suggest_with(
     let rot = (h % list.len() as u64) as usize;
     list.rotate_left(rot);
     list
+}
+
+/// Filter the catalogue by free-text query (title, artist, album, tags) and
+/// language. Both are case-insensitive; empty/`all` means no filter. Unlike
+/// `suggest_with`, an unknown language yields an empty list (search semantics).
+pub fn filter_tracks(tracks: &[Track], q: Option<&str>, lang: Option<&str>) -> Vec<Track> {
+    let q = q.map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty());
+    let lang = lang
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty() && s != "all");
+    tracks
+        .iter()
+        .filter(|t| {
+            lang.as_deref()
+                .map(|l| t.lang.trim().eq_ignore_ascii_case(l))
+                .unwrap_or(true)
+        })
+        .filter(|t| {
+            q.as_deref()
+                .map(|needle| {
+                    t.title.to_lowercase().contains(needle)
+                        || t.artist.to_lowercase().contains(needle)
+                        || t.album.to_lowercase().contains(needle)
+                        || t.tags.iter().any(|tag| tag.to_lowercase().contains(needle))
+                })
+                .unwrap_or(true)
+        })
+        .cloned()
+        .collect()
 }
 
 fn is_audio_name(name: &str) -> bool {
@@ -588,6 +626,9 @@ mod tests {
             tags: tags.iter().map(|s| s.to_string()).collect(),
             lang: String::new(),
             source: String::new(),
+            quality: String::new(),
+            album: String::new(),
+            source_page: String::new(),
         }
     }
 
@@ -684,6 +725,51 @@ mod tests {
         let raw = std::fs::read_to_string(assets.join("reels-music.json")).unwrap();
         let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
         assert!(v["note"].as_str().unwrap().contains("url"));
+        // The shipped catalogue is high-quality only: every track declares a
+        // bitrate of at least 256 kbps.
+        assert!(
+            got.len() >= 100,
+            "expected a large scraped catalogue, got {}",
+            got.len()
+        );
+        for t in &got {
+            let kbps: u32 = t
+                .quality
+                .split_whitespace()
+                .next()
+                .and_then(|n| n.parse().ok())
+                .unwrap_or_else(|| panic!("{} has no quality bitrate: {:?}", t.id, t.quality));
+            assert!(kbps >= 256, "{} is below high quality: {}", t.id, t.quality);
+        }
+    }
+
+    #[test]
+    fn filter_tracks_matches_title_artist_album_tags_and_lang() {
+        let mut a = track("a", "http://x/a.mp3", &["romantic"]);
+        a.title = "Tum Hi Ho".into();
+        a.artist = "Arijit Singh".into();
+        a.album = "Aashiqui 2".into();
+        a.lang = "hindi".into();
+        let mut b = track("b", "http://x/b.mp3", &["party"]);
+        b.title = "Shape of You".into();
+        b.artist = "Ed Sheeran".into();
+        b.lang = "english".into();
+        let tracks = vec![a, b];
+        assert_eq!(filter_tracks(&tracks, None, None).len(), 2);
+        assert_eq!(
+            filter_tracks(&tracks, Some("tum hi"), None)
+                .iter()
+                .map(|t| t.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["a"]
+        );
+        assert_eq!(filter_tracks(&tracks, Some("ARIJIT"), None)[0].id, "a");
+        assert_eq!(filter_tracks(&tracks, Some("aashiqui"), None)[0].id, "a");
+        assert_eq!(filter_tracks(&tracks, Some("party"), None)[0].id, "b");
+        assert_eq!(filter_tracks(&tracks, None, Some("hindi"))[0].id, "a");
+        assert_eq!(filter_tracks(&tracks, None, Some("all")).len(), 2);
+        assert!(filter_tracks(&tracks, None, Some("klingon")).is_empty());
+        assert!(filter_tracks(&tracks, Some("zzz"), None).is_empty());
     }
 
     #[test]
